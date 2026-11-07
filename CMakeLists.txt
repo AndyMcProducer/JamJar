@@ -1,0 +1,395 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(NINJAMCompanion VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+option(NINJAM_BUILD_TRANSPORT_TESTS "Build standalone interval A/V transport tests" ON)
+option(NINJAM_BUILD_LOCAL_INTEGRATION_TESTS
+       "Build the localhost signalling/WebRTC integration executable" OFF)
+
+# Keep the SDK locations overridable, while making the installed local SDKs work
+# without any extra setup.
+set(NINJAM_JUCE_DIR "C:/SDKs/JUCE" CACHE PATH "Path to the JUCE source tree")
+set(NINJAM_LIBDATACHANNEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libdatachannel"
+    CACHE PATH "Path to a libdatachannel source tree")
+set(NINJAM_OPUS_DIR "C:/SDKs/opus-1.5.2"
+    CACHE PATH "Path to the official libopus source tree")
+
+if (NOT EXISTS "${NINJAM_JUCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "JUCE was not found at '${NINJAM_JUCE_DIR}'. Set NINJAM_JUCE_DIR to a JUCE 8 source tree.")
+endif()
+
+# JUCE looks in the Windows PackageManagement cache by default. This machine's
+# WebView2 SDK is installed through the normal NuGet cache instead.
+if (NOT DEFINED JUCE_WEBVIEW2_PACKAGE_LOCATION)
+    set(JUCE_WEBVIEW2_PACKAGE_LOCATION "$ENV{USERPROFILE}/.nuget/packages"
+        CACHE PATH "Directory containing Microsoft.Web.WebView2 NuGet packages")
+endif()
+
+# JUCE's FindWebView2 helper looks for the package with a mixed-case glob, but
+# NuGet stores its global-cache directory in lowercase. Point it directly at
+# the installed package so the build does not depend on glob case behaviour.
+set(NINJAM_WEBVIEW2_SDK_DIR
+    "$ENV{USERPROFILE}/.nuget/packages/microsoft.web.webview2/1.0.3595.46"
+    CACHE PATH "Path to the Microsoft.Web.WebView2 SDK package")
+if (WIN32 AND EXISTS "${NINJAM_WEBVIEW2_SDK_DIR}/build/native/include/WebView2.h")
+    set(WebView2_root_dir "${NINJAM_WEBVIEW2_SDK_DIR}" CACHE PATH
+        "Resolved Microsoft.Web.WebView2 SDK package" FORCE)
+endif()
+
+add_subdirectory("${NINJAM_JUCE_DIR}" "${CMAKE_BINARY_DIR}/juce")
+
+option(NINJAM_ENABLE_NATIVE_WEBRTC "Link the locally vendored libdatachannel source" ON)
+set(NINJAM_HAS_LIBDATACHANNEL OFF)
+
+if (NINJAM_ENABLE_NATIVE_WEBRTC)
+    set(_ninjam_lc_required
+        "${NINJAM_LIBDATACHANNEL_DIR}/CMakeLists.txt"
+        "${NINJAM_LIBDATACHANNEL_DIR}/deps/usrsctp/CMakeLists.txt"
+        "${NINJAM_LIBDATACHANNEL_DIR}/deps/libjuice/CMakeLists.txt"
+        "${NINJAM_LIBDATACHANNEL_DIR}/deps/plog/CMakeLists.txt")
+
+    set(_ninjam_lc_complete TRUE)
+    foreach (_ninjam_path IN LISTS _ninjam_lc_required)
+        if (NOT EXISTS "${_ninjam_path}")
+            set(_ninjam_lc_complete FALSE)
+        endif()
+    endforeach()
+
+    if (_ninjam_lc_complete)
+        # This companion needs SCTP data channels and libdatachannel's native
+        # WebSocket client for its self-hosted signalling service. It still
+        # deliberately avoids WebRTC media tracks: A/V travels as delayed,
+        # shared-timestamp interval payloads over the data channel.
+        set(NO_MEDIA ON CACHE BOOL "Disable libdatachannel media transport" FORCE)
+        set(NO_WEBSOCKET OFF CACHE BOOL "Enable libdatachannel WebSocket support" FORCE)
+        set(NO_EXAMPLES ON CACHE BOOL "Disable libdatachannel examples" FORCE)
+        set(NO_TESTS ON CACHE BOOL "Disable libdatachannel tests" FORCE)
+        set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static third-party libraries" FORCE)
+
+        if (WIN32 AND NOT DEFINED OPENSSL_ROOT_DIR
+            AND EXISTS "C:/Program Files/OpenSSL-Win64")
+            set(OPENSSL_ROOT_DIR "C:/Program Files/OpenSSL-Win64" CACHE PATH
+                "OpenSSL location used by libdatachannel")
+        endif()
+
+        add_subdirectory("${NINJAM_LIBDATACHANNEL_DIR}"
+                         "${CMAKE_BINARY_DIR}/libdatachannel"
+                         EXCLUDE_FROM_ALL)
+        set(NINJAM_HAS_LIBDATACHANNEL ON)
+    else()
+        message(WARNING
+            "NINJAM_ENABLE_NATIVE_WEBRTC is ON, but libdatachannel's local submodules are incomplete. "
+            "The companion will use its explicit staged transport instead.")
+    endif()
+endif()
+
+option(NINJAM_ENABLE_OPUS_CODEC "Build the native interval Opus codec" ON)
+set(NINJAM_HAS_OPUS_CODEC OFF)
+
+if (NINJAM_ENABLE_OPUS_CODEC)
+    if (EXISTS "${NINJAM_OPUS_DIR}/CMakeLists.txt")
+        # Build libopus from source with the same MSVC ABI as the companion.
+        # Do not link the GCC-generated libopus.a that happens to be in the
+        # SDK tree: it is not binary-compatible with this build.
+        set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "Build libopus as a static library" FORCE)
+        set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "Disable libopus demo programs" FORCE)
+        set(OPUS_BUILD_TESTING OFF CACHE BOOL "Disable libopus upstream tests" FORCE)
+        set(OPUS_CUSTOM_MODES OFF CACHE BOOL "Disable libopus custom modes" FORCE)
+        set(OPUS_DRED OFF CACHE BOOL "Disable libopus DRED" FORCE)
+        set(OPUS_OSCE OFF CACHE BOOL "Disable libopus OSCE" FORCE)
+        set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "Disable libopus pkg-config install" FORCE)
+        set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "Disable libopus CMake package install" FORCE)
+        if (MSVC)
+            set(OPUS_STATIC_RUNTIME OFF CACHE BOOL "Use the companion's MSVC runtime" FORCE)
+        endif()
+
+        add_subdirectory("${NINJAM_OPUS_DIR}" "${CMAKE_BINARY_DIR}/opus" EXCLUDE_FROM_ALL)
+        set(NINJAM_HAS_OPUS_CODEC ON)
+    else()
+        message(WARNING
+            "NINJAM_ENABLE_OPUS_CODEC is ON, but libopus was not found at '${NINJAM_OPUS_DIR}'. "
+            "The companion will build without native Opus interval encoding.")
+    endif()
+endif()
+
+juce_add_gui_app(NINJAMCompanion
+    COMPANY_NAME "JamJar"
+    PRODUCT_NAME "JamJar"
+    BUNDLE_ID "com.ninjamp2p.companion"
+    NEEDS_WEBVIEW2 TRUE)
+
+target_sources(NINJAMCompanion
+    PRIVATE
+        Source/Main.cpp
+        Source/AudioEngine.h
+        Source/AudioEngine.cpp
+        Source/CompanionEngine.h
+        Source/CompanionEngine.cpp
+        Source/IntervalProtocol.h
+        Source/AudioIntervalAssembler.h
+        Source/AudioIntervalAssembler.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalPayload.cpp
+        Source/VideoIntervalEncodePipeline.h
+        Source/VideoIntervalEncodePipeline.cpp
+        Source/AvIntervalPlayoutScheduler.h
+        Source/AvIntervalPlayoutScheduler.cpp
+        Source/MediaFoundationVideo.h
+        Source/MediaFoundationVideo.cpp
+        Source/NativeSignalingTransport.h
+        Source/NativeSignalingTransport.cpp
+        Source/WebViewHost.h
+        Source/WebViewHost.cpp)
+
+if (NINJAM_HAS_OPUS_CODEC)
+    target_sources(NINJAMCompanion
+        PRIVATE
+            Source/OpusIntervalCodec.h
+            Source/OpusIntervalCodec.cpp
+            Source/AudioIntervalEncodePipeline.h
+            Source/AudioIntervalEncodePipeline.cpp
+            Source/IntervalReceivePipeline.h
+            Source/IntervalReceivePipeline.cpp
+            Source/IntervalMediaWorker.h
+            Source/IntervalMediaWorker.cpp
+            Source/CameraIntervalBridge.h
+            Source/CameraIntervalBridge.cpp
+            Source/RemoteVideoPresenter.h
+            Source/RemoteVideoPresenter.cpp)
+endif()
+
+target_compile_definitions(NINJAMCompanion
+    PRIVATE
+        JUCE_WEB_BROWSER=1
+        JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
+        JUCE_ASIO=1
+        JUCE_ASIO_USE_EXTERNAL_SDK=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_REPORT_APP_USAGE=0
+        NINJAM_WEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/web"
+        NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
+        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>)
+
+target_link_libraries(NINJAMCompanion
+    PRIVATE
+        juce::juce_audio_basics
+        juce::juce_audio_devices
+        juce::juce_events
+        juce::juce_gui_basics
+        juce::juce_gui_extra
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if (NINJAM_HAS_LIBDATACHANNEL)
+    # The current code deliberately keeps WebRTC behind the transport boundary;
+    # linking here validates the native dependency without putting it on the
+    # audio callback or the WebView bridge.
+    target_link_libraries(NINJAMCompanion PRIVATE LibDataChannel::LibDataChannelStatic)
+endif()
+
+if (NINJAM_HAS_OPUS_CODEC)
+    target_link_libraries(NINJAMCompanion PRIVATE Opus::opus)
+endif()
+
+if (WIN32)
+    # Native camera/H.264 capture and decode use the in-box Media Foundation
+    # APIs. No FFmpeg binary is bundled or loaded by the companion.
+    target_link_libraries(NINJAMCompanion PRIVATE mf mfplat mfreadwrite mfuuid ole32 windowscodecs)
+endif()
+
+# The UI is deliberately a separately-built web bundle. If it exists at
+# configure time, keep a copy next to the executable for the native resource
+# provider. The application also falls back to the source directory during
+# development and to a native diagnostic page if it is absent.
+set(NINJAM_WEB_SOURCE_DIR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/web")
+if (EXISTS "${NINJAM_WEB_SOURCE_DIR_PATH}/index.html")
+    add_custom_command(TARGET NINJAMCompanion POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NINJAMCompanion>/web"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${NINJAM_WEB_SOURCE_DIR_PATH}"
+            "$<TARGET_FILE_DIR:NINJAMCompanion>/web"
+        VERBATIM)
+else()
+    message(STATUS "No web/index.html yet; NINJAMCompanion will show its built-in UI diagnostic until the web bundle is added.")
+endif()
+
+if (NINJAM_BUILD_TRANSPORT_TESTS)
+    enable_testing()
+    add_executable(NINJAMIntervalProtocolTests
+        tests/IntervalProtocolTests.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMIntervalProtocolTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMIntervalProtocolTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMIntervalProtocolTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMIntervalProtocolTests COMMAND NINJAMIntervalProtocolTests)
+
+    add_executable(NINJAMAudioIntervalAssemblerTests
+        tests/AudioIntervalAssemblerTests.cpp
+        Source/AudioIntervalAssembler.h
+        Source/AudioIntervalAssembler.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMAudioIntervalAssemblerTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMAudioIntervalAssemblerTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMAudioIntervalAssemblerTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMAudioIntervalAssemblerTests COMMAND NINJAMAudioIntervalAssemblerTests)
+
+    add_executable(NINJAMIntervalTransportTests
+        tests/AvIntervalTransportTests.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMIntervalTransportTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMIntervalTransportTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMIntervalTransportTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMIntervalTransportTests COMMAND NINJAMIntervalTransportTests)
+
+    add_executable(NINJAMAvIntervalPayloadTests
+        tests/AvIntervalPayloadTests.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalPayload.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMAvIntervalPayloadTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMAvIntervalPayloadTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMAvIntervalPayloadTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMAvIntervalPayloadTests COMMAND NINJAMAvIntervalPayloadTests)
+
+    add_executable(NINJAMVideoIntervalEncodePipelineTests
+        tests/VideoIntervalEncodePipelineTests.cpp
+        Source/VideoIntervalEncodePipeline.h
+        Source/VideoIntervalEncodePipeline.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalPayload.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMVideoIntervalEncodePipelineTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMVideoIntervalEncodePipelineTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMVideoIntervalEncodePipelineTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMVideoIntervalEncodePipelineTests COMMAND NINJAMVideoIntervalEncodePipelineTests)
+
+    add_executable(NINJAMAvIntervalPlayoutSchedulerTests
+        tests/AvIntervalPlayoutSchedulerTests.cpp
+        Source/AvIntervalPlayoutScheduler.h
+        Source/AvIntervalPlayoutScheduler.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMAvIntervalPlayoutSchedulerTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMAvIntervalPlayoutSchedulerTests PRIVATE cxx_std_20)
+    set_target_properties(NINJAMAvIntervalPlayoutSchedulerTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMAvIntervalPlayoutSchedulerTests COMMAND NINJAMAvIntervalPlayoutSchedulerTests)
+endif()
+
+if (NINJAM_BUILD_TRANSPORT_TESTS AND NINJAM_HAS_OPUS_CODEC)
+    add_executable(NINJAMOpusIntervalCodecTests
+        tests/OpusIntervalCodecTests.cpp
+        Source/OpusIntervalCodec.h
+        Source/OpusIntervalCodec.cpp)
+    target_include_directories(NINJAMOpusIntervalCodecTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMOpusIntervalCodecTests PRIVATE cxx_std_20)
+    target_link_libraries(NINJAMOpusIntervalCodecTests PRIVATE Opus::opus)
+    set_target_properties(NINJAMOpusIntervalCodecTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMOpusIntervalCodecTests COMMAND NINJAMOpusIntervalCodecTests)
+
+    add_executable(NINJAMAudioIntervalEncodePipelineTests
+        tests/AudioIntervalEncodePipelineTests.cpp
+        Source/AudioIntervalEncodePipeline.h
+        Source/AudioIntervalEncodePipeline.cpp
+        Source/AudioIntervalAssembler.h
+        Source/AudioIntervalAssembler.cpp
+        Source/OpusIntervalCodec.h
+        Source/OpusIntervalCodec.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalPayload.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMAudioIntervalEncodePipelineTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMAudioIntervalEncodePipelineTests PRIVATE cxx_std_20)
+    target_link_libraries(NINJAMAudioIntervalEncodePipelineTests PRIVATE Opus::opus)
+    set_target_properties(NINJAMAudioIntervalEncodePipelineTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMAudioIntervalEncodePipelineTests COMMAND NINJAMAudioIntervalEncodePipelineTests)
+
+    add_executable(NINJAMIntervalReceivePipelineTests
+        tests/IntervalReceivePipelineTests.cpp
+        Source/IntervalReceivePipeline.h
+        Source/IntervalReceivePipeline.cpp
+        Source/OpusIntervalCodec.h
+        Source/OpusIntervalCodec.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalPayload.cpp
+        Source/AvIntervalTransport.h
+        Source/AvIntervalTransport.cpp
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMIntervalReceivePipelineTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMIntervalReceivePipelineTests PRIVATE cxx_std_20)
+    target_link_libraries(NINJAMIntervalReceivePipelineTests PRIVATE Opus::opus)
+    set_target_properties(NINJAMIntervalReceivePipelineTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMIntervalReceivePipelineTests COMMAND NINJAMIntervalReceivePipelineTests)
+endif()
+
+if (NINJAM_BUILD_TRANSPORT_TESTS AND WIN32)
+    # This covers settings/validation only. It intentionally does not
+    # enumerate or activate a camera, so CI and developer machines do not
+    # need to grant camera permission merely to run the test suite.
+    add_executable(NINJAMMediaFoundationVideoTests
+        tests/MediaFoundationVideoTests.cpp
+        Source/MediaFoundationVideo.h
+        Source/MediaFoundationVideo.cpp
+        Source/AvIntervalPayload.h
+        Source/AvIntervalTransport.h
+        Source/IntervalProtocol.h)
+    target_include_directories(NINJAMMediaFoundationVideoTests
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMMediaFoundationVideoTests PRIVATE cxx_std_20)
+    target_link_libraries(NINJAMMediaFoundationVideoTests
+        PRIVATE mf mfplat mfreadwrite mfuuid ole32)
+    set_target_properties(NINJAMMediaFoundationVideoTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
+    add_test(NAME NINJAMMediaFoundationVideoTests COMMAND NINJAMMediaFoundationVideoTests)
+endif()
+
+# This exercises two native libdatachannel clients against a running local
+# signalling service. It is deliberately opt-in and is not a CTest case: a
+# normal build machine must not be expected to have a server listening on 8787.
+if (NINJAM_BUILD_LOCAL_INTEGRATION_TESTS AND NINJAM_HAS_LIBDATACHANNEL)
+    add_executable(NINJAMNativeSignalingTransportIntegration
+        tests/NativeSignalingTransportIntegration.cpp
+        Source/NativeSignalingTransport.h
+        Source/NativeSignalingTransport.cpp)
+    target_include_directories(NINJAMNativeSignalingTransportIntegration
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_features(NINJAMNativeSignalingTransportIntegration PRIVATE cxx_std_20)
+    target_link_libraries(NINJAMNativeSignalingTransportIntegration
+        PRIVATE
+            LibDataChannel::LibDataChannelStatic
+            juce::juce_core
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    set_target_properties(NINJAMNativeSignalingTransportIntegration PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/integration-tests")
+endif()

@@ -1,0 +1,17 @@
+{
+  "name": "ninjam-p2p-signaling",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Control-plane and WebRTC signalling service for JamJar",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

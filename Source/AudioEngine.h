@@ -1,0 +1,269 @@
+#pragma once
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_devices/juce_audio_devices.h>
+
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+namespace ninjam
+{
+
+struct AudioDeviceStatus
+{
+    bool running = false;
+    juce::String deviceType;
+    juce::String inputDevice;
+    juce::String outputDevice;
+    double sampleRate = 0.0;
+    int blockSize = 0;
+    float inputPeak = 0.0f;
+    float outputPeak = 0.0f;
+    int queuedCaptureSamples = 0;
+    int droppedCaptureSamples = 0;
+    std::uint64_t captureDiscontinuityCount = 0;
+    int queuedRemotePlayoutSamples = 0;
+    int droppedRemotePlayoutSamples = 0;
+    std::uint64_t remotePlayoutUnderrunSamples = 0;
+    std::uint64_t remotePlayoutDiscontinuityCount = 0;
+    bool is48kHzCompatible = false;
+    int deviceErrorCount = 0;
+};
+
+// A single non-real-time worker receives preallocated planar PCM through
+// AudioEngine::drainCapturedAudio(). The sequence is a monotonic count of
+// device-input samples, not a wall-clock timestamp. A gap or generation change
+// tells the worker that it must not join the preceding and following PCM.
+struct CaptureDrainResult
+{
+    int samplesRead = 0;
+    std::uint64_t firstSampleSequence = 0;
+    std::uint64_t nextSampleSequence = 0; // exclusive
+    std::uint32_t streamGeneration = 0;
+    std::uint64_t totalDroppedSamples = 0;
+    std::uint64_t totalDiscontinuities = 0;
+    bool discontinuityBefore = false;
+};
+
+// Result of placing already mixed, 48 kHz remote PCM on the output timeline.
+// There is one producer: the interval/codec worker. It must submit samples in
+// the same order that it wants them played. The audio callback is the sole
+// consumer and adds them to the optional local monitor without allocating.
+struct RemotePlayoutWriteResult
+{
+    int samplesQueued = 0;
+    int droppedSamples = 0;
+    std::uint64_t totalDroppedSamples = 0;
+    std::uint64_t totalDiscontinuities = 0;
+    bool clearPending = false;
+};
+
+// Owns the native audio device. The callback only copies audio into a
+// preallocated FIFO, mixes the optional local monitor, and updates atomics.
+// Encoding, network transport, UI, and timing policy intentionally stay off
+// this real-time thread.
+class AudioEngine final : private juce::AudioIODeviceCallback
+{
+public:
+    AudioEngine();
+    ~AudioEngine() override;
+
+    AudioEngine(const AudioEngine&) = delete;
+    AudioEngine& operator= (const AudioEngine&) = delete;
+
+    juce::Result start();
+    void stop();
+
+    AudioDeviceStatus getStatus() const;
+    juce::var listDevices();
+    juce::Result selectDevice (const juce::String& deviceType,
+                               const juce::String& inputDevice,
+                               const juce::String& outputDevice);
+
+    void setLocalMonitorGain (float gain) noexcept;
+    float getLocalMonitorGain() const noexcept;
+
+    // Bounded SPSC handoff from the audio callback to one interval/codec
+    // worker. destination must point to preallocated planar output buffers;
+    // only min(destinationChannels, 2) channels are written. A call returns
+    // at most maxSamples and never allocates or takes a lock.
+    //
+    // This method must be called by exactly one non-real-time consumer. A
+    // returned block never crosses an input discontinuity. The first returned
+    // block, a device restart, or a FIFO overrun reports discontinuityBefore.
+    CaptureDrainResult drainCapturedAudio (float* const* destination,
+                                           int destinationChannels,
+                                           int maxSamples) noexcept;
+
+    // Bounded SPSC handoff in the other direction: the one interval/codec
+    // worker supplies already mixed planar 48 kHz PCM, and the device callback
+    // consumes it. The FIFO is intentionally sequential so the worker owns the
+    // N+2 schedule and can insert silence before a future interval boundary.
+    // No codec, locking, or allocation takes place in the callback.
+    RemotePlayoutWriteResult queueRemotePlayout (const float* const* source,
+                                                  int sourceChannels,
+                                                  int numSamples) noexcept;
+    RemotePlayoutWriteResult queueRemotePlayoutSilence (int numSamples) noexcept;
+
+    // Asynchronously drops stale queued remote audio on the next device
+    // callback. Call only from the same worker that writes playout PCM, e.g.
+    // after a room-clock revision or input/device discontinuity.
+    void clearRemotePlayout() noexcept;
+
+    // Monotonic native-output sample position. It advances at the start of
+    // every callback and lets the worker convert a room interval boundary into
+    // an output deadline. A device restart is signalled separately through the
+    // remote playout discontinuity counter.
+    std::uint64_t getOutputSampleSequence() const noexcept;
+
+private:
+    class CaptureRing final
+    {
+    public:
+        static constexpr int channelCount = 2;
+        static constexpr int capacitySamples = 48'000 * 12;
+
+        struct ReadResult
+        {
+            int samplesRead = 0;
+            std::uint64_t firstSampleSequence = 0;
+            std::uint64_t nextSampleSequence = 0;
+            std::uint32_t streamGeneration = 0;
+            std::uint64_t totalDroppedSamples = 0;
+            std::uint64_t totalDiscontinuities = 0;
+            bool discontinuityBefore = false;
+        };
+
+        CaptureRing();
+
+        void push (const float* const* input, int inputChannels, int numSamples) noexcept;
+        ReadResult pop (float* const* destination,
+                        int destinationChannels,
+                        int maxSamples) noexcept;
+        void markDiscontinuity() noexcept;
+        int getReadySamples() const noexcept;
+        std::uint64_t getDroppedSamples() const noexcept;
+        std::uint64_t getDiscontinuityCount() const noexcept;
+
+    private:
+        void copyRange (int destinationStart,
+                        const float* const* input,
+                        int inputChannels,
+                        int sourceStart,
+                        int numSamples) noexcept;
+        void stampRange (int destinationStart,
+                         std::uint64_t firstSourceSequence,
+                         std::uint32_t generation,
+                         int numSamples) noexcept;
+        void copyReadRange (float* const* destination,
+                            int destinationChannels,
+                            int destinationStart,
+                            int sourceStart,
+                            int numSamples) const noexcept;
+        int contiguousReadableSamples (int start1,
+                                       int size1,
+                                       int start2,
+                                       int size2,
+                                       std::uint64_t& firstSequence,
+                                       std::uint32_t& generation) const noexcept;
+
+        juce::AbstractFifo fifo { capacitySamples };
+        juce::AudioBuffer<float> samples { channelCount, capacitySamples };
+        std::vector<std::uint64_t> sourceSequences;
+        std::vector<std::uint32_t> streamGenerations;
+        std::atomic<std::uint64_t> nextSourceSequence { 0 };
+        std::atomic<std::uint64_t> droppedSamples { 0 };
+        std::atomic<std::uint64_t> discontinuityCount { 0 };
+        std::atomic<std::uint32_t> writeGeneration { 0 };
+
+        // Accessed only by the single non-real-time consumer.
+        std::uint64_t expectedReadSequence = 0;
+        std::uint32_t expectedReadGeneration = 0;
+        bool hasExpectedReadSequence = false;
+    };
+
+    class RemotePlayoutRing final
+    {
+    public:
+        static constexpr int channelCount = 2;
+        static constexpr int capacitySamples = 48'000 * 16;
+
+        struct WriteResult
+        {
+            int samplesQueued = 0;
+            int droppedSamples = 0;
+            std::uint64_t totalDroppedSamples = 0;
+            std::uint64_t totalDiscontinuities = 0;
+            bool clearPending = false;
+        };
+
+        RemotePlayoutRing();
+
+        WriteResult push (const float* const* source,
+                          int sourceChannels,
+                          int numSamples) noexcept;
+        WriteResult pushSilence (int numSamples) noexcept;
+        void mixInto (float* const* output,
+                      int outputChannels,
+                      int numSamples) noexcept;
+        void requestClear() noexcept;
+        int getReadySamples() const noexcept;
+        std::uint64_t getDroppedSamples() const noexcept;
+        std::uint64_t getUnderrunSamples() const noexcept;
+        std::uint64_t getDiscontinuityCount() const noexcept;
+
+    private:
+        WriteResult beginWrite (int requestedSamples,
+                                int& start1,
+                                int& size1,
+                                int& start2,
+                                int& size2) noexcept;
+        void finishWrite (WriteResult& result,
+                          int writtenSamples) noexcept;
+        void copyWriteRange (int destinationStart,
+                             const float* const* source,
+                             int sourceChannels,
+                             int sourceStart,
+                             int numSamples) noexcept;
+
+        juce::AbstractFifo fifo { capacitySamples };
+        juce::AudioBuffer<float> samples { channelCount, capacitySamples };
+        std::atomic<std::uint64_t> droppedSamples { 0 };
+        std::atomic<std::uint64_t> underrunSamples { 0 };
+        std::atomic<std::uint64_t> discontinuityCount { 0 };
+        // A generation handshake lets the callback discard pending material
+        // without ever resetting AbstractFifo concurrently with its producer.
+        // producerWriteActive covers the small prepare/copy/finishedWrite
+        // window that a clear request could otherwise split.
+        std::atomic<std::uint64_t> clearRequestGeneration { 0 };
+        std::atomic<std::uint64_t> clearedGeneration { 0 };
+        std::atomic<bool> producerWriteActive { false };
+    };
+
+    void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
+    void audioDeviceStopped() override;
+    void audioDeviceError (const juce::String& message) override;
+    void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                           int totalNumInputChannels,
+                                           float* const* outputChannelData,
+                                           int totalNumOutputChannels,
+                                           int numSamples,
+                                           const juce::AudioIODeviceCallbackContext& context) override;
+
+    juce::AudioDeviceManager deviceManager;
+    CaptureRing captureRing;
+    RemotePlayoutRing remotePlayoutRing;
+
+    std::atomic<bool> running { false };
+    std::atomic<double> sampleRate { 0.0 };
+    std::atomic<int> blockSize { 0 };
+    std::atomic<float> inputPeak { 0.0f };
+    std::atomic<float> outputPeak { 0.0f };
+    std::atomic<float> localMonitorGain { 0.0f };
+    std::atomic<std::uint64_t> outputSampleSequence { 0 };
+    std::atomic<bool> is48kHzCompatible { false };
+    std::atomic<int> deviceErrorCount { 0 };
+};
+
+} // namespace ninjam

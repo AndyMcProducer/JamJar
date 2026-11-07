@@ -1,0 +1,3417 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>JamJar</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --void: #06090a;
+        --ink: #081012;
+        --panel: #0c1516;
+        --panel-deep: #091112;
+        --panel-raised: #111d1f;
+        --line: rgba(190, 227, 218, 0.14);
+        --line-strong: rgba(190, 227, 218, 0.28);
+        --text: #ebf2ed;
+        --muted: #8b9a95;
+        --dim: #52625e;
+        --lime: #c7fa4c;
+        --lime-deep: #83ac20;
+        --amber: #f9bf5a;
+        --coral: #ff7468;
+        --cyan: #88e7dc;
+        --shadow: rgba(0, 0, 0, 0.36);
+        --mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        --sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+
+      * { box-sizing: border-box; }
+
+      html { background: var(--void); }
+
+      body {
+        min-width: 320px;
+        min-height: 100vh;
+        margin: 0;
+        overflow-x: hidden;
+        color: var(--text);
+        background:
+          radial-gradient(ellipse 65% 38% at 54% -8%, rgba(103, 137, 46, 0.14), transparent 72%),
+          linear-gradient(90deg, rgba(168, 216, 188, 0.025) 1px, transparent 1px),
+          linear-gradient(rgba(168, 216, 188, 0.02) 1px, transparent 1px),
+          var(--void);
+        background-size: auto, 28px 28px, 28px 28px, auto;
+        font-family: var(--sans);
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--lime);
+        outline-offset: 3px;
+      }
+
+      .app-shell {
+        position: relative;
+        width: min(1540px, 100%);
+        min-height: 100vh;
+        margin: 0 auto;
+        padding: 18px clamp(14px, 2vw, 30px) 28px;
+      }
+
+      .app-shell::before {
+        position: fixed;
+        z-index: -1;
+        inset: 0;
+        pointer-events: none;
+        content: "";
+        opacity: 0.32;
+        background-image: repeating-linear-gradient(
+          0deg,
+          rgba(255,255,255,0.015) 0,
+          rgba(255,255,255,0.015) 1px,
+          transparent 1px,
+          transparent 4px
+        );
+        mix-blend-mode: soft-light;
+      }
+
+      .topbar {
+        display: grid;
+        grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr);
+        align-items: center;
+        gap: 18px;
+        min-height: 60px;
+        padding: 0 12px 0 2px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+      }
+
+      .brand-mark {
+        position: relative;
+        display: grid;
+        width: 29px;
+        height: 29px;
+        place-items: center;
+        overflow: hidden;
+        color: var(--void);
+        background: var(--lime);
+        clip-path: polygon(0 0, 74% 0, 100% 26%, 100% 100%, 26% 100%, 0 74%);
+        box-shadow: 0 0 28px rgba(199, 250, 76, 0.24);
+      }
+
+      .brand-mark::before,
+      .brand-mark::after {
+        position: absolute;
+        width: 3px;
+        content: "";
+        background: var(--void);
+      }
+
+      .brand-mark::before { height: 19px; transform: rotate(45deg); }
+      .brand-mark::after { height: 13px; transform: rotate(-45deg); }
+
+      .wordmark {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 800;
+        line-height: 1;
+        letter-spacing: 0.15em;
+      }
+
+      .product-type {
+        display: block;
+        margin-top: 5px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 0.13em;
+      }
+
+      .room-readout {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 11px;
+        letter-spacing: 0.04em;
+        white-space: nowrap;
+      }
+
+      .live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--lime);
+        box-shadow: 0 0 0 4px rgba(199, 250, 76, 0.1), 0 0 14px rgba(199, 250, 76, 0.8);
+        animation: pulse 2.4s infinite;
+      }
+
+      .live-dot.is-offline {
+        background: var(--dim);
+        box-shadow: none;
+        animation: none;
+      }
+
+      .live-dot.is-connecting {
+        background: var(--amber);
+        box-shadow: 0 0 0 4px rgba(249, 191, 90, 0.08), 0 0 10px rgba(249, 191, 90, 0.45);
+      }
+
+      .top-actions {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 12px;
+      }
+
+      .connection-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 26px;
+        padding: 0 10px;
+        border: 1px solid rgba(199, 250, 76, 0.24);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.05);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.07em;
+      }
+
+      .connection-pill::before {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        content: "";
+        background: currentColor;
+      }
+
+      .connection-pill.is-offline {
+        border-color: var(--line);
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.02);
+      }
+
+      .connection-pill.is-connecting {
+        border-color: rgba(249, 191, 90, 0.32);
+        color: var(--amber);
+        background: rgba(249, 191, 90, 0.06);
+      }
+
+      .icon-button {
+        display: grid;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        place-items: center;
+        border: 1px solid var(--line);
+        color: var(--text);
+        background: transparent;
+        transition: border-color 160ms ease, color 160ms ease, background 160ms ease;
+      }
+
+      .icon-button:hover {
+        border-color: var(--line-strong);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.06);
+      }
+
+      .icon {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-linecap: square;
+        stroke-linejoin: miter;
+        stroke-width: 1.5;
+      }
+
+      .console {
+        display: grid;
+        grid-template-columns: minmax(228px, 0.72fr) minmax(390px, 1.66fr) minmax(258px, 0.86fr);
+        grid-template-areas:
+          "control peers diagnostics"
+          "control peers feed"
+          "transport transport feed";
+        grid-template-rows: auto minmax(196px, 1fr) auto;
+        gap: 14px;
+        padding-top: 17px;
+        align-items: stretch;
+      }
+
+      .panel {
+        position: relative;
+        min-width: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        background:
+          linear-gradient(145deg, rgba(255,255,255,0.022), transparent 28%),
+          var(--panel);
+        box-shadow: 0 18px 45px var(--shadow);
+      }
+
+      .panel::after {
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 21px;
+        height: 21px;
+        border-top: 1px solid rgba(199, 250, 76, 0.44);
+        border-right: 1px solid rgba(199, 250, 76, 0.44);
+        content: "";
+        opacity: 0.65;
+      }
+
+      .panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 44px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .section-kicker {
+        margin: 0;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .section-index {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+
+      .control-panel { grid-area: control; }
+      .transport-panel { grid-area: transport; }
+      .diagnostics-panel { grid-area: diagnostics; }
+      .peer-panel { grid-area: peers; }
+      .feed-panel { grid-area: feed; }
+
+      .control-content {
+        display: grid;
+        gap: 17px;
+        padding: 17px;
+      }
+
+      .field-label {
+        display: block;
+        margin-bottom: 8px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+      }
+
+      .room-input-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+      }
+
+      .room-input,
+      .device-select,
+      .chat-input {
+        width: 100%;
+        border: 1px solid var(--line-strong);
+        border-radius: 0;
+        color: var(--text);
+        background: #071011;
+      }
+
+      .room-input {
+        min-width: 0;
+        height: 41px;
+        padding: 0 11px;
+        font-family: var(--mono);
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .room-input::placeholder { color: var(--dim); }
+
+      .primary-button,
+      .utility-button,
+      .switch,
+      .peer-action {
+        border-radius: 0;
+      }
+
+      .primary-button {
+        min-width: 79px;
+        height: 41px;
+        padding: 0 14px;
+        border: 1px solid var(--lime);
+        color: #142000;
+        background: var(--lime);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 900;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        box-shadow: 3px 3px 0 rgba(131, 172, 32, 0.45);
+        transition: transform 150ms ease, box-shadow 150ms ease, background 150ms ease;
+      }
+
+      .primary-button:hover {
+        background: #d9ff77;
+        transform: translate(-1px, -1px);
+        box-shadow: 5px 5px 0 rgba(131, 172, 32, 0.35);
+      }
+
+      .primary-button:active {
+        transform: translate(1px, 1px);
+        box-shadow: 1px 1px 0 rgba(131, 172, 32, 0.45);
+      }
+
+      .room-status {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 8px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .room-status strong {
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.05em;
+      }
+
+      .audio-device {
+        padding-top: 15px;
+        border-top: 1px solid var(--line);
+      }
+
+      .device-select {
+        height: 37px;
+        padding: 0 34px 0 10px;
+        appearance: none;
+        background-image:
+          linear-gradient(45deg, transparent 50%, var(--lime) 50%),
+          linear-gradient(135deg, var(--lime) 50%, transparent 50%);
+        background-position:
+          calc(100% - 17px) 15px,
+          calc(100% - 12px) 15px;
+        background-size: 5px 5px, 5px 5px;
+        background-repeat: no-repeat;
+        color: var(--text);
+        font-size: 12px;
+      }
+
+      .device-meta {
+        display: flex;
+        justify-content: space-between;
+        margin-top: 9px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+      }
+
+      .device-meta strong { color: var(--cyan); font-weight: 600; }
+
+      .input-section {
+        display: grid;
+        grid-template-columns: 1fr 92px;
+        gap: 14px;
+        align-items: end;
+        padding-top: 16px;
+        border-top: 1px solid var(--line);
+      }
+
+      .meter-reading {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        margin-bottom: 7px;
+      }
+
+      .meter-reading strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 18px;
+        letter-spacing: -0.06em;
+      }
+
+      .meter-reading span {
+        color: var(--amber);
+        font-family: var(--mono);
+        font-size: 9px;
+        letter-spacing: 0.06em;
+      }
+
+      .level-track {
+        position: relative;
+        height: 9px;
+        overflow: hidden;
+        border: 1px solid rgba(235, 242, 237, 0.14);
+        background:
+          repeating-linear-gradient(90deg, transparent 0 18px, rgba(0,0,0,0.58) 18px 20px),
+          #162123;
+      }
+
+      .level-fill {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 0;
+        background: linear-gradient(90deg, var(--lime) 0 74%, var(--amber) 74% 92%, var(--coral) 92%);
+        box-shadow: 0 0 14px rgba(199, 250, 76, 0.35);
+        transition: width 120ms linear;
+      }
+
+      .monitor-control {
+        display: grid;
+        gap: 8px;
+        justify-items: end;
+      }
+
+      .switch {
+        position: relative;
+        width: 55px;
+        height: 25px;
+        padding: 0;
+        border: 1px solid var(--line-strong);
+        background: #071011;
+      }
+
+      .switch::before {
+        position: absolute;
+        top: 4px;
+        left: 4px;
+        width: 15px;
+        height: 15px;
+        content: "";
+        background: var(--dim);
+        transition: transform 160ms ease, background 160ms ease;
+      }
+
+      .switch[aria-pressed="true"] {
+        border-color: rgba(199, 250, 76, 0.55);
+        background: rgba(199, 250, 76, 0.08);
+      }
+
+      .switch[aria-pressed="true"]::before {
+        background: var(--lime);
+        transform: translateX(29px);
+      }
+
+      .switch-label {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+      }
+
+      .transport-panel {
+        isolation: isolate;
+        min-height: 530px;
+      }
+
+      .transport-panel::before {
+        position: absolute;
+        z-index: -1;
+        top: 30%;
+        left: 50%;
+        width: 320px;
+        height: 320px;
+        border-radius: 50%;
+        content: "";
+        opacity: 0.16;
+        background: radial-gradient(circle, rgba(199, 250, 76, 0.42), transparent 67%);
+        transform: translate(-50%, -50%);
+        filter: blur(22px);
+      }
+
+      .transport-body {
+        display: grid;
+        grid-template-columns: minmax(250px, 0.94fr) minmax(240px, 1.06fr);
+        gap: clamp(15px, 2vw, 26px);
+        align-items: center;
+        padding: 23px clamp(17px, 3vw, 38px) 18px;
+      }
+
+      .transport-focus {
+        display: grid;
+        grid-template-columns: minmax(136px, 0.9fr) minmax(116px, 0.7fr);
+        gap: 14px;
+        align-items: center;
+      }
+
+      .transport-ring {
+        --progress: 71.5%;
+        position: relative;
+        display: grid;
+        width: min(100%, 196px);
+        aspect-ratio: 1;
+        margin: auto;
+        place-items: center;
+        border-radius: 50%;
+        background:
+          radial-gradient(circle, var(--panel) 0 62%, transparent 62.5%),
+          conic-gradient(
+            from -90deg,
+            var(--amber) 0 var(--progress),
+            rgba(199, 250, 76, 0.13) var(--progress) 100%
+          );
+        box-shadow: inset 0 0 0 1px rgba(249, 191, 90, 0.28), 0 0 50px rgba(249, 191, 90, 0.08);
+      }
+
+      .transport-ring::before {
+        position: absolute;
+        inset: 9.5%;
+        border: 1px dashed rgba(190, 227, 218, 0.21);
+        border-radius: 50%;
+        content: "";
+      }
+
+      .transport-ring::after {
+        position: absolute;
+        top: 7%;
+        left: 50%;
+        width: 1px;
+        height: 18%;
+        content: "";
+        background: var(--amber);
+        box-shadow: 0 0 11px rgba(249, 191, 90, 0.8);
+        transform: translateX(-50%);
+        transform-origin: 50% 250%;
+      }
+
+      .transport-core {
+        position: relative;
+        z-index: 1;
+        display: grid;
+        gap: 5px;
+        place-items: center;
+        text-align: center;
+      }
+
+      .transport-core span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+      }
+
+      .transport-core strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: clamp(32px, 4.2vw, 47px);
+        font-weight: 500;
+        letter-spacing: -0.11em;
+        line-height: 0.88;
+      }
+
+      .transport-core em {
+        color: var(--amber);
+        font-family: var(--mono);
+        font-size: 11px;
+        font-style: normal;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      .transport-data {
+        display: grid;
+        gap: 11px;
+        padding: 4px 0;
+      }
+
+      .large-stat {
+        padding-bottom: 11px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .large-stat span,
+      .mini-stat span {
+        display: block;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+
+      .large-stat strong {
+        display: block;
+        margin-top: 5px;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.09em;
+      }
+
+      .large-stat strong b {
+        margin-left: 5px;
+        color: var(--lime);
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+      }
+
+      .mini-stat-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+
+      .mini-stat strong {
+        display: block;
+        margin-top: 4px;
+        color: var(--cyan);
+        font-family: var(--mono);
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.05em;
+      }
+
+      .interval-lane {
+        padding: 0 clamp(17px, 3vw, 38px) 22px;
+      }
+
+      .beat-labels {
+        display: flex;
+        justify-content: space-between;
+        padding-bottom: 7px;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 9px;
+      }
+
+      .beat-lane {
+        display: grid;
+        grid-template-columns: repeat(16, 1fr);
+        gap: 3px;
+        height: 13px;
+      }
+
+      .beat {
+        position: relative;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        background: #091314;
+      }
+
+      .beat::after {
+        position: absolute;
+        inset: 0;
+        content: "";
+        background: var(--amber);
+        transform: translateX(-102%);
+        transition: transform 180ms ease;
+      }
+
+      .beat.complete::after { transform: translateX(0); }
+      .beat.current { border-color: var(--amber); }
+      .beat.current::after { animation: beat-scan 620ms ease-in-out infinite alternate; }
+
+      .handoff-note {
+        display: flex;
+        gap: 8px;
+        align-items: flex-start;
+        margin: 13px 0 0;
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.45;
+      }
+
+      .handoff-note::before {
+        width: 6px;
+        height: 6px;
+        margin-top: 5px;
+        flex: none;
+        content: "";
+        background: var(--amber);
+        box-shadow: 0 0 10px rgba(249, 191, 90, 0.48);
+      }
+
+      .interval-video-stage {
+        display: grid;
+        gap: 11px;
+        min-width: 0;
+        align-content: center;
+      }
+
+      .video-viewport {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        overflow: hidden;
+        border: 1px solid rgba(136, 231, 220, 0.28);
+        background:
+          radial-gradient(ellipse 70% 100% at 53% 50%, rgba(249, 191, 90, 0.18), transparent 68%),
+          linear-gradient(135deg, #172c2a 0%, #081415 56%, #04100f 100%);
+        box-shadow: inset 0 0 0 1px rgba(199, 250, 76, 0.04), 0 17px 34px rgba(0, 0, 0, 0.22);
+      }
+
+      .video-viewport::before {
+        position: absolute;
+        z-index: 0;
+        inset: 0;
+        content: "";
+        opacity: 0.68;
+        background:
+          linear-gradient(90deg, transparent 49.6%, rgba(136, 231, 220, 0.13) 50%, transparent 50.4%),
+          linear-gradient(0deg, transparent 49.6%, rgba(136, 231, 220, 0.1) 50%, transparent 50.4%),
+          repeating-linear-gradient(90deg, transparent 0 29px, rgba(136, 231, 220, 0.055) 30px),
+          repeating-linear-gradient(0deg, transparent 0 23px, rgba(136, 231, 220, 0.048) 24px);
+      }
+
+      .interval-video,
+      .interval-video-image {
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0;
+        transition: opacity 200ms ease;
+      }
+
+      .video-viewport.has-native-video .interval-video { opacity: 1; }
+      .interval-video-image {
+        z-index: 2;
+        pointer-events: none;
+      }
+
+      .video-viewport.has-native-interval-image .interval-video-image { opacity: 1; }
+      .video-viewport.has-native-interval-image .interval-video { opacity: 0; }
+
+      .video-tag,
+      .av-lock {
+        position: absolute;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+
+      .video-tag {
+        top: 9px;
+        left: 10px;
+        padding: 5px 6px;
+        border-left: 1px solid var(--cyan);
+        background: rgba(3, 10, 10, 0.68);
+      }
+
+      .video-tag span { color: var(--cyan); }
+
+      .av-lock {
+        right: 10px;
+        bottom: 9px;
+        padding: 6px 7px;
+        border: 1px solid rgba(199, 250, 76, 0.32);
+        color: var(--lime);
+        background: rgba(3, 10, 10, 0.77);
+      }
+
+      .av-lock::before {
+        width: 5px;
+        height: 5px;
+        content: "";
+        background: currentColor;
+        box-shadow: 0 0 9px currentColor;
+      }
+
+      .video-stage-meta {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: baseline;
+        padding: 0 2px;
+      }
+
+      .video-stage-meta strong {
+        overflow: hidden;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .video-stage-meta span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-align: right;
+      }
+
+      .room-timing {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 14px;
+        align-items: center;
+        margin-top: 16px;
+        padding: 12px 0 0;
+        border-top: 1px solid var(--line);
+      }
+
+      .timing-relationship {
+        display: grid;
+        gap: 4px;
+      }
+
+      .timing-relationship span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.11em;
+      }
+
+      .timing-relationship strong {
+        color: var(--cyan);
+        font-family: var(--mono);
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: -0.04em;
+      }
+
+      .host-tempo {
+        display: flex;
+        align-items: end;
+        gap: 6px;
+      }
+
+      .tempo-field {
+        display: grid;
+        gap: 4px;
+      }
+
+      .tempo-field span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+
+      .tempo-input {
+        width: 58px;
+        height: 28px;
+        padding: 0 6px;
+        border: 1px solid var(--line-strong);
+        border-radius: 0;
+        color: var(--text);
+        background: #071011;
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .schedule-button {
+        height: 28px;
+        padding: 0 8px;
+        border: 1px solid rgba(249, 191, 90, 0.55);
+        color: var(--amber);
+        background: rgba(249, 191, 90, 0.05);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 800;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+        transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+      }
+
+      .schedule-button:hover {
+        border-color: var(--amber);
+        background: rgba(249, 191, 90, 0.12);
+      }
+
+      .pending-tempo {
+        grid-column: 1 / -1;
+        min-height: 0;
+        margin: -5px 0 0;
+        color: var(--amber);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      .pending-tempo[hidden] { display: none; }
+
+      .diagnostic-content {
+        display: grid;
+        gap: 0;
+        padding: 4px 17px 17px;
+      }
+
+      .diagnostic-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        min-height: 57px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .diagnostic-row span {
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .diagnostic-row strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .diagnostic-row strong.good { color: var(--lime); }
+      .diagnostic-row strong.warn { color: var(--amber); }
+
+      .signal-bars {
+        display: inline-flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 16px;
+        margin-right: 6px;
+      }
+
+      .signal-bars i {
+        display: block;
+        width: 3px;
+        background: var(--lime);
+      }
+
+      .signal-bars i:nth-child(1) { height: 5px; }
+      .signal-bars i:nth-child(2) { height: 8px; }
+      .signal-bars i:nth-child(3) { height: 12px; }
+      .signal-bars i:nth-child(4) { height: 16px; opacity: 0.34; }
+
+      .invite {
+        display: grid;
+        gap: 8px;
+        margin-top: 17px;
+        padding: 12px;
+        border-left: 2px solid var(--lime-deep);
+        background: rgba(199, 250, 76, 0.045);
+      }
+
+      .invite span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+      }
+
+      .invite code {
+        overflow: hidden;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 10px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .utility-button {
+        min-height: 31px;
+        padding: 0 9px;
+        border: 1px solid var(--line-strong);
+        color: var(--text);
+        background: transparent;
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+      }
+
+      .utility-button:hover {
+        border-color: var(--lime);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.06);
+      }
+
+      .peer-panel .panel-header {
+        min-height: 47px;
+      }
+
+      .peer-summary {
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+      }
+
+      .peer-list {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .peer {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) minmax(118px, 0.78fr) auto;
+        gap: 12px;
+        align-items: center;
+        min-height: 116px;
+        padding: 15px 16px;
+        border-right: 1px solid var(--line);
+      }
+
+      .peer-empty {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .peer:last-child { border-right: 0; }
+
+      .peer-avatar {
+        display: grid;
+        width: 34px;
+        height: 34px;
+        place-items: center;
+        border: 1px solid var(--line-strong);
+        color: var(--lime);
+        background: linear-gradient(145deg, rgba(199, 250, 76, 0.15), rgba(199, 250, 76, 0.02));
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 700;
+      }
+
+      .peer:nth-child(2) .peer-avatar { color: var(--cyan); background: linear-gradient(145deg, rgba(136, 231, 220, 0.16), rgba(136, 231, 220, 0.02)); }
+      .peer:nth-child(3) .peer-avatar { color: var(--amber); background: linear-gradient(145deg, rgba(249, 191, 90, 0.16), rgba(249, 191, 90, 0.02)); }
+
+      .peer-name {
+        overflow: hidden;
+        margin: 0;
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 650;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .peer-instrument {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 4px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        letter-spacing: 0.05em;
+      }
+
+      .ready-tick {
+        width: 5px;
+        height: 5px;
+        background: var(--lime);
+        box-shadow: 0 0 9px rgba(199, 250, 76, 0.55);
+      }
+
+      .peer-level {
+        display: grid;
+        min-width: 116px;
+        gap: 6px;
+      }
+
+      .peer-level-header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 7px;
+      }
+
+      .peer-level strong,
+      .peer-gain-value {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 600;
+        text-align: right;
+      }
+
+      .peer-gain-value {
+        color: var(--lime);
+        font-size: 9px;
+        letter-spacing: -0.03em;
+      }
+
+      .small-level {
+        height: 5px;
+      }
+
+      .peer-gain {
+        display: grid;
+        grid-template-columns: auto minmax(45px, 1fr);
+        gap: 7px;
+        align-items: center;
+        margin-top: 1px;
+      }
+
+      .peer-gain span {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+
+      .peer-gain-slider {
+        --gain-percent: 70%;
+        width: 100%;
+        height: 14px;
+        margin: 0;
+        appearance: none;
+        cursor: ew-resize;
+        background: transparent;
+      }
+
+      .peer-gain-slider::-webkit-slider-runnable-track {
+        height: 4px;
+        border: 1px solid rgba(190, 227, 218, 0.18);
+        background: linear-gradient(90deg, var(--lime) 0 var(--gain-percent), #1d2a2a var(--gain-percent) 100%);
+      }
+
+      .peer-gain-slider::-webkit-slider-thumb {
+        width: 9px;
+        height: 14px;
+        margin-top: -6px;
+        appearance: none;
+        border: 1px solid #e8ffd1;
+        border-radius: 0;
+        background: var(--lime);
+        box-shadow: 0 0 9px rgba(199, 250, 76, 0.32);
+      }
+
+      .peer-gain-slider::-moz-range-track {
+        height: 4px;
+        border: 1px solid rgba(190, 227, 218, 0.18);
+        background: #1d2a2a;
+      }
+
+      .peer-gain-slider::-moz-range-progress {
+        height: 4px;
+        background: var(--lime);
+      }
+
+      .peer-gain-slider::-moz-range-thumb {
+        width: 8px;
+        height: 13px;
+        border: 1px solid #e8ffd1;
+        border-radius: 0;
+        background: var(--lime);
+        box-shadow: 0 0 9px rgba(199, 250, 76, 0.32);
+      }
+
+      .peer-controls {
+        display: flex;
+        gap: 4px;
+      }
+
+      .peer-action {
+        display: grid;
+        width: 26px;
+        height: 26px;
+        padding: 0;
+        place-items: center;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        background: transparent;
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        transition: color 150ms ease, border-color 150ms ease, background 150ms ease;
+      }
+
+      .peer-action:hover,
+      .peer-action[aria-pressed="true"] {
+        border-color: var(--lime);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.08);
+      }
+
+      .feed-panel {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 330px;
+        align-items: stretch;
+      }
+
+      .event-feed {
+        padding: 13px 17px;
+        border-right: 1px solid var(--line);
+      }
+
+      .event-feed h2 {
+        margin: 0 0 9px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      .events {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px 17px;
+        color: var(--muted);
+        font-size: 10px;
+      }
+
+      .events span { white-space: nowrap; }
+      .events time { margin-right: 5px; color: var(--dim); font-family: var(--mono); }
+      .events b { color: var(--cyan); font-weight: 650; }
+
+      .chat-form {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 7px;
+        align-items: center;
+        padding: 13px;
+      }
+
+      .chat-input {
+        height: 33px;
+        min-width: 0;
+        padding: 0 10px;
+        color: var(--text);
+        font-size: 11px;
+      }
+
+      .chat-send {
+        min-width: 46px;
+        height: 33px;
+        padding: 0 10px;
+        border: 1px solid var(--line-strong);
+        color: var(--lime);
+        background: transparent;
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+      }
+
+      .chat-send:hover {
+        border-color: var(--lime);
+        background: rgba(199, 250, 76, 0.08);
+      }
+
+      /*
+        Live performance workspace
+        --------------------------
+        Keep the native state surfaces intact, but give the musician a stable
+        physical-console reading order: own channel, remote stage, chat rail,
+        then the interval deck underneath the performance surfaces.
+      */
+      /* Keep the console deliberately flat and rack-like: hierarchy comes
+         from rules, status LEDs, and spacing rather than decorative sheen. */
+      body { background: var(--void); }
+      .app-shell::before { display: none; }
+      .panel { background: var(--panel); }
+
+      .topbar {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 14px;
+      }
+
+      .header-session {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        justify-content: center;
+        gap: 13px;
+      }
+
+      .header-session .room-readout {
+        min-width: 0;
+        justify-content: flex-start;
+      }
+
+      .header-room-control {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: 7px;
+      }
+
+      .header-room-input {
+        width: clamp(126px, 13vw, 184px);
+        height: 32px;
+        padding: 0 9px;
+        font-size: 11px;
+        letter-spacing: 0.09em;
+      }
+
+      .header-join-button {
+        min-width: 62px;
+        width: auto;
+        height: 32px;
+        padding: 0 10px;
+        box-shadow: 2px 2px 0 rgba(131, 172, 32, 0.45);
+      }
+
+      .header-room-status {
+        display: none;
+        min-width: 0;
+        max-width: 200px;
+        gap: 3px;
+        line-height: 1.18;
+      }
+
+      .header-room-status span,
+      .header-room-status strong {
+        overflow: hidden;
+        font-family: var(--mono);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .header-room-status span {
+        color: var(--muted);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+      }
+
+      .header-room-status strong {
+        color: var(--lime);
+        font-size: 9px;
+        letter-spacing: 0.08em;
+      }
+
+      .header-session[data-room-mode="joined"] .header-room-input,
+      .header-session[data-room-mode="connecting"] .header-room-input {
+        display: none;
+      }
+
+      .header-session[data-room-mode="joined"] .header-room-status,
+      .header-session[data-room-mode="connecting"] .header-room-status {
+        display: grid;
+      }
+
+      .control-panel {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .control-content {
+        align-content: start;
+        flex: 1;
+      }
+
+      .local-channel-slate {
+        position: relative;
+        display: grid;
+        gap: 7px;
+        min-height: 104px;
+        padding: 14px;
+        border: 1px solid rgba(136, 231, 220, 0.25);
+        background: #071112;
+      }
+
+      .local-channel-slate::before {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 44%;
+        height: 2px;
+        content: "";
+        background: var(--lime);
+        box-shadow: 0 0 14px rgba(199, 250, 76, 0.5);
+      }
+
+      .local-channel-slate span,
+      .local-channel-slate small {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+
+      .local-channel-slate strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 15px;
+        letter-spacing: -0.05em;
+      }
+
+      .local-channel-slate small { color: var(--cyan); }
+
+      .transport-panel {
+        min-height: 0;
+      }
+
+      .transport-panel::before {
+        display: none;
+      }
+
+      .transport-body {
+        display: block;
+        padding: 17px clamp(17px, 2.6vw, 32px) 9px;
+      }
+
+      .transport-focus {
+        grid-template-columns: minmax(142px, 0.44fr) minmax(0, 1.56fr);
+        gap: clamp(18px, 3vw, 34px);
+      }
+
+      .transport-ring {
+        width: min(100%, 152px);
+      }
+
+      .transport-core strong {
+        font-size: clamp(28px, 3.2vw, 41px);
+      }
+
+      .transport-data {
+        grid-template-columns: minmax(125px, 0.8fr) repeat(2, minmax(115px, 0.72fr));
+        gap: 12px;
+        align-items: stretch;
+      }
+
+      .large-stat {
+        display: grid;
+        align-content: center;
+        padding: 0 14px 0 0;
+        border-right: 1px solid var(--line);
+        border-bottom: 0;
+      }
+
+      .mini-stat-grid {
+        gap: 7px;
+        padding-left: 2px;
+      }
+
+      .interval-lane {
+        padding: 5px clamp(17px, 2.6vw, 32px) 19px;
+      }
+
+      .room-timing {
+        margin-top: 13px;
+      }
+
+      .peer-panel {
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr);
+        min-height: 0;
+      }
+
+      .remote-focus-stage {
+        display: grid;
+        grid-template-columns: minmax(0, 1.36fr) minmax(155px, 0.64fr);
+        gap: 13px;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--line);
+        background: #091314;
+      }
+
+      .remote-focus-copy {
+        display: grid;
+        align-content: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .remote-focus-copy span,
+      .remote-focus-copy small {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+
+      .remote-focus-copy strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 14px;
+        line-height: 1.25;
+        letter-spacing: -0.04em;
+      }
+
+      .remote-focus-copy small { color: var(--cyan); line-height: 1.45; }
+
+      .interval-video-stage {
+        align-content: stretch;
+      }
+
+      .video-viewport {
+        min-height: 182px;
+        aspect-ratio: 16 / 9;
+        background: #071112;
+      }
+
+      .video-viewport::before {
+        inset: 11px;
+        border: 1px solid rgba(136, 231, 220, 0.12);
+        background: transparent;
+        opacity: 1;
+      }
+
+      .video-stage-meta {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 3px;
+      }
+
+      .video-stage-meta span { text-align: left; }
+
+      .peer-list {
+        grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+        align-content: start;
+        overflow: auto;
+        padding: 13px;
+        gap: 10px;
+      }
+
+      .peer {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+          "camera camera"
+          "identity controls"
+          "level level";
+        gap: 10px;
+        min-height: 202px;
+        padding: 11px;
+        border: 1px solid var(--line);
+        background: rgba(2, 9, 9, 0.33);
+      }
+
+      .peer:last-child { border-right: 1px solid var(--line); }
+
+      .peer-empty {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "empty";
+        min-height: 120px;
+        border-style: dashed;
+      }
+
+      .peer-empty .peer-info {
+        grid-area: empty;
+        align-self: center;
+      }
+
+      .peer-camera {
+        position: relative;
+        display: grid;
+        grid-area: camera;
+        min-height: 89px;
+        overflow: hidden;
+        align-content: space-between;
+        padding: 9px;
+        border: 1px solid rgba(136, 231, 220, 0.19);
+        background: #071112;
+      }
+
+      .peer-camera::after {
+        position: absolute;
+        right: 10px;
+        bottom: 10px;
+        width: 26px;
+        height: 1px;
+        content: "";
+        background: var(--amber);
+        box-shadow: 0 0 10px rgba(249, 191, 90, 0.5);
+      }
+
+      .peer-camera span,
+      .peer-camera strong {
+        position: relative;
+        z-index: 1;
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+      }
+
+      .peer-camera span { color: var(--muted); }
+      .peer-camera strong { color: var(--cyan); }
+
+      .peer-identity {
+        display: flex;
+        grid-area: identity;
+        min-width: 0;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .peer-avatar {
+        width: 29px;
+        height: 29px;
+        flex: 0 0 auto;
+        background: rgba(199, 250, 76, 0.08);
+      }
+
+      .peer:nth-child(2) .peer-avatar { background: rgba(136, 231, 220, 0.08); }
+      .peer:nth-child(3) .peer-avatar { background: rgba(249, 191, 90, 0.08); }
+
+      .peer-info { min-width: 0; }
+
+      .peer-name { font-size: 12px; }
+      .peer-instrument { font-size: 8px; }
+
+      .peer-level {
+        grid-area: level;
+        min-width: 0;
+      }
+
+      .peer-controls {
+        grid-area: controls;
+        align-self: center;
+      }
+
+      .peer-gain-value { font-size: 8px; }
+
+      .diagnostics-panel {
+        align-self: start;
+      }
+
+      .diagnostic-content {
+        padding: 2px 13px 12px;
+      }
+
+      .diagnostic-row {
+        min-height: 38px;
+      }
+
+      .diagnostic-row span { font-size: 10px; }
+      .diagnostic-row strong { font-size: 10px; }
+
+      .invite {
+        gap: 6px;
+        margin-top: 10px;
+        padding: 9px;
+      }
+
+      .utility-button { min-height: 27px; }
+
+      .feed-panel {
+        display: flex;
+        min-height: 356px;
+        flex-direction: column;
+      }
+
+      .feed-panel .panel-header { flex: 0 0 auto; }
+
+      .event-feed {
+        display: flex;
+        min-height: 126px;
+        flex: 1 1 auto;
+        flex-direction: column;
+        padding: 14px 15px;
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+        overflow: auto;
+      }
+
+      .events {
+        flex-direction: column;
+        flex-wrap: nowrap;
+        gap: 8px;
+      }
+
+      .chat-form {
+        flex: 0 0 auto;
+        margin-top: auto;
+        padding: 12px;
+        border-top: 1px solid rgba(199, 250, 76, 0.08);
+      }
+
+      .state-layer {
+        position: fixed;
+        z-index: 5;
+        inset: 0;
+        display: none;
+        place-items: center;
+        padding: 22px;
+        background: rgba(3, 7, 7, 0.78);
+        backdrop-filter: blur(7px);
+      }
+
+      .state-layer.is-visible { display: grid; }
+
+      .state-card {
+        width: min(440px, 100%);
+        padding: 28px;
+        border: 1px solid var(--line-strong);
+        background: var(--panel);
+        box-shadow: 0 20px 70px rgba(0,0,0,0.55);
+      }
+
+      .state-card p:first-child {
+        margin: 0 0 10px;
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+      }
+
+      .state-card h1 {
+        margin: 0;
+        font-size: 22px;
+        line-height: 1.1;
+      }
+
+      .state-card p:last-of-type {
+        margin: 12px 0 20px;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+
+      .toast {
+        position: fixed;
+        z-index: 8;
+        right: 20px;
+        bottom: 20px;
+        max-width: min(370px, calc(100vw - 40px));
+        padding: 11px 13px;
+        border-left: 2px solid var(--lime);
+        color: var(--text);
+        background: #101d1e;
+        box-shadow: 0 16px 42px rgba(0,0,0,0.42);
+        font-family: var(--mono);
+        font-size: 10px;
+        line-height: 1.45;
+        opacity: 0;
+        transform: translateY(12px);
+        pointer-events: none;
+        transition: opacity 180ms ease, transform 180ms ease;
+      }
+
+      .toast.is-visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      @keyframes pulse {
+        0%, 100% { box-shadow: 0 0 0 4px rgba(199, 250, 76, 0.1), 0 0 14px rgba(199, 250, 76, 0.8); }
+        50% { box-shadow: 0 0 0 7px rgba(199, 250, 76, 0.03), 0 0 21px rgba(199, 250, 76, 0.6); }
+      }
+
+      @keyframes beat-scan {
+        from { transform: translateX(-73%); }
+        to { transform: translateX(-15%); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after {
+          scroll-behavior: auto !important;
+          animation-duration: 0.001ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.001ms !important;
+        }
+      }
+
+      /* The native companion commonly lives in a short desktop window. Keep
+         the shared clock in view there, and let dense member/device detail
+         scroll inside its own rail instead of pushing the interval deck below
+         the WebView viewport. */
+      @media (min-width: 961px) and (max-height: 860px) {
+        html,
+        body {
+          height: 100%;
+          overflow: hidden;
+        }
+
+        .app-shell {
+          height: 100vh;
+          min-height: 0;
+          padding-top: 8px;
+          padding-bottom: 8px;
+          overflow: hidden;
+        }
+
+        .topbar {
+          min-height: 46px;
+        }
+
+        .console {
+          height: calc(100vh - 62px);
+          grid-template-rows: minmax(0, 1fr) minmax(0, 0.23fr) minmax(188px, 0.58fr);
+          gap: 9px;
+          padding-top: 9px;
+        }
+
+        .panel-header {
+          min-height: 36px;
+          padding: 0 12px;
+        }
+
+        .control-content {
+          gap: 10px;
+          padding: 11px;
+          overflow: auto;
+        }
+
+        .field-label { margin-bottom: 6px; }
+        .room-input,
+        .primary-button { height: 35px; }
+        .room-status { font-size: 10px; }
+        .audio-device,
+        .input-section { padding-top: 10px; }
+        .device-meta { margin-top: 6px; }
+        .monitor-control { gap: 5px; }
+
+        .local-channel-slate {
+          min-height: 72px;
+          gap: 4px;
+          padding: 10px;
+        }
+
+        .local-channel-slate strong { font-size: 12px; }
+        .local-channel-slate small { line-height: 1.3; }
+
+        .remote-focus-stage {
+          grid-template-columns: minmax(0, 1fr) minmax(132px, 0.58fr);
+          gap: 10px;
+          padding: 9px 12px;
+        }
+
+        .remote-focus-copy { gap: 5px; }
+        .remote-focus-copy strong { font-size: 11px; }
+        .remote-focus-copy small { font-size: 7px; }
+        .video-viewport { min-height: 104px; }
+        .video-tag,
+        .av-lock { font-size: 7px; }
+
+        .peer-list {
+          grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+          gap: 7px;
+          padding: 8px;
+        }
+
+        .peer {
+          min-height: 126px;
+          gap: 6px;
+          padding: 8px;
+        }
+
+        .peer-camera {
+          min-height: 47px;
+          padding: 7px;
+        }
+
+        .peer-camera span,
+        .peer-camera strong { font-size: 7px; }
+        .peer-instrument { margin-top: 2px; }
+        .peer-level { gap: 3px; }
+        .peer-level-header strong,
+        .peer-gain-value { font-size: 8px; }
+
+        .diagnostic-content { padding: 0 11px 9px; }
+        .diagnostic-row { min-height: 29px; }
+        .diagnostic-row span,
+        .diagnostic-row strong { font-size: 9px; }
+        .invite { margin-top: 7px; padding: 7px; }
+        .invite code { font-size: 9px; }
+        .utility-button { min-height: 23px; font-size: 8px; }
+
+        .feed-panel { min-height: 0; }
+        .event-feed { min-height: 0; padding: 10px 12px; }
+        .event-feed h2 { margin-bottom: 6px; }
+        .events { gap: 5px; font-size: 9px; }
+        .chat-form { padding: 9px; }
+
+        .transport-body { padding: 8px 20px 4px; }
+        .transport-focus { gap: 20px; }
+        .transport-ring { width: min(100%, 116px); }
+        .transport-core { gap: 2px; }
+        .transport-core span { font-size: 8px; }
+        .transport-core strong { font-size: 30px; }
+        .transport-core em { font-size: 9px; }
+        .transport-data { gap: 9px; }
+        .large-stat { padding-right: 9px; }
+        .large-stat strong { margin-top: 2px; font-size: 17px; }
+        .mini-stat strong { margin-top: 2px; font-size: 12px; }
+        .interval-lane { padding: 2px 20px 10px; }
+        .beat-labels { padding-bottom: 4px; }
+        .beat-lane { height: 9px; }
+        .handoff-note { margin-top: 7px; font-size: 9px; }
+        .room-timing { gap: 9px; margin-top: 8px; padding-top: 8px; }
+        .timing-relationship strong { font-size: 10px; }
+        .tempo-input,
+        .schedule-button { height: 24px; }
+      }
+
+      @media (max-width: 960px) {
+        .console {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+          grid-template-areas:
+            "control peers"
+            "diagnostics peers"
+            "feed feed"
+            "transport transport";
+        }
+
+        .remote-focus-stage {
+          grid-template-columns: minmax(0, 1fr) minmax(175px, 0.78fr);
+        }
+
+        .feed-panel { min-height: 248px; }
+      }
+
+      @media (max-width: 730px) {
+        .app-shell { padding: 10px 10px 22px; }
+
+        .topbar {
+          grid-template-columns: auto minmax(0, 1fr) auto;
+          gap: 8px;
+          min-height: 57px;
+        }
+
+        .header-session {
+          justify-content: stretch;
+          gap: 7px;
+        }
+
+        .header-session .room-readout { display: none; }
+
+        .header-session[data-room-mode="joined"] .room-readout {
+          display: flex;
+          max-width: 102px;
+          gap: 5px;
+          font-size: 9px;
+        }
+
+        .header-session[data-room-mode="joined"] .room-readout > span[aria-hidden]:not(.live-dot),
+        .header-session[data-room-mode="joined"] #topClock { display: none; }
+
+        .header-room-control { width: 100%; }
+        .header-room-input { width: 100%; min-width: 0; }
+        .header-room-status { max-width: 130px; }
+        .header-join-button { min-width: 56px; }
+
+        .connection-pill {
+          display: inline-flex;
+          min-height: 23px;
+          padding: 0 7px;
+          font-size: 8px;
+        }
+
+        .console {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas:
+            "control"
+            "peers"
+            "transport"
+            "diagnostics"
+            "feed";
+          gap: 10px;
+          padding-top: 10px;
+        }
+
+        .transport-body {
+          display: block;
+        }
+
+        .transport-focus {
+          grid-template-columns: minmax(130px, 0.66fr) minmax(0, 1.34fr);
+          width: min(100%, 480px);
+          margin: 0 auto;
+        }
+
+        .transport-ring { width: min(100%, 150px); }
+
+        .transport-data {
+          grid-template-columns: minmax(96px, 0.8fr) 1fr 1fr;
+          align-items: start;
+        }
+
+        .large-stat { border-right: 1px solid var(--line); }
+
+        .room-timing {
+          grid-template-columns: 1fr;
+          gap: 11px;
+        }
+
+        .host-tempo { justify-content: space-between; }
+
+        .remote-focus-stage { grid-template-columns: 1fr; }
+        .peer-list { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+
+        .peer {
+          min-height: 192px;
+          border-right: 1px solid var(--line);
+          border-bottom: 1px solid var(--line);
+        }
+
+        .peer:last-child { border-bottom: 1px solid var(--line); }
+      }
+
+      @media (max-width: 430px) {
+        .top-actions { gap: 6px; }
+        .product-type { display: none; }
+        .header-session[data-room-mode="joined"] .room-readout { max-width: 70px; }
+        .header-room-status { max-width: 54px; }
+        .header-room-status span { display: none; }
+        .header-room-input { font-size: 10px; }
+        .header-join-button { min-width: 48px; padding: 0 7px; }
+        .connection-pill { display: none; }
+        .input-section { grid-template-columns: 1fr 75px; }
+        .transport-focus { grid-template-columns: 1fr; }
+        .transport-ring { width: min(66vw, 208px); }
+        .transport-data { grid-template-columns: 1fr 1fr; }
+        .large-stat { grid-column: 1 / -1; padding: 0 0 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+        .host-tempo { flex-wrap: wrap; }
+        .schedule-button { flex: 1 1 100%; }
+        .peer {
+          min-height: 180px;
+        }
+        .peer-instrument { font-size: 8px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand" aria-label="JamJar">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <p class="wordmark">JAMJAR<span class="product-type">COMPANION / ASIO ENGINE</span></p>
+        </div>
+
+        <div class="header-session" id="headerSession" data-room-mode="offline">
+          <div class="room-readout" aria-label="Current room timing">
+            <span class="live-dot is-offline" id="liveDot" aria-hidden="true"></span>
+            <span id="topRoomName">ROOM —</span>
+            <span aria-hidden="true">/</span>
+            <span id="topClock">—</span>
+          </div>
+
+          <div class="header-room-control">
+            <label class="visually-hidden" for="roomCode">Room code</label>
+            <input class="room-input header-room-input" id="roomCode" maxlength="18" autocomplete="off" spellcheck="false" placeholder="room code">
+            <div class="header-room-status" aria-live="polite">
+              <span id="roomStatusLabel">Awaiting a native room connection</span>
+              <strong id="roomStatus">OFFLINE</strong>
+            </div>
+            <button class="primary-button header-join-button" id="joinButton" type="button">Join</button>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <span class="connection-pill is-offline" id="connectionState">OFFLINE</span>
+          <button class="icon-button" id="settingsButton" type="button" aria-label="Open settings">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.64 5.64l2.12 2.12M16.24 16.24l2.12 2.12M18.36 5.64l-2.12 2.12M7.76 16.24l-2.12 2.12"></path>
+              <circle cx="12" cy="12" r="3.2"></circle>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="console" aria-label="JamJar dashboard">
+        <section class="panel control-panel" aria-labelledby="room-title">
+          <header class="panel-header">
+            <h1 class="section-kicker" id="room-title">Your channel</h1>
+            <span class="section-index">01</span>
+          </header>
+
+          <div class="control-content">
+            <div class="audio-device">
+              <label class="field-label" for="audioDevice">Audio device</label>
+              <select class="device-select" id="audioDevice" disabled>
+                <option value="" selected>Awaiting native audio device</option>
+              </select>
+              <div class="device-meta">
+                <span><strong id="sampleRate">—</strong> / <span id="blockSize">—</span> samples</span>
+                <span id="deviceState">UNKNOWN</span>
+              </div>
+            </div>
+
+            <div class="input-section">
+              <div>
+                <span class="field-label">Input gain</span>
+                <div class="meter-reading">
+                  <strong id="inputDb">—</strong>
+                  <span>dBFS</span>
+                </div>
+                <div class="level-track" aria-label="Input level meter" role="meter" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60">
+                  <span class="level-fill" id="inputMeter"></span>
+                </div>
+              </div>
+              <div class="monitor-control">
+                <button class="switch" id="monitorToggle" type="button" aria-pressed="false" aria-label="Toggle local monitor"></button>
+                <span class="switch-label">LOCAL MON</span>
+                <button class="switch" id="cameraToggle" type="button" aria-pressed="false" aria-label="Start synchronized camera capture"></button>
+                <span class="switch-label">CAMERA A/V</span>
+              </div>
+            </div>
+
+            <div class="local-channel-slate" id="localChannelSlate" aria-live="polite">
+              <span>Local A/V channel</span>
+              <strong id="localChannelState">CAMERA CAPTURE OFF</strong>
+              <small id="localChannelHint">Native ASIO input remains active independently.</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel transport-panel" aria-labelledby="interval-title">
+          <header class="panel-header">
+            <h1 class="section-kicker" id="interval-title">BPM / BPI interval deck</h1>
+            <span class="section-index">04 / CLOCK</span>
+          </header>
+
+          <div class="transport-body">
+            <div class="transport-focus">
+              <div class="transport-ring" id="transportRing" role="img" aria-label="No active room interval">
+                <div class="transport-core">
+                  <span>Current loop</span>
+                  <strong id="loopTime">—</strong>
+                  <em id="beatReadout">AWAITING ROOM CLOCK</em>
+                </div>
+              </div>
+
+              <div class="transport-data">
+                <div class="large-stat">
+                  <span>Handoff in</span>
+                  <strong id="handoffTime">—</strong>
+                </div>
+                <div class="mini-stat-grid">
+                  <div class="mini-stat">
+                    <span>Tempo</span>
+                    <strong id="tempoReadout">—</strong>
+                  </div>
+                  <div class="mini-stat">
+                    <span>Room BPI</span>
+                    <strong id="bpiReadout">—</strong>
+                  </div>
+                </div>
+                <div class="mini-stat-grid">
+                  <div class="mini-stat">
+                    <span>Bars</span>
+                    <strong id="barsReadout">—</strong>
+                  </div>
+                  <div class="mini-stat">
+                    <span>Loop no.</span>
+                    <strong id="currentInterval">—</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <div class="interval-lane">
+            <div class="beat-labels"><span id="takeIntervalLabel">YOUR TAKE / AWAITING ROOM</span><span>NEXT A/V PLAYBACK</span></div>
+            <div class="beat-lane" id="beatLane" aria-label="Room interval progress"></div>
+            <p class="handoff-note">Native room timing is required before interval capture and synchronized A/V playback begin.</p>
+            <div class="room-timing">
+              <div class="timing-relationship">
+                <span>ROOM CLOCK / DELAY RELATIONSHIP</span>
+                <strong id="timingRelationship">AWAITING AUTHORITATIVE ROOM TIMING</strong>
+              </div>
+              <form class="host-tempo" id="tempoForm" aria-label="Host room timing controls">
+                <label class="tempo-field" for="tempoInput"><span>HOST BPM</span><input class="tempo-input" id="tempoInput" type="number" min="20" max="320" step="1" placeholder="BPM"></label>
+                <label class="tempo-field" for="bpiInput"><span>HOST BPI</span><input class="tempo-input" id="bpiInput" type="number" min="1" max="64" step="1" placeholder="BPI"></label>
+                <button class="schedule-button" type="submit">Queue next</button>
+              </form>
+              <p class="pending-tempo" id="pendingTempo" hidden></p>
+            </div>
+          </div>
+        </section>
+
+        <aside class="panel diagnostics-panel" aria-labelledby="network-title">
+          <header class="panel-header">
+            <h1 class="section-kicker" id="network-title">Room signal</h1>
+            <span class="section-index">03</span>
+          </header>
+
+          <div class="diagnostic-content">
+            <div class="diagnostic-row">
+              <span>Peers online</span>
+              <strong id="peerCount">—</strong>
+            </div>
+            <div class="diagnostic-row">
+              <span>Clock state</span>
+              <strong id="clockOffset">—</strong>
+            </div>
+            <div class="diagnostic-row">
+              <span>Path</span>
+              <strong id="pathState">WAITING</strong>
+            </div>
+            <div class="diagnostic-row">
+              <span>Data channel</span>
+              <strong id="channelState">OFFLINE</strong>
+            </div>
+            <div class="diagnostic-row">
+              <span>Capture queue</span>
+              <strong id="queueSize">—</strong>
+            </div>
+
+            <div class="invite">
+              <span>Invite link</span>
+              <code id="inviteText">—</code>
+              <button class="utility-button" id="copyInvite" type="button">Copy invite</button>
+            </div>
+          </div>
+        </aside>
+
+        <section class="panel peer-panel" aria-labelledby="peers-title">
+          <header class="panel-header">
+            <h1 class="section-kicker" id="peers-title">Other jammers</h1>
+            <span class="peer-summary" id="mixSummary">NO REMOTE PEERS</span>
+          </header>
+
+          <section class="remote-focus-stage" aria-labelledby="video-stage-title">
+            <div class="remote-focus-copy">
+              <span>Active remote camera / channel</span>
+              <strong>THE CURRENT INTERVAL’S REAL A/V FOCUS</strong>
+              <small>Other musician tiles below show only the native camera state currently available.</small>
+            </div>
+            <div class="interval-video-stage">
+              <h2 class="visually-hidden" id="video-stage-title">Synchronized remote performance video</h2>
+              <div class="video-viewport" id="intervalVideoViewport" data-video-state="waiting">
+                <img class="interval-video-image" id="intervalVideoImage" alt="" aria-hidden="true" draggable="false" decoding="async">
+                <video class="interval-video" id="intervalVideo" playsinline muted preload="metadata" aria-hidden="true" tabindex="-1"></video>
+                <div class="video-tag"><span id="videoPeerName">NO REMOTE VIDEO</span></div>
+                <div class="av-lock" id="avLockState">A/V WAITING — <span id="remoteInterval">NO COMPLETED INTERVAL</span></div>
+              </div>
+              <div class="video-stage-meta">
+                <strong id="videoSourceState">AUDIO + VIDEO / WAITING</strong>
+                <span id="videoSourceHint">WAITING FOR A NATIVE INTERVAL TAKE</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="peer-list" id="peerList" aria-live="polite"></div>
+        </section>
+
+        <section class="panel feed-panel" aria-label="Session events and chat">
+          <header class="panel-header">
+            <h1 class="section-kicker">Session chat</h1>
+            <span class="section-index">03 / ROOM</span>
+          </header>
+          <div class="event-feed">
+            <h2>Session events</h2>
+            <div class="events" id="eventFeed" aria-live="polite"></div>
+          </div>
+          <form class="chat-form" id="chatForm">
+            <label class="visually-hidden" for="chatInput">Send a chat message</label>
+            <input class="chat-input" id="chatInput" placeholder="Say something to the room…" maxlength="280">
+            <button class="chat-send" type="submit">SEND</button>
+          </form>
+        </section>
+      </main>
+    </div>
+
+    <div class="state-layer" id="stateLayer" aria-live="assertive" aria-modal="true" role="dialog" aria-labelledby="stateTitle">
+      <div class="state-card">
+        <p id="stateKicker">ENGINE STATUS</p>
+        <h1 id="stateTitle">Connecting to your room</h1>
+        <p id="stateMessage">The native companion is preparing its ASIO device and clock session.</p>
+        <button class="primary-button" id="stateAction" type="button">Retry</button>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      (function () {
+        "use strict";
+
+        var appState = {
+          joined: false,
+          joinRequested: false,
+          monitor: false,
+          cameraEnabled: false,
+          room: "",
+          tempo: null,
+          bpi: null,
+          intervalSeconds: 0,
+          phase: 0,
+          currentInterval: null,
+          hasRoomTiming: false,
+          pendingTiming: null,
+          videoInterval: null,
+          audioSignature: "",
+          toastTimer: 0
+        };
+
+        var elements = {
+          roomCode: document.getElementById("roomCode"),
+          joinButton: document.getElementById("joinButton"),
+          roomStatus: document.getElementById("roomStatus"),
+          roomStatusLabel: document.getElementById("roomStatusLabel"),
+          headerSession: document.getElementById("headerSession"),
+          topRoomName: document.getElementById("topRoomName"),
+          monitorToggle: document.getElementById("monitorToggle"),
+          cameraToggle: document.getElementById("cameraToggle"),
+          localChannelState: document.getElementById("localChannelState"),
+          localChannelHint: document.getElementById("localChannelHint"),
+          audioDevice: document.getElementById("audioDevice"),
+          deviceState: document.getElementById("deviceState"),
+          sampleRate: document.getElementById("sampleRate"),
+          blockSize: document.getElementById("blockSize"),
+          inputDb: document.getElementById("inputDb"),
+          inputMeter: document.getElementById("inputMeter"),
+          transportRing: document.getElementById("transportRing"),
+          loopTime: document.getElementById("loopTime"),
+          beatReadout: document.getElementById("beatReadout"),
+          handoffTime: document.getElementById("handoffTime"),
+          tempoReadout: document.getElementById("tempoReadout"),
+          bpiReadout: document.getElementById("bpiReadout"),
+          barsReadout: document.getElementById("barsReadout"),
+          currentInterval: document.getElementById("currentInterval"),
+          takeIntervalLabel: document.getElementById("takeIntervalLabel"),
+          topClock: document.getElementById("topClock"),
+          beatLane: document.getElementById("beatLane"),
+          timingRelationship: document.getElementById("timingRelationship"),
+          tempoForm: document.getElementById("tempoForm"),
+          tempoInput: document.getElementById("tempoInput"),
+          bpiInput: document.getElementById("bpiInput"),
+          pendingTempo: document.getElementById("pendingTempo"),
+          intervalVideoViewport: document.getElementById("intervalVideoViewport"),
+          intervalVideoImage: document.getElementById("intervalVideoImage"),
+          intervalVideo: document.getElementById("intervalVideo"),
+          videoPeerName: document.getElementById("videoPeerName"),
+          avLockState: document.getElementById("avLockState"),
+          remoteInterval: document.getElementById("remoteInterval"),
+          videoSourceState: document.getElementById("videoSourceState"),
+          videoSourceHint: document.getElementById("videoSourceHint"),
+          inviteText: document.getElementById("inviteText"),
+          copyInvite: document.getElementById("copyInvite"),
+          chatForm: document.getElementById("chatForm"),
+          chatInput: document.getElementById("chatInput"),
+          eventFeed: document.getElementById("eventFeed"),
+          toast: document.getElementById("toast"),
+          stateLayer: document.getElementById("stateLayer"),
+          stateKicker: document.getElementById("stateKicker"),
+          stateTitle: document.getElementById("stateTitle"),
+          stateMessage: document.getElementById("stateMessage"),
+          stateAction: document.getElementById("stateAction"),
+          liveDot: document.getElementById("liveDot"),
+          connectionState: document.getElementById("connectionState"),
+          peerCount: document.getElementById("peerCount"),
+          peerList: document.getElementById("peerList"),
+          mixSummary: document.getElementById("mixSummary"),
+          clockOffset: document.getElementById("clockOffset"),
+          pathState: document.getElementById("pathState"),
+          channelState: document.getElementById("channelState"),
+          queueSize: document.getElementById("queueSize")
+        };
+
+        /*
+          JUCE normally creates window.__JUCE__.backend before the document
+          runs. WebView2 can occasionally miss a document-created script on
+          its first navigation, so provide the small compatible subset we
+          need here as well. The fallback keeps the exact JUCE event envelope
+          (`eventId` + `payload`); it never exposes arbitrary native calls.
+        */
+        function ensureNativeBackend() {
+          var juce = window.__JUCE__ || {};
+          if (juce.backend && typeof juce.backend.emitEvent === "function" &&
+              typeof juce.backend.addEventListener === "function") {
+            return juce.backend;
+          }
+
+          var webview = window.chrome && window.chrome.webview;
+          if (!webview || typeof webview.postMessage !== "function") {
+            return null;
+          }
+
+          var listeners = Object.create(null);
+          var backend = {
+            addEventListener: function (eventId, callback) {
+              if (typeof callback !== "function") { return null; }
+              var list = listeners[eventId] || (listeners[eventId] = []);
+              list.push(callback);
+              return [eventId, list.length - 1];
+            },
+            removeEventListener: function (token) {
+              if (!Array.isArray(token) || !listeners[token[0]]) { return; }
+              listeners[token[0]][token[1]] = null;
+            },
+            emitEvent: function (eventId, payload) {
+              webview.postMessage(JSON.stringify({ eventId: eventId, payload: payload }));
+            },
+            emitByBackend: function (eventId, serializedPayload) {
+              var payload = serializedPayload;
+              if (typeof serializedPayload === "string") {
+                try {
+                  payload = JSON.parse(serializedPayload);
+                } catch (error) {
+                  return;
+                }
+              }
+              (listeners[eventId] || []).slice().forEach(function (callback) {
+                if (typeof callback === "function") {
+                  try { callback(payload); } catch (error) { /* keep other listeners alive */ }
+                }
+              });
+            }
+          };
+
+          juce.backend = backend;
+          window.__JUCE__ = juce;
+          return backend;
+        }
+
+        function installNativeEventReceiver() {
+          if (window.__ninjamNativeEventReceiverInstalled) { return; }
+          var backend = ensureNativeBackend();
+          if (!backend) { return; }
+          backend.addEventListener("ninjam-event", function (event) {
+            if (!event || !event.type || !window.NinjamCompanion ||
+                typeof window.NinjamCompanion.receive !== "function") {
+              return;
+            }
+            window.NinjamCompanion.receive(event.type, event.payload || {});
+          });
+          window.__ninjamNativeEventReceiverInstalled = true;
+        }
+
+        var bridge = {
+          send: function (command, payload) {
+            try {
+              if (window.ninjamNative && typeof window.ninjamNative.send === "function") {
+                window.ninjamNative.send(command, payload || {});
+                return true;
+              }
+              var backend = ensureNativeBackend();
+              if (backend) {
+                backend.emitEvent("ninjam-command", {
+                  method: command,
+                  payload: payload || {}
+                });
+                return true;
+              }
+              showToast("Native bridge unavailable.");
+              return false;
+            } catch (error) {
+              showToast("Native bridge unavailable.");
+              return false;
+            }
+          }
+        };
+
+        function formatTime(seconds) {
+          var normalized = Math.max(0, seconds);
+          var minutes = Math.floor(normalized / 60);
+          var remaining = normalized - minutes * 60;
+          return String(minutes).padStart(2, "0") + ":" + remaining.toFixed(2).padStart(5, "0");
+        }
+
+        function showToast(message) {
+          window.clearTimeout(appState.toastTimer);
+          elements.toast.textContent = message;
+          elements.toast.classList.add("is-visible");
+          appState.toastTimer = window.setTimeout(function () {
+            elements.toast.classList.remove("is-visible");
+          }, 2600);
+        }
+
+        function logEvent(message) {
+          var time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+          var item = document.createElement("span");
+          var timestamp = document.createElement("time");
+          timestamp.textContent = time;
+          item.appendChild(timestamp);
+          item.appendChild(document.createTextNode(message));
+          elements.eventFeed.prepend(item);
+          while (elements.eventFeed.children.length > 4) {
+            elements.eventFeed.removeChild(elements.eventFeed.lastElementChild);
+          }
+        }
+
+        function renderBeats(progress) {
+          if (!Number.isFinite(appState.bpi) || appState.bpi < 1) { return; }
+          var completed = Math.floor(progress * appState.bpi);
+          var current = Math.min(appState.bpi - 1, completed);
+          Array.prototype.forEach.call(elements.beatLane.children, function (beat, index) {
+            beat.classList.toggle("complete", index < completed);
+            beat.classList.toggle("current", index === current);
+          });
+        }
+
+        function intervalDuration(tempo, bpi) {
+          return (60 * bpi) / tempo;
+        }
+
+        function formatBars(bpi) {
+          var bars = bpi / 4;
+          return (Number.isInteger(bars) ? bars : bars.toFixed(2)) + " BARS";
+        }
+
+        function renderTiming() {
+          var hasTiming = appState.hasRoomTiming &&
+            Number.isFinite(appState.tempo) && appState.tempo > 0 &&
+            Number.isFinite(appState.bpi) && appState.bpi > 0;
+
+          if (!hasTiming) {
+            appState.intervalSeconds = 0;
+            elements.tempoReadout.textContent = "—";
+            elements.bpiReadout.textContent = "—";
+            elements.barsReadout.textContent = "—";
+            elements.currentInterval.textContent = "—";
+            elements.timingRelationship.textContent = "AWAITING AUTHORITATIVE ROOM TIMING";
+            elements.tempoInput.value = "";
+            elements.bpiInput.value = "";
+            buildBeatLane(0);
+            renderTransport();
+            return;
+          }
+
+          var seconds = intervalDuration(appState.tempo, appState.bpi);
+          appState.intervalSeconds = seconds;
+          elements.tempoReadout.textContent = appState.tempo + " BPM";
+          elements.bpiReadout.textContent = appState.bpi + " BPI";
+          elements.barsReadout.textContent = formatBars(appState.bpi);
+          elements.currentInterval.textContent = String(appState.currentInterval);
+          elements.timingRelationship.textContent =
+            appState.tempo + " BPM × " + appState.bpi + " BPI = " + seconds.toFixed(2) + " SEC / " + formatBars(appState.bpi);
+          elements.tempoInput.value = String(appState.tempo);
+          elements.bpiInput.value = String(appState.bpi);
+          buildBeatLane(appState.bpi);
+          renderTransport();
+        }
+
+        function setPendingTiming(pending) {
+          appState.pendingTiming = pending || null;
+          if (!appState.pendingTiming) {
+            elements.pendingTempo.hidden = true;
+            elements.pendingTempo.textContent = "";
+            return;
+          }
+          elements.pendingTempo.hidden = false;
+          elements.pendingTempo.textContent =
+            "PENDING: " + appState.pendingTiming.tempo + " BPM / " + appState.pendingTiming.bpi +
+            " BPI — APPLIES AT INTERVAL " + appState.pendingTiming.applyAtInterval;
+        }
+
+        function renderTransport() {
+          if (!appState.hasRoomTiming || !Number.isFinite(appState.intervalSeconds) || appState.intervalSeconds <= 0 ||
+              !Number.isFinite(appState.phase) || !Number.isFinite(appState.currentInterval)) {
+            elements.transportRing.style.setProperty("--progress", "0%");
+            elements.transportRing.setAttribute("aria-label", "No active room interval");
+            elements.loopTime.textContent = "—";
+            elements.handoffTime.textContent = "—";
+            elements.beatReadout.textContent = "AWAITING ROOM CLOCK";
+            elements.topClock.textContent = "—";
+            elements.currentInterval.textContent = "—";
+            elements.takeIntervalLabel.textContent = "YOUR TAKE / AWAITING ROOM";
+            return;
+          }
+
+          var phase = Math.max(0, Math.min(appState.intervalSeconds, appState.phase));
+          var progress = phase / appState.intervalSeconds;
+          var handoff = appState.intervalSeconds - phase;
+          var beatNumber = Math.min(appState.bpi, Math.floor(progress * appState.bpi) + 1);
+          var bar = Math.ceil(beatNumber / 4);
+          var beat = ((beatNumber - 1) % 4) + 1;
+
+          elements.transportRing.style.setProperty("--progress", (progress * 100).toFixed(2) + "%");
+          elements.transportRing.setAttribute("aria-label", "Current interval is " + Math.round(progress * 100) + " percent complete");
+          elements.loopTime.textContent = formatTime(phase).slice(0, -1);
+          elements.handoffTime.innerHTML = handoff.toFixed(2) + "<b>SEC</b>";
+          elements.beatReadout.textContent = "BAR " + bar + " · BEAT " + beat;
+          elements.topClock.textContent = formatTime(phase);
+          elements.currentInterval.textContent = String(appState.currentInterval);
+          elements.takeIntervalLabel.textContent = "YOUR TAKE / INTERVAL " + appState.currentInterval;
+          renderBeats(progress);
+        }
+
+        function renderMeter(db) {
+          if (!Number.isFinite(db)) {
+            elements.inputDb.textContent = "—";
+            elements.inputMeter.style.width = "0%";
+            elements.inputMeter.parentElement.setAttribute("aria-valuenow", "-60");
+            return;
+          }
+          var clamped = Math.max(-60, Math.min(0, db));
+          var width = ((clamped + 60) / 60) * 100;
+          elements.inputDb.textContent = clamped.toFixed(1).replace("-", "−");
+          elements.inputMeter.style.width = width + "%";
+          elements.inputMeter.parentElement.setAttribute("aria-valuenow", clamped.toFixed(1));
+        }
+
+        function setConnectionState(joined, joinRequested, source) {
+          var changed = appState.joined !== !!joined || appState.joinRequested !== !!joinRequested;
+          appState.joined = !!joined;
+          appState.joinRequested = !!joinRequested && !appState.joined;
+          var status = appState.joined ? "JOINED" : (appState.joinRequested ? "CONNECTING" : "OFFLINE");
+          var roomMode = appState.joined ? "joined" : (appState.joinRequested ? "connecting" : "offline");
+          elements.joinButton.textContent = appState.joined ? "Leave" : (appState.joinRequested ? "Cancel" : "Join");
+          if (elements.headerSession) {
+            elements.headerSession.dataset.roomMode = roomMode;
+          }
+          elements.roomStatus.textContent = status;
+          elements.roomStatusLabel.textContent = appState.joined ? "Native room connection active" :
+            (appState.joinRequested ? "Waiting for native room acceptance" : "Awaiting a native room connection");
+          elements.roomStatus.style.color = appState.joined ? "var(--lime)" :
+            (appState.joinRequested ? "var(--amber)" : "var(--coral)");
+          elements.connectionState.textContent = appState.joined ? "SYNCED" :
+            (appState.joinRequested ? "CONNECTING" : "OFFLINE");
+          elements.connectionState.style.color = appState.joined ? "var(--lime)" :
+            (appState.joinRequested ? "var(--amber)" : "var(--muted)");
+          elements.connectionState.classList.toggle("is-offline", !appState.joined && !appState.joinRequested);
+          elements.connectionState.classList.toggle("is-connecting", appState.joinRequested);
+          elements.liveDot.classList.toggle("is-offline", !appState.joined && !appState.joinRequested);
+          elements.liveDot.classList.toggle("is-connecting", appState.joinRequested);
+
+          if (!appState.joined && changed) {
+            appState.hasRoomTiming = false;
+            appState.phase = 0;
+            appState.currentInterval = null;
+            renderTiming();
+            setIntervalVideo({ clear: true });
+          }
+
+          if (source === "native" && changed) {
+            if (appState.joined) {
+              logEvent("native room connection established");
+            } else if (!appState.joinRequested) {
+              logEvent("native room connection closed");
+            }
+          }
+        }
+
+        function setCameraEnabled(enabled, source) {
+          appState.cameraEnabled = !!enabled;
+          elements.cameraToggle.setAttribute("aria-pressed", String(appState.cameraEnabled));
+          elements.cameraToggle.setAttribute(
+            "aria-label",
+            appState.cameraEnabled ? "Stop synchronized camera capture" : "Start synchronized camera capture"
+          );
+          if (elements.localChannelState) {
+            elements.localChannelState.textContent = appState.cameraEnabled
+              ? "CAMERA CAPTURE ARMED"
+              : "CAMERA CAPTURE OFF";
+          }
+          if (elements.localChannelHint) {
+            elements.localChannelHint.textContent = appState.cameraEnabled
+              ? "Frames are collected for the next native interval when available."
+              : "Native ASIO input remains active independently.";
+          }
+          if (source !== "native") {
+            bridge.send(appState.cameraEnabled ? "video.start" : "video.stop", {});
+          }
+        }
+
+        function buildBeatLane(count) {
+          elements.beatLane.textContent = "";
+          var safeCount = Number.isSafeInteger(count) ? Math.max(0, Math.min(64, count)) : 0;
+          elements.beatLane.style.gridTemplateColumns = safeCount > 0
+            ? "repeat(" + safeCount + ", minmax(0, 1fr))" : "none";
+          for (var index = 0; index < safeCount; index += 1) {
+            var beat = document.createElement("span");
+            beat.className = "beat";
+            beat.setAttribute("aria-hidden", "true");
+            elements.beatLane.appendChild(beat);
+          }
+        }
+
+        function renderPeers(peers, selfPeerId) {
+          var remotePeers = Array.isArray(peers) ? peers.filter(function (peer) {
+            return peer && typeof peer === "object" && !peer.self && peer.id !== selfPeerId;
+          }) : [];
+          elements.peerList.textContent = "";
+          elements.mixSummary.textContent = remotePeers.length === 0
+            ? "NO REMOTE PEERS"
+            : remotePeers.length + (remotePeers.length === 1 ? " REMOTE PEER" : " REMOTE PEERS");
+
+          if (remotePeers.length === 0) {
+            var empty = document.createElement("article");
+            empty.className = "peer peer-empty";
+            var emptyInfo = document.createElement("div");
+            emptyInfo.className = "peer-info";
+            var emptyName = document.createElement("h2");
+            emptyName.className = "peer-name";
+            emptyName.textContent = "No remote peers";
+            var emptyDetail = document.createElement("div");
+            emptyDetail.className = "peer-instrument";
+            emptyDetail.textContent = "WAITING FOR ROOM MEMBERS";
+            emptyInfo.appendChild(emptyName);
+            emptyInfo.appendChild(emptyDetail);
+            empty.appendChild(emptyInfo);
+            elements.peerList.appendChild(empty);
+            return;
+          }
+
+          remotePeers.forEach(function (peer) {
+            var peerId = typeof peer.id === "string" && peer.id.trim() ? peer.id.trim() : "unknown-peer";
+            var displayName = typeof peer.displayName === "string" && peer.displayName.trim()
+              ? peer.displayName.trim() : peerId;
+            var card = document.createElement("article");
+            card.className = "peer";
+            card.dataset.peer = peerId;
+
+            var camera = document.createElement("div");
+            camera.className = "peer-camera";
+            camera.setAttribute("aria-label", "Remote camera status for " + displayName);
+            var cameraLabel = document.createElement("span");
+            cameraLabel.textContent = "CAMERA / CHANNEL";
+            var cameraState = document.createElement("strong");
+            cameraState.textContent = "WAITING FOR NATIVE A/V";
+            camera.appendChild(cameraLabel);
+            camera.appendChild(cameraState);
+
+            var avatar = document.createElement("div");
+            avatar.className = "peer-avatar";
+            avatar.setAttribute("aria-hidden", "true");
+            avatar.textContent = displayName.charAt(0).toUpperCase();
+
+            var info = document.createElement("div");
+            info.className = "peer-info";
+            var name = document.createElement("h2");
+            name.className = "peer-name";
+            name.textContent = displayName;
+            var detail = document.createElement("div");
+            detail.className = "peer-instrument";
+            detail.textContent = peer.host ? "ROOM HOST / CONNECTED" : "CONNECTED";
+            info.appendChild(name);
+            info.appendChild(detail);
+
+            var identity = document.createElement("div");
+            identity.className = "peer-identity";
+            identity.appendChild(avatar);
+            identity.appendChild(info);
+
+            var level = document.createElement("div");
+            level.className = "peer-level";
+            var levelHeader = document.createElement("div");
+            levelHeader.className = "peer-level-header";
+            var levelLabel = document.createElement("strong");
+            levelLabel.textContent = "NO PER-PEER METER";
+            levelHeader.appendChild(levelLabel);
+            var levelTrack = document.createElement("div");
+            levelTrack.className = "level-track small-level";
+            levelTrack.setAttribute("aria-label", "Per-peer meter not available");
+            var levelFill = document.createElement("span");
+            levelFill.className = "level-fill";
+            levelFill.style.width = "0%";
+            levelTrack.appendChild(levelFill);
+            level.appendChild(levelHeader);
+            level.appendChild(levelTrack);
+
+            var controls = document.createElement("div");
+            controls.className = "peer-controls";
+            var unavailable = document.createElement("span");
+            unavailable.className = "peer-gain-value";
+            unavailable.textContent = "MIX PENDING";
+            controls.appendChild(unavailable);
+
+            card.appendChild(camera);
+            card.appendChild(identity);
+            card.appendChild(level);
+            card.appendChild(controls);
+            elements.peerList.appendChild(card);
+          });
+        }
+
+        function renderAudio(payload) {
+          payload = payload || {};
+          var running = payload.running === true;
+          var sampleRate = Number(payload.sampleRate);
+          var blockSize = Number(payload.blockSize);
+          var type = typeof payload.deviceType === "string" ? payload.deviceType.trim() : "";
+          var input = typeof payload.inputDevice === "string" ? payload.inputDevice.trim() : "";
+          var output = typeof payload.outputDevice === "string" ? payload.outputDevice.trim() : "";
+          var name = input || output || type || "Native audio device unavailable";
+          var signature = [running, name, sampleRate, blockSize, payload.is48kHzCompatible].join("\u001f");
+
+          if (signature !== appState.audioSignature) {
+            appState.audioSignature = signature;
+            elements.audioDevice.textContent = "";
+            var option = document.createElement("option");
+            option.value = "";
+            option.selected = true;
+            option.textContent = name;
+            elements.audioDevice.appendChild(option);
+            elements.audioDevice.disabled = true;
+            elements.sampleRate.textContent = Number.isFinite(sampleRate) && sampleRate > 0
+              ? (sampleRate / 1000).toFixed(1) + " kHz" : "—";
+            elements.blockSize.textContent = Number.isFinite(blockSize) && blockSize > 0
+              ? String(Math.round(blockSize)) : "—";
+            elements.deviceState.textContent = running
+              ? (payload.is48kHzCompatible === false ? "NOT 48 kHz" : "READY")
+              : "UNAVAILABLE";
+            elements.deviceState.style.color = running ? "var(--lime)" : "var(--coral)";
+          }
+
+          if (typeof payload.localMonitorGain === "number") {
+            appState.monitor = payload.localMonitorGain > 0.0001;
+            elements.monitorToggle.setAttribute("aria-pressed", String(appState.monitor));
+          }
+        }
+
+        var nativeIntervalFrameRoute = "interval-video/frame.jpg";
+        var activeNativePresentation = null;
+        var pendingNativePresentation = null;
+        var nativeFrameAnimation = 0;
+
+        /*
+          Native interval-video hook:
+          NinjamCompanion.receive("intervalVideo", {
+            prepared: true, interval: 0, peerName: "remote peer",
+            resource: "interval-video/frame.jpg", generation: 42,
+            playoutBoundaryMicros: 1730000000000000,
+            frames: [{ offsetMicros: 0, durationMicros: 66667 }, ...]
+          })
+          The page accepts only this relative route and constructs `g`/`f`
+          itself. It never receives camera handles, H.264 packets, blobs,
+          filesystem paths, or arbitrary URLs.
+        */
+        function nativeIntervalFrameUrl(generation, frameIndex) {
+          if (!Number.isSafeInteger(generation) || generation < 1 ||
+              !Number.isSafeInteger(frameIndex) || frameIndex < 0 || frameIndex > 239) {
+            return "";
+          }
+          return nativeIntervalFrameRoute + "?g=" + String(generation) + "&f=" + String(frameIndex);
+        }
+
+        function clearNativeIntervalImage() {
+          elements.intervalVideoImage.removeAttribute("src");
+          delete elements.intervalVideoImage.dataset.nativeResource;
+          elements.intervalVideoImage.setAttribute("aria-hidden", "true");
+          elements.intervalVideoImage.alt = "";
+          elements.intervalVideoViewport.classList.remove("has-native-interval-image");
+        }
+
+        function cancelNativeFrameLoop() {
+          if (nativeFrameAnimation) {
+            window.cancelAnimationFrame(nativeFrameAnimation);
+            nativeFrameAnimation = 0;
+          }
+        }
+
+        function clearNativeIntervalPresentation() {
+          if (pendingNativePresentation && pendingNativePresentation.startTimer) {
+            window.clearTimeout(pendingNativePresentation.startTimer);
+          }
+          pendingNativePresentation = null;
+          activeNativePresentation = null;
+          cancelNativeFrameLoop();
+          clearNativeIntervalImage();
+        }
+
+        function renderNoRemoteVideo() {
+          appState.videoInterval = null;
+          elements.videoPeerName.textContent = "NO REMOTE VIDEO";
+          elements.remoteInterval.textContent = "NO COMPLETED INTERVAL";
+          elements.avLockState.firstChild.nodeValue = "A/V WAITING — ";
+          elements.intervalVideoViewport.dataset.videoState = "waiting";
+          elements.videoSourceState.textContent = "AUDIO + VIDEO / WAITING";
+          elements.videoSourceHint.textContent = "WAITING FOR A NATIVE INTERVAL TAKE";
+        }
+
+        function applyNativePresentationLabels(presentation, state) {
+          appState.videoInterval = presentation.interval;
+          elements.videoPeerName.textContent = presentation.peerName.toUpperCase();
+          elements.remoteInterval.textContent = "INTERVAL " + presentation.interval;
+          elements.avLockState.firstChild.nodeValue = "A/V " + state + " — ";
+          elements.intervalVideoViewport.dataset.videoState = state.toLowerCase();
+          elements.videoSourceState.textContent =
+            state === "LOCKED" ? "AUDIO + VIDEO / COMPLETED LOOP" : "AUDIO + VIDEO / " + state;
+          elements.videoSourceHint.textContent = state === "LOCKED"
+            ? "NATIVE JPEG FRAME SEQUENCE — N+2 LOCKED"
+            : "NATIVE JPEG FRAME SEQUENCE — ARMED FOR N+2";
+        }
+
+        function displayNativeFrame(presentation, frameIndex) {
+          var asset = presentation.assets[frameIndex];
+          if (!asset || !asset.ready || asset.failed) { return; }
+          if (elements.intervalVideoImage.dataset.nativeResource === asset.url) { return; }
+
+          elements.intervalVideoImage.dataset.nativeResource = asset.url;
+          elements.intervalVideoImage.setAttribute("aria-hidden", "false");
+          elements.intervalVideoImage.alt =
+            "Remote performance from " + presentation.peerName + ", interval " + presentation.interval;
+          elements.intervalVideoImage.onload = function () {
+            if (activeNativePresentation && activeNativePresentation.generation === presentation.generation &&
+                elements.intervalVideoImage.dataset.nativeResource === asset.url) {
+              elements.intervalVideoViewport.classList.add("has-native-interval-image");
+            }
+          };
+          elements.intervalVideoImage.onerror = function () {
+            if (activeNativePresentation && activeNativePresentation.generation === presentation.generation &&
+                elements.intervalVideoImage.dataset.nativeResource === asset.url) {
+              elements.videoSourceHint.textContent = "NATIVE FRAME WAITING";
+            }
+          };
+          elements.intervalVideoImage.src = asset.url;
+        }
+
+        function frameIndexForElapsedMicros(presentation, elapsedMicros) {
+          var result = 0;
+          for (var index = presentation.frames.length - 1; index >= 0; index -= 1) {
+            if (elapsedMicros >= presentation.frames[index].offsetMicros) {
+              result = index;
+              break;
+            }
+          }
+          return result;
+        }
+
+        function renderNativePresentationFrame() {
+          nativeFrameAnimation = 0;
+          var presentation = activeNativePresentation;
+          if (!presentation) { return; }
+
+          var elapsedMicros = Math.max(0, Date.now() * 1000 - presentation.playoutBoundaryMicros);
+          var frameIndex = frameIndexForElapsedMicros(presentation, elapsedMicros);
+          displayNativeFrame(presentation, frameIndex);
+
+          var finalFrame = presentation.frames[presentation.frames.length - 1];
+          var finalEndMicros = finalFrame.offsetMicros + Math.max(1, finalFrame.durationMicros);
+          if (elapsedMicros < finalEndMicros) {
+            nativeFrameAnimation = window.requestAnimationFrame(renderNativePresentationFrame);
+          } else if (activeNativePresentation &&
+                     activeNativePresentation.generation === presentation.generation) {
+            // An interval is a bounded take, not a frozen remote webcam
+            // image. If no following prepared interval replaces it, remove
+            // the final frame instead of misleadingly holding it forever.
+            activeNativePresentation = null;
+            clearNativeIntervalImage();
+            elements.intervalVideoViewport.dataset.videoState = "waiting";
+            elements.videoSourceState.textContent = "AUDIO + VIDEO / WAITING";
+            elements.videoSourceHint.textContent = "NATIVE INTERVAL COMPLETE — WAITING FOR NEXT TAKE";
+          }
+        }
+
+        function activateNativePresentation(presentation) {
+          if (!pendingNativePresentation || pendingNativePresentation.generation !== presentation.generation) {
+            return;
+          }
+
+          cancelNativeFrameLoop();
+          activeNativePresentation = presentation;
+          pendingNativePresentation = null;
+          applyNativePresentationLabels(presentation, "LOCKED");
+          elements.intervalVideo.removeAttribute("src");
+          elements.intervalVideo.load();
+          elements.intervalVideoViewport.classList.remove("has-native-video");
+          renderNativePresentationFrame();
+        }
+
+        function prepareNativeIntervalPresentation(payload) {
+          if (!payload || payload.resource !== nativeIntervalFrameRoute || !Array.isArray(payload.frames)) {
+            return false;
+          }
+
+          var generation = Number(payload.generation);
+          var boundary = Number(payload.playoutBoundaryMicros);
+          var interval = Number(payload.interval);
+          if (!Number.isSafeInteger(generation) || generation < 1 ||
+              !Number.isSafeInteger(boundary) || boundary <= 0 ||
+              !Number.isSafeInteger(interval) || interval < 0 ||
+              payload.frames.length < 1 || payload.frames.length > 240) {
+            return false;
+          }
+          if (activeNativePresentation && activeNativePresentation.generation === generation) { return true; }
+          if (pendingNativePresentation && pendingNativePresentation.generation === generation) { return true; }
+
+          var frames = [];
+          for (var index = 0; index < payload.frames.length; index += 1) {
+            var rawFrame = payload.frames[index] || {};
+            var offsetMicros = Number(rawFrame.offsetMicros);
+            var durationMicros = Number(rawFrame.durationMicros);
+            if (!Number.isSafeInteger(offsetMicros) || offsetMicros < 0 ||
+                !Number.isSafeInteger(durationMicros) || durationMicros < 1) {
+              return false;
+            }
+            if (index > 0 && offsetMicros < frames[index - 1].offsetMicros) { return false; }
+            var url = nativeIntervalFrameUrl(generation, index);
+            if (!url) { return false; }
+            frames.push({ offsetMicros: offsetMicros, durationMicros: durationMicros, url: url });
+          }
+
+          if (pendingNativePresentation && pendingNativePresentation.startTimer) {
+            window.clearTimeout(pendingNativePresentation.startTimer);
+          }
+
+          var presentation = {
+            generation: generation,
+            interval: interval,
+            peerName: typeof payload.peerName === "string" && payload.peerName.trim()
+              ? payload.peerName.trim().toUpperCase() : "REMOTE MUSICIAN",
+            playoutBoundaryMicros: boundary,
+            frames: frames,
+            assets: [],
+            startTimer: 0
+          };
+
+          frames.forEach(function (frame) {
+            var image = new Image();
+            var asset = { url: frame.url, image: image, ready: false, failed: false };
+            image.onload = function () { asset.ready = true; };
+            image.onerror = function () { asset.failed = true; };
+            image.src = frame.url;
+            presentation.assets.push(asset);
+          });
+
+          pendingNativePresentation = presentation;
+          applyNativePresentationLabels(presentation, "PREPARED");
+          var delayMillis = Math.max(0, Math.ceil((boundary - Date.now() * 1000) / 1000));
+          presentation.startTimer = window.setTimeout(function () {
+            activateNativePresentation(presentation);
+          }, delayMillis);
+          return true;
+        }
+
+        function setIntervalVideo(payload) {
+          payload = payload || {};
+          if (payload.clear) {
+            clearNativeIntervalPresentation();
+            elements.intervalVideo.removeAttribute("src");
+            elements.intervalVideo.load();
+            elements.intervalVideo.setAttribute("aria-hidden", "true");
+            elements.intervalVideo.removeAttribute("aria-label");
+            elements.intervalVideo.setAttribute("tabindex", "-1");
+            elements.intervalVideoViewport.classList.remove("has-native-video");
+            renderNoRemoteVideo();
+            return;
+          }
+
+          if (payload.prepared && prepareNativeIntervalPresentation(payload)) {
+            return;
+          }
+
+          // Ordinary native status messages must never displace a
+          // prepared or currently-playing native interval presentation.
+          if (activeNativePresentation || pendingNativePresentation) { return; }
+
+          var state = String(payload.state || "waiting").toUpperCase();
+          var interval = Number.isFinite(Number(payload.interval)) ? Number(payload.interval) : null;
+          if (interval !== null) { appState.videoInterval = interval; }
+          if (typeof payload.peerName === "string" && payload.peerName.trim()) {
+            elements.videoPeerName.textContent = payload.peerName.trim().toUpperCase();
+          }
+          elements.remoteInterval.textContent = interval === null ? "NO COMPLETED INTERVAL" : "INTERVAL " + interval;
+          elements.avLockState.firstChild.nodeValue = "A/V " + state + " — ";
+          elements.intervalVideoViewport.dataset.videoState = state.toLowerCase();
+          elements.videoSourceState.textContent =
+            state === "LOCKED" ? "AUDIO + VIDEO / COMPLETED LOOP" : "AUDIO + VIDEO / " + state;
+          elements.videoSourceHint.textContent = payload.sourceHint || "WAITING FOR A NATIVE INTERVAL TAKE";
+        }
+
+        function receiveNativeMessage(data) {
+          if (typeof data === "string") {
+            try {
+              data = JSON.parse(data);
+            } catch (error) {
+              return;
+            }
+          }
+          if (data && data.type) {
+            window.NinjamCompanion.receive(data.type, data.payload);
+          }
+        }
+
+        function setOverlay(kind, details) {
+          var states = {
+            loading: {
+              kicker: "ENGINE STATUS",
+              title: "Connecting to your room",
+              message: "The native companion is preparing its ASIO device and clock session.",
+              action: "Cancel"
+            },
+            error: {
+              kicker: "CONNECTION NOTICE",
+              title: "The room needs attention",
+              message: "The companion could not establish a safe audio or signalling session.",
+              action: "Retry"
+            },
+            empty: {
+              kicker: "NO ACTIVE ROOM",
+              title: "Ready when your band is",
+              message: "Enter a room code, check the ASIO device, then join a synchronized interval.",
+              action: "Dismiss"
+            }
+          };
+          var current = states[kind];
+          if (!current) {
+            elements.stateLayer.classList.remove("is-visible");
+            return;
+          }
+          elements.stateKicker.textContent = current.kicker;
+          elements.stateTitle.textContent = details && details.title ? details.title : current.title;
+          elements.stateMessage.textContent = details && details.message ? details.message : current.message;
+          elements.stateAction.textContent = current.action;
+          elements.stateLayer.dataset.kind = kind;
+          elements.stateLayer.classList.add("is-visible");
+        }
+
+        window.NinjamCompanion = {
+          receive: function (type, payload) {
+            payload = payload || {};
+            if (type === "room") {
+              var connected = typeof payload.connected === "boolean" ? payload.connected : payload.joined === true;
+              var joinRequested = payload.joinRequested === true;
+              var nativeRoom = typeof payload.room === "string" ? payload.room.trim() : "";
+              // Before a join is accepted the native engine correctly reports
+              // no room. Do not let that periodic empty state erase text the
+              // musician is currently entering in the editable field.
+              if (nativeRoom) {
+                appState.room = nativeRoom;
+                elements.roomCode.value = nativeRoom;
+                elements.topRoomName.textContent = "ROOM " + nativeRoom;
+                elements.inviteText.textContent = "ninjam://join/" + nativeRoom;
+              } else if (!appState.room) {
+                elements.topRoomName.textContent = "ROOM —";
+                elements.inviteText.textContent = "—";
+              }
+              setConnectionState(connected, joinRequested, "native");
+              var peers = Array.isArray(payload.peers) ? payload.peers : [];
+              var remoteCount = peers.filter(function (peer) {
+                return peer && !peer.self && peer.id !== payload.peerId;
+              }).length;
+              var totalCount = Number(payload.peerCount);
+              if (!Number.isFinite(totalCount) || totalCount < 0) { totalCount = peers.length; }
+              var peerConnectionCount = Number(payload.peerConnectionCount);
+              var readyDataChannelPeerCount = Number(payload.readyDataChannelPeerCount);
+              elements.peerCount.textContent = connected
+                ? String(totalCount) + " TOTAL / " + String(remoteCount) + " REMOTE"
+                : "—";
+              var channelReady = Number.isFinite(readyDataChannelPeerCount) && readyDataChannelPeerCount > 0;
+              var allPeerChannelsReady = channelReady &&
+                (!Number.isFinite(peerConnectionCount) || peerConnectionCount <= readyDataChannelPeerCount);
+              elements.pathState.textContent = connected
+                ? (remoteCount === 0 ? "ROOM READY" : (allPeerChannelsReady ? "DIRECT P2P"
+                  : (channelReady ? "P2P PARTIAL" : "NEGOTIATING")))
+                : (joinRequested ? "CONNECTING" : "WAITING");
+              renderPeers(peers, payload.peerId);
+            } else if (type === "roomTiming" || type === "timing") {
+              if (!appState.joined) { return; }
+              if (typeof payload.tempo === "number") { appState.tempo = payload.tempo; }
+              if (typeof payload.bpm === "number") { appState.tempo = payload.bpm; }
+              if (typeof payload.bpi === "number") { appState.bpi = payload.bpi; }
+              if (typeof payload.interval === "number") { appState.currentInterval = payload.interval; }
+              appState.hasRoomTiming = Number.isFinite(appState.tempo) && appState.tempo > 0 &&
+                Number.isFinite(appState.bpi) && appState.bpi > 0;
+              renderTiming();
+              if (payload.pending) {
+                setPendingTiming({
+                  tempo: Number(payload.pending.tempo || payload.pending.bpm),
+                  bpi: Number(payload.pending.bpi),
+                  applyAtInterval: Number(payload.pending.applyAtInterval)
+                });
+              } else if (payload.pending === null) {
+                setPendingTiming(null);
+              }
+            } else if (type === "transport") {
+              if (!appState.joined || !appState.hasRoomTiming) { return; }
+              if (typeof payload.phase === "number") { appState.phase = payload.phase; }
+              if (typeof payload.intervalSeconds === "number" && payload.intervalSeconds > 0) {
+                appState.intervalSeconds = payload.intervalSeconds;
+              }
+              if (typeof payload.interval === "number") { appState.currentInterval = payload.interval; }
+              renderTransport();
+            } else if (type === "intervalVideo" || type === "video" || type === "videoState") {
+              setIntervalVideo(payload);
+            } else if (type === "videoCapture") {
+              if (typeof payload.requested === "boolean") {
+                setCameraEnabled(payload.requested, "native");
+              }
+              if (payload.detail && payload.requested) {
+                elements.videoSourceHint.textContent = payload.detail;
+              }
+            } else if (type === "audio") {
+              renderAudio(payload);
+            } else if (type === "meter") {
+              renderMeter(payload.available === false ? null : Number(payload.db));
+            } else if (type === "diagnostics") {
+              if (typeof payload.offset === "string") { elements.clockOffset.textContent = payload.offset; }
+              if (typeof payload.queue === "string") { elements.queueSize.textContent = payload.queue; }
+              if (typeof payload.channel === "string") { elements.channelState.textContent = payload.channel; }
+              if (typeof payload.path === "string") { elements.pathState.textContent = payload.path; }
+            } else if (type === "state") {
+              setOverlay(payload.kind, payload);
+            } else if (type === "event" && payload.message) {
+              logEvent(payload.message);
+            }
+          },
+          setState: setOverlay,
+          setIntervalVideo: setIntervalVideo
+        };
+
+        // This also covers the WebView2 first-navigation case where the
+        // document-created bridge script was not installed in time.
+        installNativeEventReceiver();
+
+        renderTiming();
+        renderMeter(null);
+        renderPeers([], "");
+        renderNoRemoteVideo();
+
+        elements.joinButton.addEventListener("click", function () {
+          if (appState.joined || appState.joinRequested) {
+            setConnectionState(false, false, "request");
+            bridge.send("room.leave", {});
+            showToast("Leave request sent to the native companion.");
+            return;
+          }
+          var room = elements.roomCode.value.trim();
+          if (!room) {
+            showToast("Enter a room code before joining.");
+            elements.roomCode.focus();
+            return;
+          }
+          appState.room = room;
+          elements.topRoomName.textContent = "ROOM " + room;
+          elements.inviteText.textContent = "ninjam://join/" + room;
+          if (!bridge.send("room.join", { room: room, roomId: room })) {
+            return;
+          }
+          setConnectionState(false, true, "request");
+          showToast("Join request sent to the native companion.");
+        });
+
+        elements.monitorToggle.addEventListener("click", function () {
+          appState.monitor = !appState.monitor;
+          elements.monitorToggle.setAttribute("aria-pressed", String(appState.monitor));
+          bridge.send("mix.set", { localMonitor: appState.monitor });
+          showToast("Local monitor request sent to the native companion.");
+        });
+
+        elements.cameraToggle.addEventListener("click", function () {
+          setCameraEnabled(!appState.cameraEnabled);
+          showToast(appState.cameraEnabled
+            ? "Camera request sent to the native companion."
+            : "Camera stop request sent to the native companion.");
+        });
+
+        elements.tempoForm.addEventListener("submit", function (event) {
+          event.preventDefault();
+          if (!appState.joined || !appState.hasRoomTiming || !Number.isFinite(appState.currentInterval)) {
+            showToast("Join a room before scheduling timing.");
+            return;
+          }
+          var tempo = Number(elements.tempoInput.value);
+          var bpi = Number(elements.bpiInput.value);
+          if (!Number.isFinite(tempo) || !Number.isFinite(bpi) || tempo < 20 || tempo > 320 || bpi < 1 || bpi > 64) {
+            showToast("Use 20–320 BPM and 1–64 BPI.");
+            return;
+          }
+          var pending = {
+            tempo: Math.round(tempo),
+            bpi: Math.round(bpi),
+            applyAtInterval: appState.currentInterval + 1
+          };
+          setPendingTiming(pending);
+          bridge.send("room.scheduleTempo", {
+            bpm: pending.tempo,
+            bpi: pending.bpi,
+            applyAtInterval: pending.applyAtInterval
+          });
+          showToast("Timing request sent to the native companion.");
+        });
+
+        elements.copyInvite.addEventListener("click", function () {
+          var text = elements.inviteText.textContent;
+          if (!appState.room || text === "—") {
+            showToast("Join a room before copying an invite.");
+            return;
+          }
+          bridge.send("room.copyInvite", { invite: text });
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () {
+              showToast("Invite copied to clipboard.");
+            }).catch(function () {
+              showToast("Invite ready: " + text);
+            });
+          } else {
+            showToast("Invite ready: " + text);
+          }
+        });
+
+        elements.chatForm.addEventListener("submit", function (event) {
+          event.preventDefault();
+          var message = elements.chatInput.value.trim();
+          if (!message) { return; }
+          bridge.send("chat.send", { message: message });
+          showToast("Chat message sent to the native companion.");
+          elements.chatInput.value = "";
+        });
+
+        document.getElementById("settingsButton").addEventListener("click", function () {
+          bridge.send("ui.openSettings", {});
+          showToast("Settings request sent to the native companion.");
+        });
+
+        elements.stateAction.addEventListener("click", function () {
+          var kind = elements.stateLayer.dataset.kind;
+          elements.stateLayer.classList.remove("is-visible");
+          bridge.send(kind === "error" ? "session.retry" : "ui.dismissState", {});
+        });
+
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.addEventListener("message", function (event) {
+            receiveNativeMessage(event.data);
+          });
+        }
+
+        if (window.ninjamNative && typeof window.ninjamNative.onEvent === "function") {
+          window.ninjamNative.onEvent(function (type, payload) {
+            if (typeof type === "object" && !payload) {
+              receiveNativeMessage(type);
+              return;
+            }
+            window.NinjamCompanion.receive(type, payload);
+          });
+        }
+
+      }());
+    </script>
+  </body>
+</html>

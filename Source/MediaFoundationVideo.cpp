@@ -1,0 +1,1665 @@
+#include "MediaFoundationVideo.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+#if defined(_WIN32)
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <codecapi.h>
+ #include <icodecapi.h>
+ #include <mfapi.h>
+ #include <mferror.h>
+ #include <mfidl.h>
+ #include <mfreadwrite.h>
+ #include <mftransform.h>
+ #include <wrl/client.h>
+#endif
+
+namespace ninjam::video
+{
+
+namespace
+{
+
+constexpr std::uint32_t kMinimumDimension = 16;
+constexpr std::uint32_t kMaximumDimension = 7'680;
+constexpr std::uint32_t kMinimumFrameRate = 1;
+constexpr std::uint32_t kMaximumFrameRate = 120;
+constexpr std::uint32_t kMinimumBitrate = 64'000;
+constexpr std::uint32_t kMaximumBitrate = 50'000'000;
+constexpr std::size_t kMinimumEncodedAccessUnitBytes = 4 * 1024;
+constexpr std::size_t kMaximumEncoderOutputBuffersPerInput = 32;
+constexpr std::size_t kMaximumDecoderOutputBuffersPerInput = 32;
+
+[[nodiscard]] bool validDimensions (std::uint32_t width, std::uint32_t height) noexcept
+{
+    // NV12 requires even dimensions and H.264 encoders generally require more
+    // than one macroblock in each direction.
+    return width >= kMinimumDimension && height >= kMinimumDimension
+        && width <= kMaximumDimension && height <= kMaximumDimension
+        && (width % 2u) == 0 && (height % 2u) == 0;
+}
+
+[[nodiscard]] std::uint32_t safeDurationMicros (std::int64_t duration100ns,
+                                                 std::uint32_t fallbackFrameRate) noexcept
+{
+    constexpr std::int64_t ticksPerMicrosecond = 10;
+    constexpr std::int64_t ticksPerSecond = 10'000'000;
+
+    if (duration100ns <= 0 && fallbackFrameRate != 0)
+        duration100ns = ticksPerSecond / static_cast<std::int64_t> (fallbackFrameRate);
+
+    if (duration100ns <= 0)
+        return 1;
+
+    const auto micros = (duration100ns + ticksPerMicrosecond - 1) / ticksPerMicrosecond;
+    return micros > static_cast<std::int64_t> (std::numeric_limits<std::uint32_t>::max())
+        ? std::numeric_limits<std::uint32_t>::max()
+        : static_cast<std::uint32_t> (std::max<std::int64_t> (1, micros));
+}
+
+#if defined(_WIN32)
+
+using Microsoft::WRL::ComPtr;
+
+[[nodiscard]] MediaFoundationVideoResult makeFailure (MediaFoundationVideoError error,
+                                                       HRESULT nativeError,
+                                                       std::string detail)
+{
+    MediaFoundationVideoResult result;
+    result.error = error;
+    result.nativeError = static_cast<std::int32_t> (nativeError);
+    result.detail = std::move (detail);
+    return result;
+}
+
+[[nodiscard]] MediaFoundationVideoResult makeSuccess()
+{
+    return {};
+}
+
+struct MediaFoundationRuntime final
+{
+    HRESULT startupError = E_FAIL;
+    bool ownsComInitialisation = false;
+    bool mediaFoundationStarted = false;
+
+    [[nodiscard]] HRESULT start()
+    {
+        const auto comResult = CoInitializeEx (nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED (comResult))
+            ownsComInitialisation = true;
+        else if (comResult != RPC_E_CHANGED_MODE)
+            return startupError = comResult;
+
+        startupError = MFStartup (MF_VERSION, MFSTARTUP_FULL);
+        mediaFoundationStarted = SUCCEEDED (startupError);
+        return startupError;
+    }
+
+    ~MediaFoundationRuntime()
+    {
+        if (mediaFoundationStarted)
+            MFShutdown();
+
+        if (ownsComInitialisation)
+            CoUninitialize();
+    }
+};
+
+struct ActivationArray final
+{
+    IMFActivate** entries = nullptr;
+    UINT32 count = 0;
+
+    ~ActivationArray()
+    {
+        if (entries != nullptr)
+        {
+            for (UINT32 index = 0; index < count; ++index)
+                if (entries[index] != nullptr)
+                    entries[index]->Release();
+
+            CoTaskMemFree (entries);
+        }
+    }
+
+    ActivationArray() = default;
+    ActivationArray(const ActivationArray&) = delete;
+    ActivationArray& operator= (const ActivationArray&) = delete;
+};
+
+[[nodiscard]] HRESULT enumerateVideoCaptureActivations (ActivationArray& activations)
+{
+    ComPtr<IMFAttributes> attributes;
+    auto result = MFCreateAttributes (&attributes, 1);
+    if (FAILED (result))
+        return result;
+
+    result = attributes->SetGUID (MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                                  MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID);
+    if (FAILED (result))
+        return result;
+
+    return MFEnumDeviceSources (attributes.Get(), &activations.entries, &activations.count);
+}
+
+[[nodiscard]] bool getActivationString (IMFActivate& activation,
+                                         REFGUID key,
+                                         std::wstring& value)
+{
+    wchar_t* allocated = nullptr;
+    UINT32 length = 0;
+    const auto result = activation.GetAllocatedString (key, &allocated, &length);
+    if (FAILED (result) || allocated == nullptr)
+        return false;
+
+    value.assign (allocated, length);
+    CoTaskMemFree (allocated);
+    return true;
+}
+
+[[nodiscard]] HRESULT makeVideoType (GUID subtype,
+                                      std::uint32_t width,
+                                      std::uint32_t height,
+                                      std::uint32_t frameRate,
+                                      ComPtr<IMFMediaType>& type,
+                                      std::uint32_t bitrate = 0)
+{
+    auto result = MFCreateMediaType (&type);
+    if (FAILED (result))
+        return result;
+
+    if (FAILED (result = type->SetGUID (MF_MT_MAJOR_TYPE, MFMediaType_Video))
+        || FAILED (result = type->SetGUID (MF_MT_SUBTYPE, subtype))
+        || FAILED (result = MFSetAttributeSize (type.Get(), MF_MT_FRAME_SIZE, width, height))
+        || FAILED (result = MFSetAttributeRatio (type.Get(), MF_MT_FRAME_RATE, frameRate, 1))
+        || FAILED (result = type->SetUINT32 (MF_MT_INTERLACE_MODE,
+                                             MFVideoInterlace_Progressive)))
+        return result;
+
+    if (bitrate != 0)
+        result = type->SetUINT32 (MF_MT_AVG_BITRATE, bitrate);
+
+    return result;
+}
+
+[[nodiscard]] HRESULT readVideoFormat (IMFMediaType& type,
+                                        std::uint32_t& width,
+                                        std::uint32_t& height,
+                                        std::uint32_t& frameRate) noexcept
+{
+    auto result = MFGetAttributeSize (&type, MF_MT_FRAME_SIZE, &width, &height);
+    if (FAILED (result))
+        return result;
+
+    UINT32 numerator = 0;
+    UINT32 denominator = 0;
+    result = MFGetAttributeRatio (&type, MF_MT_FRAME_RATE, &numerator, &denominator);
+    if (FAILED (result) || numerator == 0 || denominator == 0)
+    {
+        frameRate = 0;
+        return result;
+    }
+
+    frameRate = static_cast<std::uint32_t> (
+        std::clamp<std::uint64_t> ((static_cast<std::uint64_t> (numerator)
+                                   + denominator / 2u) / denominator,
+                                  1u, kMaximumFrameRate));
+    return S_OK;
+}
+
+[[nodiscard]] HRESULT copySampleBytes (IMFSample& sample,
+                                        std::size_t maxBytes,
+                                        std::vector<std::uint8_t>& bytes)
+{
+    ComPtr<IMFMediaBuffer> buffer;
+    auto result = sample.ConvertToContiguousBuffer (&buffer);
+    if (FAILED (result))
+        return result;
+
+    BYTE* data = nullptr;
+    DWORD maximumLength = 0;
+    DWORD currentLength = 0;
+    result = buffer->Lock (&data, &maximumLength, &currentLength);
+    if (FAILED (result))
+        return result;
+
+    const auto unlock = [&buffer]() noexcept { buffer->Unlock(); };
+    if (data == nullptr || currentLength == 0 || currentLength > maxBytes)
+    {
+        unlock();
+        return currentLength > maxBytes ? MF_E_BUFFERTOOSMALL : E_FAIL;
+    }
+
+    bytes.assign (data, data + currentLength);
+    unlock();
+    return S_OK;
+}
+
+[[nodiscard]] bool startsWithStartCode (std::span<const std::uint8_t> bytes,
+                                         std::size_t offset,
+                                         std::size_t& startCodeBytes) noexcept
+{
+    if (offset + 3 > bytes.size() || bytes[offset] != 0 || bytes[offset + 1] != 0)
+        return false;
+
+    if (bytes[offset + 2] == 1)
+    {
+        startCodeBytes = 3;
+        return true;
+    }
+
+    if (offset + 4 <= bytes.size() && bytes[offset + 2] == 0 && bytes[offset + 3] == 1)
+    {
+        startCodeBytes = 4;
+        return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] bool containsIdrNal (std::span<const std::uint8_t> bytes) noexcept
+{
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+    {
+        std::size_t startCodeBytes = 0;
+        if (! startsWithStartCode (bytes, index, startCodeBytes))
+            continue;
+
+        const auto nalOffset = index + startCodeBytes;
+        if (nalOffset < bytes.size() && (bytes[nalOffset] & 0x1fu) == 5u)
+            return true;
+    }
+
+    return false;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> extractAnnexBParameterSets (
+    std::span<const std::uint8_t> bytes)
+{
+    std::vector<std::uint8_t> result;
+
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+    {
+        std::size_t startCodeBytes = 0;
+        if (! startsWithStartCode (bytes, index, startCodeBytes))
+            continue;
+
+        const auto nalOffset = index + startCodeBytes;
+        if (nalOffset >= bytes.size())
+            break;
+
+        const auto nalType = bytes[nalOffset] & 0x1fu;
+        std::size_t next = nalOffset;
+        while (next < bytes.size())
+        {
+            std::size_t nextStartCodeBytes = 0;
+            if (startsWithStartCode (bytes, next, nextStartCodeBytes))
+                break;
+            ++next;
+        }
+
+        if (nalType == 7u || nalType == 8u)
+            result.insert (result.end(), bytes.begin() + static_cast<std::ptrdiff_t> (index),
+                           bytes.begin() + static_cast<std::ptrdiff_t> (next));
+
+        if (next <= index)
+            break;
+        index = next == 0 ? next : next - 1;
+    }
+
+    return result;
+}
+
+[[nodiscard]] HRESULT readCodecConfigFromOutputType (IMFTransform& transform,
+                                                      std::vector<std::uint8_t>& codecConfig)
+{
+    ComPtr<IMFMediaType> outputType;
+    auto result = transform.GetOutputCurrentType (0, &outputType);
+    if (FAILED (result))
+        return result;
+
+    UINT32 byteCount = 0;
+    result = outputType->GetBlobSize (MF_MT_MPEG_SEQUENCE_HEADER, &byteCount);
+    if (result == MF_E_ATTRIBUTENOTFOUND)
+        return S_FALSE;
+    if (FAILED (result))
+        return result;
+
+    if (byteCount == 0 || byteCount > transport::kMaximumVideoCodecConfigBytes)
+        return byteCount == 0 ? S_FALSE : MF_E_BUFFERTOOSMALL;
+
+    codecConfig.resize (byteCount);
+    UINT32 copied = 0;
+    result = outputType->GetBlob (MF_MT_MPEG_SEQUENCE_HEADER, codecConfig.data(), byteCount, &copied);
+    if (FAILED (result) || copied != byteCount)
+    {
+        codecConfig.clear();
+        return FAILED (result) ? result : E_FAIL;
+    }
+
+    return S_OK;
+}
+
+[[nodiscard]] HRESULT createTransformOutputSample (const MFT_OUTPUT_STREAM_INFO& info,
+                                                    std::size_t preferredBytes,
+                                                    std::size_t maximumBytes,
+                                                    ComPtr<IMFSample>& sample)
+{
+    auto result = MFCreateSample (&sample);
+    if (FAILED (result))
+        return result;
+
+    if (maximumBytes == 0 || info.cbSize > maximumBytes)
+        return MF_E_BUFFERTOOSMALL;
+
+    const auto bytes = std::max<std::size_t> (info.cbSize,
+                                               std::min (preferredBytes, maximumBytes));
+    if (bytes > maximumBytes || bytes > static_cast<std::size_t> (std::numeric_limits<DWORD>::max()))
+        return MF_E_BUFFERTOOSMALL;
+
+    ComPtr<IMFMediaBuffer> buffer;
+    result = MFCreateMemoryBuffer (static_cast<DWORD> (bytes), &buffer);
+    if (FAILED (result))
+        return result;
+
+    return sample->AddBuffer (buffer.Get());
+}
+
+[[nodiscard]] HRESULT makeSampleFromBytes (std::span<const std::uint8_t> bytes,
+                                            std::int64_t timestamp100ns,
+                                            std::uint32_t durationMicros,
+                                            ComPtr<IMFSample>& sample)
+{
+    if (bytes.empty() || bytes.size() > static_cast<std::size_t> (std::numeric_limits<DWORD>::max()))
+        return E_INVALIDARG;
+
+    auto result = MFCreateSample (&sample);
+    if (FAILED (result))
+        return result;
+
+    ComPtr<IMFMediaBuffer> buffer;
+    if (FAILED (result = MFCreateMemoryBuffer (static_cast<DWORD> (bytes.size()), &buffer)))
+        return result;
+
+    BYTE* destination = nullptr;
+    DWORD maximumLength = 0;
+    DWORD currentLength = 0;
+    if (FAILED (result = buffer->Lock (&destination, &maximumLength, &currentLength)))
+        return result;
+
+    if (destination == nullptr || maximumLength < bytes.size())
+    {
+        buffer->Unlock();
+        return E_FAIL;
+    }
+
+    std::copy (bytes.begin(), bytes.end(), destination);
+    buffer->Unlock();
+
+    if (FAILED (result = buffer->SetCurrentLength (static_cast<DWORD> (bytes.size())))
+        || FAILED (result = sample->AddBuffer (buffer.Get()))
+        || FAILED (result = sample->SetSampleTime (timestamp100ns))
+        || FAILED (result = sample->SetSampleDuration (
+                         static_cast<LONGLONG> (durationMicros) * 10)))
+        return result;
+
+    return S_OK;
+}
+
+[[nodiscard]] bool configureCodecBitrate (IMFTransform& transform,
+                                           std::uint32_t targetBitrate,
+                                           bool& supportsForceKeyframe)
+{
+    supportsForceKeyframe = false;
+    ComPtr<ICodecAPI> codecApi;
+    if (FAILED (transform.QueryInterface (IID_PPV_ARGS (&codecApi))))
+        return false;
+
+    VARIANT bitrate {};
+    bitrate.vt = VT_UI4;
+    bitrate.ulVal = targetBitrate;
+    (void) codecApi->SetValue (&CODECAPI_AVEncCommonMeanBitRate, &bitrate);
+
+    supportsForceKeyframe = SUCCEEDED (
+        codecApi->IsSupported (&CODECAPI_AVEncVideoForceKeyFrame))
+        && SUCCEEDED (codecApi->IsModifiable (&CODECAPI_AVEncVideoForceKeyFrame));
+
+    return supportsForceKeyframe;
+}
+
+[[nodiscard]] HRESULT requestCodecKeyframe (IMFTransform& transform)
+{
+    ComPtr<ICodecAPI> codecApi;
+    auto result = transform.QueryInterface (IID_PPV_ARGS (&codecApi));
+    if (FAILED (result))
+        return result;
+
+    VARIANT value {};
+    value.vt = VT_UI4;
+    value.ulVal = 1;
+    return codecApi->SetValue (&CODECAPI_AVEncVideoForceKeyFrame, &value);
+}
+
+#endif // defined(_WIN32)
+
+} // namespace
+
+#if defined(_WIN32)
+
+struct MediaFoundationH264Decoder::Impl final
+{
+    std::unique_ptr<MediaFoundationRuntime> runtime;
+    ComPtr<IMFTransform> decoder;
+    MFT_OUTPUT_STREAM_INFO decoderOutputInfo {};
+    MediaFoundationH264DecoderSettings settings;
+    std::vector<std::uint8_t> codecConfig;
+    std::thread::id ownerThread;
+    std::uint32_t outputWidth = 0;
+    std::uint32_t outputHeight = 0;
+    std::int32_t outputStride = 0;
+    bool intervalFinished = false;
+    bool configured = false;
+
+    [[nodiscard]] bool isOwnerThread() const noexcept
+    {
+        return ownerThread == std::this_thread::get_id();
+    }
+
+    void clear() noexcept
+    {
+        if (decoder != nullptr)
+        {
+            decoder->ProcessMessage (MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            decoder->ProcessMessage (MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+
+        decoder.Reset();
+        codecConfig.clear();
+        decoderOutputInfo = {};
+        outputWidth = 0;
+        outputHeight = 0;
+        outputStride = 0;
+        intervalFinished = false;
+        configured = false;
+        ownerThread = {};
+        runtime.reset();
+    }
+};
+
+namespace
+{
+
+[[nodiscard]] HRESULT updateDecoderOutputDescription (MediaFoundationH264Decoder::Impl& impl)
+{
+    if (impl.decoder == nullptr)
+        return E_POINTER;
+
+    ComPtr<IMFMediaType> outputType;
+    auto result = impl.decoder->GetOutputCurrentType (0, &outputType);
+    if (FAILED (result))
+        return result;
+
+    GUID subtype {};
+    if (FAILED (result = outputType->GetGUID (MF_MT_SUBTYPE, &subtype))
+        || subtype != MFVideoFormat_NV12)
+        return FAILED (result) ? result : MF_E_INVALIDMEDIATYPE;
+
+    std::uint32_t frameRate = 0;
+    if (FAILED (result = readVideoFormat (*outputType.Get(), impl.outputWidth, impl.outputHeight, frameRate))
+        || ! validDimensions (impl.outputWidth, impl.outputHeight))
+        return FAILED (result) ? result : MF_E_INVALIDMEDIATYPE;
+
+    UINT32 stride = 0;
+    if (FAILED (outputType->GetUINT32 (MF_MT_DEFAULT_STRIDE, &stride)) || stride == 0)
+        stride = impl.outputWidth;
+    impl.outputStride = static_cast<std::int32_t> (stride);
+
+    return impl.decoder->GetOutputStreamInfo (0, &impl.decoderOutputInfo);
+}
+
+[[nodiscard]] HRESULT setDecoderOutputType (MediaFoundationH264Decoder::Impl& impl)
+{
+    ComPtr<IMFMediaType> requestedOutput;
+    auto result = makeVideoType (MFVideoFormat_NV12, impl.settings.width, impl.settings.height,
+                                 impl.settings.frameRate, requestedOutput);
+    if (FAILED (result))
+        return result;
+
+    result = impl.decoder->SetOutputType (0, requestedOutput.Get(), 0);
+    if (FAILED (result))
+    {
+        // A decoder may constrain output dimensions/attributes itself. Search
+        // its advertised NV12 types rather than pretending the initial
+        // requested type is universally accepted.
+        result = MF_E_INVALIDMEDIATYPE;
+        for (DWORD index = 0;; ++index)
+        {
+            ComPtr<IMFMediaType> candidate;
+            const auto candidateResult = impl.decoder->GetOutputAvailableType (0, index, &candidate);
+            if (candidateResult == MF_E_NO_MORE_TYPES)
+                break;
+            if (FAILED (candidateResult))
+            {
+                result = candidateResult;
+                break;
+            }
+
+            GUID subtype {};
+            if (FAILED (candidate->GetGUID (MF_MT_SUBTYPE, &subtype)) || subtype != MFVideoFormat_NV12)
+                continue;
+
+            const auto setResult = impl.decoder->SetOutputType (0, candidate.Get(), 0);
+            if (SUCCEEDED (setResult))
+            {
+                result = S_OK;
+                break;
+            }
+            result = setResult;
+        }
+    }
+
+    if (FAILED (result))
+        return result;
+    return updateDecoderOutputDescription (impl);
+}
+
+[[nodiscard]] HRESULT configureDecoderTransform (IMFTransform& decoder,
+                                                  MediaFoundationH264Decoder::Impl& impl)
+{
+    ComPtr<IMFMediaType> inputType;
+    auto result = makeVideoType (MFVideoFormat_H264, impl.settings.width, impl.settings.height,
+                                 impl.settings.frameRate, inputType);
+    if (FAILED (result))
+        return result;
+
+    if (impl.codecConfig.empty()
+        || impl.codecConfig.size() > transport::kMaximumVideoCodecConfigBytes)
+        return E_INVALIDARG;
+
+    if (FAILED (result = inputType->SetBlob (MF_MT_MPEG_SEQUENCE_HEADER,
+                                              impl.codecConfig.data(),
+                                              static_cast<UINT32> (impl.codecConfig.size())))
+        || FAILED (result = decoder.SetInputType (0, inputType.Get(), 0)))
+        return result;
+
+    impl.decoder = &decoder;
+    result = setDecoderOutputType (impl);
+    if (FAILED (result))
+    {
+        impl.decoder.Reset();
+        return result;
+    }
+
+    decoder.ProcessMessage (MFT_MESSAGE_COMMAND_FLUSH, 0);
+    decoder.ProcessMessage (MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    decoder.ProcessMessage (MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    return S_OK;
+}
+
+[[nodiscard]] MediaFoundationVideoResult createSynchronousH264Decoder (
+    MediaFoundationH264Decoder::Impl& impl)
+{
+    MFT_REGISTER_TYPE_INFO inputType { MFMediaType_Video, MFVideoFormat_H264 };
+    MFT_REGISTER_TYPE_INFO outputType { MFMediaType_Video, MFVideoFormat_NV12 };
+    IMFActivate** rawActivations = nullptr;
+    UINT32 count = 0;
+    const auto enumerationResult = MFTEnumEx (
+        MFT_CATEGORY_VIDEO_DECODER,
+        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        &inputType, &outputType, &rawActivations, &count);
+
+    ActivationArray activations;
+    activations.entries = rawActivations;
+    activations.count = count;
+    if (FAILED (enumerationResult) || count == 0)
+        return makeFailure (MediaFoundationVideoError::h264DecoderUnavailable,
+                            FAILED (enumerationResult) ? enumerationResult : MF_E_TOPO_CODEC_NOT_FOUND,
+                            "MFTEnumEx found no synchronous H.264-to-NV12 decoder");
+
+    HRESULT lastFailure = MF_E_TOPO_CODEC_NOT_FOUND;
+    for (UINT32 index = 0; index < count; ++index)
+    {
+        if (activations.entries[index] == nullptr)
+            continue;
+
+        ComPtr<IMFTransform> candidate;
+        auto result = activations.entries[index]->ActivateObject (IID_PPV_ARGS (&candidate));
+        if (FAILED (result))
+        {
+            lastFailure = result;
+            continue;
+        }
+
+        ComPtr<IMFAttributes> attributes;
+        UINT32 async = 0;
+        if (SUCCEEDED (candidate->GetAttributes (&attributes)) && attributes != nullptr)
+            async = MFGetAttributeUINT32 (attributes.Get(), MF_TRANSFORM_ASYNC, 0);
+        if (async != 0)
+            continue;
+
+        result = configureDecoderTransform (*candidate.Get(), impl);
+        if (FAILED (result))
+        {
+            lastFailure = result;
+            continue;
+        }
+
+        // configureDecoderTransform uses a temporary AddRef into impl.decoder;
+        // take the candidate's ownership explicitly and leave only one strong
+        // transform reference in the pimpl.
+        impl.decoder = std::move (candidate);
+        return makeSuccess();
+    }
+
+    return makeFailure (MediaFoundationVideoError::h264DecoderConfigurationFailed,
+                        lastFailure, "all discovered H.264 decoders rejected the supplied codec configuration");
+}
+
+[[nodiscard]] MediaFoundationVideoResult refreshDecoderOutputType (
+    MediaFoundationH264Decoder::Impl& impl)
+{
+    if (impl.decoder == nullptr)
+        return makeFailure (MediaFoundationVideoError::notRunning, E_POINTER, "decoder is not initialised");
+
+    // A stream change commonly occurs once the decoder observes the SPS/PPS.
+    // The output type picker is repeated at that exact point, then the next
+    // ProcessOutput call can safely allocate using the updated stream info.
+    const auto result = setDecoderOutputType (impl);
+    return FAILED (result)
+        ? makeFailure (MediaFoundationVideoError::decoderOutputFailed, result,
+                       "H.264 decoder output format changed and could not be refreshed")
+        : makeSuccess();
+}
+
+[[nodiscard]] MediaFoundationVideoResult drainDecoder (
+    MediaFoundationH264Decoder::Impl& impl,
+    std::vector<DecodedNv12VideoFrame>& completedFrames)
+{
+    if (impl.decoder == nullptr)
+        return makeFailure (MediaFoundationVideoError::notRunning, E_POINTER, "decoder is not initialised");
+
+    for (std::size_t outputIndex = 0; outputIndex < kMaximumDecoderOutputBuffersPerInput; ++outputIndex)
+    {
+        MFT_OUTPUT_DATA_BUFFER output {};
+        ComPtr<IMFSample> suppliedSample;
+        IMFSample* suppliedRawSample = nullptr;
+        if ((impl.decoderOutputInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0)
+        {
+            const auto allocationResult = createTransformOutputSample (
+                impl.decoderOutputInfo, impl.settings.maxDecodedFrameBytes,
+                impl.settings.maxDecodedFrameBytes, suppliedSample);
+            if (FAILED (allocationResult))
+                return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
+                                    allocationResult, "could not allocate an NV12 decoder output buffer");
+            suppliedRawSample = suppliedSample.Get();
+            output.pSample = suppliedRawSample;
+        }
+
+        DWORD processStatus = 0;
+        const auto result = impl.decoder->ProcessOutput (0, 1, &output, &processStatus);
+        if (output.pEvents != nullptr)
+            output.pEvents->Release();
+
+        if (result == MF_E_TRANSFORM_NEED_MORE_INPUT)
+            return makeSuccess();
+
+        if (result == MF_E_TRANSFORM_STREAM_CHANGE
+            || (output.dwStatus & MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) != 0)
+        {
+            const auto refreshResult = refreshDecoderOutputType (impl);
+            if (! refreshResult)
+                return refreshResult;
+            continue;
+        }
+
+        if (FAILED (result))
+            return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
+                                result, "H.264 decoder ProcessOutput failed");
+
+        if (output.pSample != nullptr && output.pSample != suppliedRawSample)
+            suppliedSample.Attach (output.pSample);
+
+        if (suppliedSample == nullptr
+            || (output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) != 0)
+            continue;
+
+        DecodedNv12VideoFrame frame;
+        const auto copyResult = copySampleBytes (*suppliedSample.Get(), impl.settings.maxDecodedFrameBytes,
+                                                 frame.nv12);
+        if (FAILED (copyResult))
+            return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
+                                copyResult, "could not read an NV12 decoder output sample");
+
+        LONGLONG timestamp = 0;
+        if (FAILED (suppliedSample->GetSampleTime (&timestamp)))
+            timestamp = 0;
+        LONGLONG duration = 0;
+        if (FAILED (suppliedSample->GetSampleDuration (&duration)))
+            duration = 0;
+
+        frame.timestamp100ns = timestamp;
+        frame.durationMicros = safeDurationMicros (duration, impl.settings.frameRate);
+        frame.width = impl.outputWidth;
+        frame.height = impl.outputHeight;
+        frame.stride = impl.outputStride;
+        completedFrames.push_back (std::move (frame));
+    }
+
+    return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
+                        E_FAIL, "H.264 decoder emitted too many frames for one input access unit");
+}
+
+} // namespace
+
+MediaFoundationH264Decoder::MediaFoundationH264Decoder()
+    : impl (std::make_unique<Impl>())
+{
+}
+
+MediaFoundationH264Decoder::~MediaFoundationH264Decoder()
+{
+    reset();
+}
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::configure (
+    const MediaFoundationH264DecoderSettings& settings,
+    std::span<const std::uint8_t> codecConfig)
+{
+    if (! settings.isValid() || codecConfig.empty()
+        || codecConfig.size() > transport::kMaximumVideoCodecConfigBytes)
+        return makeFailure (MediaFoundationVideoError::invalidSettings, E_INVALIDARG,
+                            "decoder settings or H.264 codec configuration are invalid");
+
+    if (impl == nullptr)
+        impl = std::make_unique<Impl>();
+    impl->clear();
+    impl->settings = settings;
+    impl->codecConfig.assign (codecConfig.begin(), codecConfig.end());
+    impl->ownerThread = std::this_thread::get_id();
+    impl->runtime = std::make_unique<MediaFoundationRuntime>();
+    const auto startupResult = impl->runtime->start();
+    if (FAILED (startupResult))
+    {
+        impl->clear();
+        return makeFailure (MediaFoundationVideoError::mediaFoundationStartupFailed,
+                            startupResult, "MFStartup failed on the decoder worker");
+    }
+
+    const auto decoderResult = createSynchronousH264Decoder (*impl);
+    if (! decoderResult)
+    {
+        impl->clear();
+        return decoderResult;
+    }
+
+    impl->configured = true;
+    return makeSuccess();
+}
+
+void MediaFoundationH264Decoder::reset() noexcept
+{
+    if (impl != nullptr)
+        impl->clear();
+}
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::decode (
+    const transport::VideoAccessUnitView& accessUnit,
+    std::vector<DecodedNv12VideoFrame>& completedFrames)
+{
+    if (impl == nullptr || ! impl->configured || impl->decoder == nullptr)
+        return makeFailure (MediaFoundationVideoError::notRunning, E_HANDLE,
+                            "decode was called before configure");
+    if (! impl->isOwnerThread())
+        return makeFailure (MediaFoundationVideoError::wrongThread, RPC_E_WRONG_THREAD,
+                            "decoder transforms must stay on their owner worker thread");
+    if (impl->intervalFinished)
+        return makeFailure (MediaFoundationVideoError::decoderInputFailed, MF_E_INVALIDREQUEST,
+                            "decode was called after the H.264 interval was finished");
+    if (accessUnit.bytes.empty() || accessUnit.bytes.data() == nullptr
+        || accessUnit.bytes.size() > transport::kMaxVideoEncodedBytes
+        || accessUnit.durationMicros == 0 || accessUnit.ptsDeltaMicros < 0
+        || accessUnit.ptsDeltaMicros > std::numeric_limits<std::int64_t>::max() / 10)
+        return makeFailure (MediaFoundationVideoError::invalidAccessUnit, E_INVALIDARG,
+                            "received H.264 access unit is invalid");
+
+    ComPtr<IMFSample> sample;
+    const auto createResult = makeSampleFromBytes (accessUnit.bytes,
+                                                    accessUnit.ptsDeltaMicros * 10,
+                                                    accessUnit.durationMicros, sample);
+    if (FAILED (createResult))
+        return makeFailure (MediaFoundationVideoError::decoderInputFailed,
+                            createResult, "could not make an H.264 decoder input sample");
+
+    auto processResult = impl->decoder->ProcessInput (0, sample.Get(), 0);
+    if (processResult == MF_E_NOTACCEPTING)
+    {
+        const auto drainResult = drainDecoder (*impl, completedFrames);
+        if (! drainResult)
+            return drainResult;
+        processResult = impl->decoder->ProcessInput (0, sample.Get(), 0);
+    }
+    if (FAILED (processResult))
+        return makeFailure (MediaFoundationVideoError::decoderInputFailed,
+                            processResult, "H.264 decoder ProcessInput failed");
+
+    return drainDecoder (*impl, completedFrames);
+}
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::finish (
+    std::vector<DecodedNv12VideoFrame>& completedFrames)
+{
+    if (impl == nullptr || ! impl->configured || impl->decoder == nullptr)
+        return makeFailure (MediaFoundationVideoError::notRunning, E_HANDLE,
+                            "finish was called before configure");
+    if (! impl->isOwnerThread())
+        return makeFailure (MediaFoundationVideoError::wrongThread, RPC_E_WRONG_THREAD,
+                            "decoder transforms must stay on their owner worker thread");
+    if (impl->intervalFinished)
+        return makeSuccess();
+
+    // A synchronous H.264 MFT is allowed to retain reordered output until it
+    // receives the end-of-stream/drain pair. Without this, the final B/P
+    // frames of an independently decodable NINJAM interval can be lost when
+    // the per-interval decoder is immediately destroyed.
+    auto result = impl->decoder->ProcessMessage (MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::decoderOutputFailed, result,
+                            "H.264 decoder rejected the end-of-stream notification");
+
+    result = impl->decoder->ProcessMessage (MFT_MESSAGE_COMMAND_DRAIN, 0);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::decoderOutputFailed, result,
+                            "H.264 decoder rejected the interval drain command");
+
+    const auto drainResult = drainDecoder (*impl, completedFrames);
+    if (! drainResult)
+        return drainResult;
+
+    impl->intervalFinished = true;
+    return makeSuccess();
+}
+
+bool MediaFoundationH264Decoder::isConfigured() const noexcept
+{
+    return impl != nullptr && impl->configured;
+}
+
+#else // !defined(_WIN32)
+
+struct MediaFoundationH264Decoder::Impl final {};
+
+MediaFoundationH264Decoder::MediaFoundationH264Decoder()
+    : impl (std::make_unique<Impl>())
+{
+}
+
+MediaFoundationH264Decoder::~MediaFoundationH264Decoder() = default;
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::configure (
+    const MediaFoundationH264DecoderSettings&, std::span<const std::uint8_t>)
+{
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+void MediaFoundationH264Decoder::reset() noexcept {}
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::decode (
+    const transport::VideoAccessUnitView&, std::vector<DecodedNv12VideoFrame>&)
+{
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+MediaFoundationVideoResult MediaFoundationH264Decoder::finish (
+    std::vector<DecodedNv12VideoFrame>&)
+{
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+bool MediaFoundationH264Decoder::isConfigured() const noexcept { return false; }
+
+#endif // defined(_WIN32)
+
+const char* describeMediaFoundationVideoError (MediaFoundationVideoError error) noexcept
+{
+    switch (error)
+    {
+        case MediaFoundationVideoError::none:                         return "ok";
+        case MediaFoundationVideoError::unsupportedPlatform:          return "Media Foundation video is available on Windows only";
+        case MediaFoundationVideoError::invalidSettings:              return "video settings are invalid";
+        case MediaFoundationVideoError::alreadyRunning:               return "video capture is already running";
+        case MediaFoundationVideoError::notRunning:                   return "video capture is not running";
+        case MediaFoundationVideoError::wrongThread:                  return "video transform was called from its non-owner thread";
+        case MediaFoundationVideoError::mediaFoundationStartupFailed: return "Media Foundation failed to initialise";
+        case MediaFoundationVideoError::deviceEnumerationFailed:      return "camera enumeration failed";
+        case MediaFoundationVideoError::requestedDeviceNotFound:      return "requested camera device was not found";
+        case MediaFoundationVideoError::cameraActivationFailed:       return "camera activation failed";
+        case MediaFoundationVideoError::sourceReaderCreationFailed:   return "camera source reader creation failed";
+        case MediaFoundationVideoError::sourceFormatFailed:           return "camera could not provide requested NV12 format";
+        case MediaFoundationVideoError::h264EncoderUnavailable:       return "no compatible synchronous H.264 encoder was found";
+        case MediaFoundationVideoError::h264EncoderConfigurationFailed:return "H.264 encoder configuration failed";
+        case MediaFoundationVideoError::h264DecoderUnavailable:       return "no compatible synchronous H.264 decoder was found";
+        case MediaFoundationVideoError::h264DecoderConfigurationFailed:return "H.264 decoder configuration failed";
+        case MediaFoundationVideoError::captureReadFailed:            return "camera sample read failed";
+        case MediaFoundationVideoError::encoderInputFailed:           return "H.264 encoder input failed";
+        case MediaFoundationVideoError::encoderOutputFailed:          return "H.264 encoder output failed";
+        case MediaFoundationVideoError::decoderInputFailed:           return "H.264 decoder input failed";
+        case MediaFoundationVideoError::decoderOutputFailed:          return "H.264 decoder output failed";
+        case MediaFoundationVideoError::accessUnitTooLarge:           return "encoded H.264 access unit exceeds its configured bound";
+        case MediaFoundationVideoError::invalidAccessUnit:            return "H.264 access unit is invalid";
+    }
+
+    return "unknown Media Foundation video error";
+}
+
+bool MediaFoundationVideoCaptureSettings::isValid() const noexcept
+{
+    return validDimensions (width, height)
+        && frameRate >= kMinimumFrameRate && frameRate <= kMaximumFrameRate
+        && targetBitrateBitsPerSecond >= kMinimumBitrate
+        && targetBitrateBitsPerSecond <= kMaximumBitrate
+        && maxEncodedAccessUnitBytes >= kMinimumEncodedAccessUnitBytes
+        && maxEncodedAccessUnitBytes <= transport::kMaxVideoEncodedBytes;
+}
+
+bool MediaFoundationH264DecoderSettings::isValid() const noexcept
+{
+    return validDimensions (width, height)
+        && frameRate >= kMinimumFrameRate && frameRate <= kMaximumFrameRate
+        && maxDecodedFrameBytes >= static_cast<std::size_t> (width) * height * 3u / 2u
+        && maxDecodedFrameBytes <= 64u * 1024u * 1024u;
+}
+
+#if defined(_WIN32)
+
+struct MediaFoundationH264Capture::Impl final
+{
+    std::unique_ptr<MediaFoundationRuntime> runtime;
+    ComPtr<IMFMediaSource> mediaSource;
+    ComPtr<IMFSourceReader> sourceReader;
+    ComPtr<IMFTransform> encoder;
+    MFT_OUTPUT_STREAM_INFO encoderOutputInfo {};
+    MediaFoundationVideoCaptureSettings settings;
+    std::vector<std::uint8_t> codecConfig;
+    std::vector<CapturedH264AccessUnit> pendingAccessUnits;
+    std::thread::id ownerThread;
+
+    std::atomic<bool> running { false };
+    std::atomic<bool> keyframeRequested { false };
+    std::atomic<bool> keyframeRequestSupported { false };
+    std::atomic<bool> usingSynchronousEncoder { false };
+    std::atomic<std::uint32_t> width { 0 };
+    std::atomic<std::uint32_t> height { 0 };
+    std::atomic<std::uint32_t> frameRate { 0 };
+    std::atomic<std::uint64_t> capturedSourceSamples { 0 };
+    std::atomic<std::uint64_t> emittedAccessUnits { 0 };
+    std::atomic<std::uint64_t> droppedAccessUnits { 0 };
+    std::atomic<std::uint64_t> forcedKeyframeRequests { 0 };
+    std::atomic<std::uint64_t> rejectedKeyframeRequests { 0 };
+    std::atomic<std::int32_t> lastNativeError { 0 };
+
+    [[nodiscard]] bool isOwnerThread() const noexcept
+    {
+        return ownerThread == std::this_thread::get_id();
+    }
+
+    void clear() noexcept
+    {
+        if (encoder != nullptr)
+        {
+            encoder->ProcessMessage (MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            encoder->ProcessMessage (MFT_MESSAGE_COMMAND_FLUSH, 0);
+        }
+
+        encoder.Reset();
+        sourceReader.Reset();
+        if (mediaSource != nullptr)
+            mediaSource->Shutdown();
+        mediaSource.Reset();
+        pendingAccessUnits.clear();
+        codecConfig.clear();
+        encoderOutputInfo = {};
+        runtime.reset();
+        running.store (false, std::memory_order_release);
+        keyframeRequested.store (false, std::memory_order_relaxed);
+        keyframeRequestSupported.store (false, std::memory_order_relaxed);
+        usingSynchronousEncoder.store (false, std::memory_order_relaxed);
+        width.store (0, std::memory_order_relaxed);
+        height.store (0, std::memory_order_relaxed);
+        frameRate.store (0, std::memory_order_relaxed);
+        ownerThread = {};
+    }
+};
+
+namespace
+{
+
+[[nodiscard]] MediaFoundationVideoResult selectAndActivateCamera (
+    MediaFoundationH264Capture::Impl& impl)
+{
+    ActivationArray activations;
+    const auto enumerationResult = enumerateVideoCaptureActivations (activations);
+    if (FAILED (enumerationResult))
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            enumerationResult, "MFEnumDeviceSources failed");
+
+    if (activations.count == 0)
+        return makeFailure (MediaFoundationVideoError::requestedDeviceNotFound,
+                            MF_E_NOT_FOUND, "no video-capture devices are available");
+
+    IMFActivate* selected = nullptr;
+    if (impl.settings.cameraSymbolicLink.empty())
+    {
+        selected = activations.entries[0];
+    }
+    else
+    {
+        for (UINT32 index = 0; index < activations.count; ++index)
+        {
+            std::wstring symbolicLink;
+            if (activations.entries[index] != nullptr
+                && getActivationString (*activations.entries[index],
+                                        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                                        symbolicLink)
+                && symbolicLink == impl.settings.cameraSymbolicLink)
+            {
+                selected = activations.entries[index];
+                break;
+            }
+        }
+    }
+
+    if (selected == nullptr)
+        return makeFailure (MediaFoundationVideoError::requestedDeviceNotFound,
+                            MF_E_NOT_FOUND, "the selected camera is no longer available");
+
+    const auto activationResult = selected->ActivateObject (IID_PPV_ARGS (&impl.mediaSource));
+    if (FAILED (activationResult))
+        return makeFailure (MediaFoundationVideoError::cameraActivationFailed,
+                            activationResult, "camera activation was rejected by Windows or the device");
+
+    ComPtr<IMFAttributes> readerAttributes;
+    auto result = MFCreateAttributes (&readerAttributes, 2);
+    if (SUCCEEDED (result))
+        result = readerAttributes->SetUINT32 (MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                            result, "could not create source-reader attributes");
+
+    result = MFCreateSourceReaderFromMediaSource (impl.mediaSource.Get(), readerAttributes.Get(),
+                                                   &impl.sourceReader);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                            result, "MFCreateSourceReaderFromMediaSource failed");
+
+    result = impl.sourceReader->SetStreamSelection (
+        static_cast<DWORD> (MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    if (SUCCEEDED (result))
+        result = impl.sourceReader->SetStreamSelection (
+            static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                            result, "could not select the camera video stream");
+
+    ComPtr<IMFMediaType> requestedType;
+    result = makeVideoType (MFVideoFormat_NV12, impl.settings.width, impl.settings.height,
+                            impl.settings.frameRate, requestedType);
+    if (SUCCEEDED (result))
+        result = impl.sourceReader->SetCurrentMediaType (static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM),
+                                                          nullptr, requestedType.Get());
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::sourceFormatFailed,
+                            result, "camera/source reader could not negotiate NV12 at the requested size/rate");
+
+    ComPtr<IMFMediaType> actualType;
+    result = impl.sourceReader->GetCurrentMediaType (
+        static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actualType);
+    if (FAILED (result))
+        return makeFailure (MediaFoundationVideoError::sourceFormatFailed,
+                            result, "could not inspect the camera's negotiated media type");
+
+    std::uint32_t actualWidth = 0;
+    std::uint32_t actualHeight = 0;
+    std::uint32_t actualFrameRate = 0;
+    if (FAILED (readVideoFormat (*actualType.Get(), actualWidth, actualHeight, actualFrameRate))
+        || ! validDimensions (actualWidth, actualHeight) || actualFrameRate == 0)
+        return makeFailure (MediaFoundationVideoError::sourceFormatFailed,
+                            MF_E_INVALIDMEDIATYPE, "camera negotiated an unsupported media type");
+
+    impl.width.store (actualWidth, std::memory_order_relaxed);
+    impl.height.store (actualHeight, std::memory_order_relaxed);
+    impl.frameRate.store (actualFrameRate, std::memory_order_relaxed);
+    return makeSuccess();
+}
+
+[[nodiscard]] HRESULT configureEncoderTransform (IMFTransform& encoder,
+                                                  MediaFoundationH264Capture::Impl& impl,
+                                                  MFT_OUTPUT_STREAM_INFO& outputInfo,
+                                                  std::vector<std::uint8_t>& codecConfig,
+                                                  bool& supportsKeyframeRequest)
+{
+    const auto actualWidth = impl.width.load (std::memory_order_relaxed);
+    const auto actualHeight = impl.height.load (std::memory_order_relaxed);
+    const auto actualFrameRate = impl.frameRate.load (std::memory_order_relaxed);
+
+    ComPtr<IMFMediaType> inputType;
+    auto result = makeVideoType (MFVideoFormat_NV12, actualWidth, actualHeight, actualFrameRate,
+                                 inputType);
+    if (FAILED (result))
+        return result;
+
+    ComPtr<IMFMediaType> outputType;
+    result = makeVideoType (MFVideoFormat_H264, actualWidth, actualHeight, actualFrameRate,
+                            outputType, impl.settings.targetBitrateBitsPerSecond);
+    if (FAILED (result))
+        return result;
+
+    if (FAILED (result = encoder.SetInputType (0, inputType.Get(), 0))
+        || FAILED (result = encoder.SetOutputType (0, outputType.Get(), 0))
+        || FAILED (result = encoder.GetOutputStreamInfo (0, &outputInfo)))
+        return result;
+
+    supportsKeyframeRequest = configureCodecBitrate (encoder,
+                                                      impl.settings.targetBitrateBitsPerSecond,
+                                                      supportsKeyframeRequest);
+    // Some MFTs expose no sequence header until their first output. That is
+    // normal, and extractAnnexBParameterSets() below covers the in-band case.
+    const auto codecConfigResult = readCodecConfigFromOutputType (encoder, codecConfig);
+    if (FAILED (codecConfigResult) && codecConfigResult != MF_E_BUFFERTOOSMALL)
+        return codecConfigResult;
+
+    encoder.ProcessMessage (MFT_MESSAGE_COMMAND_FLUSH, 0);
+    encoder.ProcessMessage (MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    encoder.ProcessMessage (MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    return S_OK;
+}
+
+[[nodiscard]] MediaFoundationVideoResult createSynchronousH264Encoder (
+    MediaFoundationH264Capture::Impl& impl)
+{
+    MFT_REGISTER_TYPE_INFO inputType { MFMediaType_Video, MFVideoFormat_NV12 };
+    MFT_REGISTER_TYPE_INFO outputType { MFMediaType_Video, MFVideoFormat_H264 };
+    IMFActivate** rawActivations = nullptr;
+    UINT32 count = 0;
+    const auto enumerationResult = MFTEnumEx (
+        MFT_CATEGORY_VIDEO_ENCODER,
+        MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+        &inputType, &outputType, &rawActivations, &count);
+
+    ActivationArray activations;
+    activations.entries = rawActivations;
+    activations.count = count;
+    if (FAILED (enumerationResult) || count == 0)
+        return makeFailure (MediaFoundationVideoError::h264EncoderUnavailable,
+                            FAILED (enumerationResult) ? enumerationResult : MF_E_TOPO_CODEC_NOT_FOUND,
+                            "MFTEnumEx found no synchronous NV12-to-H.264 encoder");
+
+    HRESULT lastFailure = MF_E_TOPO_CODEC_NOT_FOUND;
+    for (UINT32 index = 0; index < count; ++index)
+    {
+        if (activations.entries[index] == nullptr)
+            continue;
+
+        ComPtr<IMFTransform> candidate;
+        auto result = activations.entries[index]->ActivateObject (IID_PPV_ARGS (&candidate));
+        if (FAILED (result))
+        {
+            lastFailure = result;
+            continue;
+        }
+
+        ComPtr<IMFAttributes> attributes;
+        UINT32 async = 0;
+        if (SUCCEEDED (candidate->GetAttributes (&attributes)) && attributes != nullptr)
+            async = MFGetAttributeUINT32 (attributes.Get(), MF_TRANSFORM_ASYNC, 0);
+        if (async != 0)
+            continue;
+
+        MFT_OUTPUT_STREAM_INFO outputInfo {};
+        std::vector<std::uint8_t> codecConfig;
+        bool supportsKeyframeRequest = false;
+        result = configureEncoderTransform (*candidate.Get(), impl, outputInfo, codecConfig,
+                                            supportsKeyframeRequest);
+        if (FAILED (result))
+        {
+            lastFailure = result;
+            continue;
+        }
+
+        impl.encoder = std::move (candidate);
+        impl.encoderOutputInfo = outputInfo;
+        impl.codecConfig = std::move (codecConfig);
+        impl.keyframeRequestSupported.store (supportsKeyframeRequest, std::memory_order_relaxed);
+        impl.usingSynchronousEncoder.store (true, std::memory_order_relaxed);
+        return makeSuccess();
+    }
+
+    return makeFailure (MediaFoundationVideoError::h264EncoderConfigurationFailed,
+                        lastFailure, "all discovered H.264 encoders rejected the requested media type");
+}
+
+[[nodiscard]] HRESULT refreshEncoderOutputType (MediaFoundationH264Capture::Impl& impl)
+{
+    if (impl.encoder == nullptr)
+        return E_POINTER;
+
+    ComPtr<IMFMediaType> type;
+    auto result = impl.encoder->GetOutputAvailableType (0, 0, &type);
+    if (FAILED (result))
+        return result;
+
+    result = impl.encoder->SetOutputType (0, type.Get(), 0);
+    if (FAILED (result))
+        return result;
+
+    if (FAILED (result = impl.encoder->GetOutputStreamInfo (0, &impl.encoderOutputInfo)))
+        return result;
+
+    std::vector<std::uint8_t> updatedConfig;
+    const auto configResult = readCodecConfigFromOutputType (*impl.encoder.Get(), updatedConfig);
+    if (SUCCEEDED (configResult) && ! updatedConfig.empty())
+        impl.codecConfig = std::move (updatedConfig);
+    return configResult == MF_E_BUFFERTOOSMALL ? E_FAIL : S_OK;
+}
+
+[[nodiscard]] MediaFoundationVideoResult drainEncoder (
+    MediaFoundationH264Capture::Impl& impl,
+    LONGLONG fallbackTimestamp100ns = 0,
+    LONGLONG fallbackDuration100ns = 0)
+{
+    if (impl.encoder == nullptr)
+        return makeFailure (MediaFoundationVideoError::notRunning, E_POINTER, "encoder is not initialised");
+
+    const auto maxBytes = std::min<std::size_t> (impl.settings.maxEncodedAccessUnitBytes,
+                                                 transport::kMaxVideoEncodedBytes);
+    for (std::size_t outputIndex = 0; outputIndex < kMaximumEncoderOutputBuffersPerInput; ++outputIndex)
+    {
+        MFT_OUTPUT_DATA_BUFFER output {};
+        ComPtr<IMFSample> suppliedSample;
+        IMFSample* suppliedRawSample = nullptr;
+        if ((impl.encoderOutputInfo.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) == 0)
+        {
+            const auto fallbackBytes = std::min<std::size_t> (maxBytes,
+                                                               2u * 1024u * 1024u);
+            const auto allocationResult = createTransformOutputSample (impl.encoderOutputInfo,
+                                                                         fallbackBytes, maxBytes,
+                                                                         suppliedSample);
+            if (FAILED (allocationResult))
+                return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                                    allocationResult, "could not allocate an H.264 encoder output buffer");
+            suppliedRawSample = suppliedSample.Get();
+            output.pSample = suppliedRawSample;
+        }
+
+        DWORD processStatus = 0;
+        const auto result = impl.encoder->ProcessOutput (0, 1, &output, &processStatus);
+        if (output.pEvents != nullptr)
+            output.pEvents->Release();
+
+        if (result == MF_E_TRANSFORM_NEED_MORE_INPUT)
+            return makeSuccess();
+
+        if (result == MF_E_TRANSFORM_STREAM_CHANGE
+            || (output.dwStatus & MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE) != 0)
+        {
+            const auto refreshResult = refreshEncoderOutputType (impl);
+            if (FAILED (refreshResult))
+                return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                                    refreshResult, "H.264 encoder output format changed and could not be refreshed");
+            continue;
+        }
+
+        if (FAILED (result))
+            return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                                result, "H.264 encoder ProcessOutput failed");
+
+        if (output.pSample != nullptr && output.pSample != suppliedRawSample)
+            suppliedSample.Attach (output.pSample);
+
+        if (suppliedSample == nullptr
+            || (output.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE) != 0)
+            continue;
+
+        CapturedH264AccessUnit accessUnit;
+        const auto copyResult = copySampleBytes (*suppliedSample.Get(), maxBytes, accessUnit.bytes);
+        if (copyResult == MF_E_BUFFERTOOSMALL)
+        {
+            impl.droppedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+            return makeFailure (MediaFoundationVideoError::accessUnitTooLarge,
+                                copyResult, "H.264 MFT output exceeded the configured per-frame limit");
+        }
+        if (FAILED (copyResult))
+            return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                                copyResult, "could not read H.264 encoder output bytes");
+
+        LONGLONG timestamp = 0;
+        if (FAILED (suppliedSample->GetSampleTime (&timestamp)))
+            timestamp = fallbackTimestamp100ns;
+        LONGLONG duration = 0;
+        if (FAILED (suppliedSample->GetSampleDuration (&duration)))
+            duration = fallbackDuration100ns;
+
+        accessUnit.captureTimestamp100ns = timestamp;
+        accessUnit.durationMicros = safeDurationMicros (
+            duration, impl.frameRate.load (std::memory_order_relaxed));
+        accessUnit.width = impl.width.load (std::memory_order_relaxed);
+        accessUnit.height = impl.height.load (std::memory_order_relaxed);
+        accessUnit.frameRate = impl.frameRate.load (std::memory_order_relaxed);
+        accessUnit.randomAccess = MFGetAttributeUINT32 (
+            suppliedSample.Get(), MFSampleExtension_CleanPoint, 0) != 0
+                              || containsIdrNal (accessUnit.bytes);
+
+        if (impl.codecConfig.empty())
+        {
+            auto inBandConfig = extractAnnexBParameterSets (accessUnit.bytes);
+            if (! inBandConfig.empty()
+                && inBandConfig.size() <= transport::kMaximumVideoCodecConfigBytes)
+                impl.codecConfig = std::move (inBandConfig);
+        }
+
+        if (accessUnit.randomAccess && ! impl.codecConfig.empty())
+            accessUnit.codecConfig = impl.codecConfig;
+
+        impl.pendingAccessUnits.push_back (std::move (accessUnit));
+        impl.emittedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                        E_FAIL, "H.264 encoder emitted too many outputs for one camera sample");
+}
+
+} // namespace
+
+MediaFoundationH264Capture::MediaFoundationH264Capture()
+    : impl (std::make_unique<Impl>())
+{
+}
+
+MediaFoundationH264Capture::~MediaFoundationH264Capture()
+{
+    stop();
+}
+
+MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
+    std::vector<MediaFoundationCameraDevice>& devices)
+{
+    devices.clear();
+
+    MediaFoundationRuntime runtime;
+    const auto startupResult = runtime.start();
+    if (FAILED (startupResult))
+        return makeFailure (MediaFoundationVideoError::mediaFoundationStartupFailed,
+                            startupResult, "MFStartup failed while enumerating cameras");
+
+    ActivationArray activations;
+    const auto enumerationResult = enumerateVideoCaptureActivations (activations);
+    if (FAILED (enumerationResult))
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            enumerationResult, "MFEnumDeviceSources failed");
+
+    devices.reserve (activations.count);
+    for (UINT32 index = 0; index < activations.count; ++index)
+    {
+        if (activations.entries[index] == nullptr)
+            continue;
+
+        MediaFoundationCameraDevice device;
+        if (! getActivationString (*activations.entries[index],
+                                  MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                                  device.symbolicLink))
+            continue;
+        (void) getActivationString (*activations.entries[index],
+                                    MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+                                    device.friendlyName);
+        devices.push_back (std::move (device));
+    }
+
+    return makeSuccess();
+}
+
+MediaFoundationVideoResult MediaFoundationH264Capture::start (
+    const MediaFoundationVideoCaptureSettings& settings)
+{
+    if (! settings.isValid())
+        return makeFailure (MediaFoundationVideoError::invalidSettings,
+                            E_INVALIDARG, "width/height, frame rate, bitrate, or access-unit bound is invalid");
+    if (impl == nullptr)
+        impl = std::make_unique<Impl>();
+    if (impl->running.load (std::memory_order_acquire))
+        return makeFailure (MediaFoundationVideoError::alreadyRunning, S_FALSE, "capture is already active");
+
+    impl->settings = settings;
+    impl->ownerThread = std::this_thread::get_id();
+    impl->runtime = std::make_unique<MediaFoundationRuntime>();
+    const auto startupResult = impl->runtime->start();
+    if (FAILED (startupResult))
+    {
+        impl->clear();
+        return makeFailure (MediaFoundationVideoError::mediaFoundationStartupFailed,
+                            startupResult, "MFStartup failed on the capture worker");
+    }
+
+    if (const auto selection = selectAndActivateCamera (*impl); ! selection)
+    {
+        impl->lastNativeError.store (selection.nativeError, std::memory_order_relaxed);
+        impl->clear();
+        return selection;
+    }
+
+    if (const auto encoderResult = createSynchronousH264Encoder (*impl); ! encoderResult)
+    {
+        impl->lastNativeError.store (encoderResult.nativeError, std::memory_order_relaxed);
+        impl->clear();
+        return encoderResult;
+    }
+
+    impl->capturedSourceSamples.store (0, std::memory_order_relaxed);
+    impl->emittedAccessUnits.store (0, std::memory_order_relaxed);
+    impl->droppedAccessUnits.store (0, std::memory_order_relaxed);
+    impl->forcedKeyframeRequests.store (0, std::memory_order_relaxed);
+    impl->rejectedKeyframeRequests.store (0, std::memory_order_relaxed);
+    impl->lastNativeError.store (S_OK, std::memory_order_relaxed);
+    impl->running.store (true, std::memory_order_release);
+    return makeSuccess();
+}
+
+void MediaFoundationH264Capture::stop() noexcept
+{
+    if (impl != nullptr)
+        impl->clear();
+}
+
+MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
+{
+    MediaFoundationCaptureReadResult result;
+    if (impl == nullptr || ! impl->running.load (std::memory_order_acquire))
+    {
+        result.result = makeFailure (MediaFoundationVideoError::notRunning, E_HANDLE,
+                                     "readNext was called while capture is stopped");
+        return result;
+    }
+    if (! impl->isOwnerThread())
+    {
+        result.result = makeFailure (MediaFoundationVideoError::wrongThread, RPC_E_WRONG_THREAD,
+                                     "capture transforms must stay on their owner worker thread");
+        return result;
+    }
+
+    if (! impl->pendingAccessUnits.empty())
+    {
+        result.hasAccessUnit = true;
+        result.accessUnit = std::move (impl->pendingAccessUnits.front());
+        impl->pendingAccessUnits.erase (impl->pendingAccessUnits.begin());
+        return result;
+    }
+
+    DWORD actualStream = 0;
+    DWORD streamFlags = 0;
+    LONGLONG timestamp = 0;
+    ComPtr<IMFSample> sourceSample;
+    const auto readResult = impl->sourceReader->ReadSample (
+        static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &actualStream, &streamFlags,
+        &timestamp, &sourceSample);
+    if (FAILED (readResult))
+    {
+        impl->lastNativeError.store (readResult, std::memory_order_relaxed);
+        result.result = makeFailure (MediaFoundationVideoError::captureReadFailed,
+                                     readResult, "camera source reader ReadSample failed");
+        return result;
+    }
+
+    if ((streamFlags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+    {
+        result.result = makeFailure (MediaFoundationVideoError::captureReadFailed,
+                                     MF_E_END_OF_STREAM, "camera reached end of stream");
+        return result;
+    }
+
+    if ((streamFlags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0)
+    {
+        result.result = makeFailure (MediaFoundationVideoError::sourceFormatFailed,
+                                     MF_E_TRANSFORM_STREAM_CHANGE,
+                                     "camera changed its media type; restart capture to reconfigure H.264 safely");
+        return result;
+    }
+
+    if (sourceSample == nullptr)
+        return result;
+
+    ++impl->capturedSourceSamples;
+    LONGLONG sourceTimestamp = timestamp;
+    (void) sourceSample->GetSampleTime (&sourceTimestamp);
+    LONGLONG sourceDuration = 0;
+    (void) sourceSample->GetSampleDuration (&sourceDuration);
+    if (impl->keyframeRequested.exchange (false, std::memory_order_acq_rel))
+    {
+        const auto forceResult = requestCodecKeyframe (*impl->encoder.Get());
+        if (SUCCEEDED (forceResult))
+            impl->forcedKeyframeRequests.fetch_add (1, std::memory_order_relaxed);
+        else
+            impl->rejectedKeyframeRequests.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    auto processResult = impl->encoder->ProcessInput (0, sourceSample.Get(), 0);
+    if (processResult == MF_E_NOTACCEPTING)
+    {
+        const auto drainResult = drainEncoder (*impl, sourceTimestamp, sourceDuration);
+        if (! drainResult)
+        {
+            impl->lastNativeError.store (drainResult.nativeError, std::memory_order_relaxed);
+            result.result = drainResult;
+            return result;
+        }
+        processResult = impl->encoder->ProcessInput (0, sourceSample.Get(), 0);
+    }
+    if (FAILED (processResult))
+    {
+        impl->lastNativeError.store (processResult, std::memory_order_relaxed);
+        result.result = makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                                     processResult, "H.264 encoder ProcessInput failed");
+        return result;
+    }
+
+    const auto drainResult = drainEncoder (*impl, sourceTimestamp, sourceDuration);
+    if (! drainResult)
+    {
+        impl->lastNativeError.store (drainResult.nativeError, std::memory_order_relaxed);
+        result.result = drainResult;
+        return result;
+    }
+
+    if (! impl->pendingAccessUnits.empty())
+    {
+        result.hasAccessUnit = true;
+        result.accessUnit = std::move (impl->pendingAccessUnits.front());
+        impl->pendingAccessUnits.erase (impl->pendingAccessUnits.begin());
+    }
+
+    return result;
+}
+
+void MediaFoundationH264Capture::requestKeyFrame() noexcept
+{
+    if (impl != nullptr && impl->running.load (std::memory_order_acquire))
+        impl->keyframeRequested.store (true, std::memory_order_release);
+}
+
+MediaFoundationVideoCaptureStatus MediaFoundationH264Capture::getStatus() const noexcept
+{
+    MediaFoundationVideoCaptureStatus status;
+    if (impl == nullptr)
+        return status;
+
+    status.running = impl->running.load (std::memory_order_acquire);
+    status.keyframeRequestSupported = impl->keyframeRequestSupported.load (std::memory_order_relaxed);
+    status.usingSynchronousEncoder = impl->usingSynchronousEncoder.load (std::memory_order_relaxed);
+    status.width = impl->width.load (std::memory_order_relaxed);
+    status.height = impl->height.load (std::memory_order_relaxed);
+    status.frameRate = impl->frameRate.load (std::memory_order_relaxed);
+    status.capturedSourceSamples = impl->capturedSourceSamples.load (std::memory_order_relaxed);
+    status.emittedAccessUnits = impl->emittedAccessUnits.load (std::memory_order_relaxed);
+    status.droppedAccessUnits = impl->droppedAccessUnits.load (std::memory_order_relaxed);
+    status.forcedKeyframeRequests = impl->forcedKeyframeRequests.load (std::memory_order_relaxed);
+    status.rejectedKeyframeRequests = impl->rejectedKeyframeRequests.load (std::memory_order_relaxed);
+    status.lastNativeError = impl->lastNativeError.load (std::memory_order_relaxed);
+    return status;
+}
+
+bool MediaFoundationH264Capture::isRunning() const noexcept
+{
+    return impl != nullptr && impl->running.load (std::memory_order_acquire);
+}
+
+#else // !defined(_WIN32)
+
+struct MediaFoundationH264Capture::Impl final
+{
+    std::atomic<bool> running { false };
+};
+
+MediaFoundationH264Capture::MediaFoundationH264Capture()
+    : impl (std::make_unique<Impl>())
+{
+}
+
+MediaFoundationH264Capture::~MediaFoundationH264Capture() = default;
+
+MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
+    std::vector<MediaFoundationCameraDevice>& devices)
+{
+    devices.clear();
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+MediaFoundationVideoResult MediaFoundationH264Capture::start (
+    const MediaFoundationVideoCaptureSettings&)
+{
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+void MediaFoundationH264Capture::stop() noexcept {}
+
+MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
+{
+    return { { MediaFoundationVideoError::unsupportedPlatform, 0,
+               "Windows Media Foundation is unavailable" }, false, {} };
+}
+
+void MediaFoundationH264Capture::requestKeyFrame() noexcept {}
+
+MediaFoundationVideoCaptureStatus MediaFoundationH264Capture::getStatus() const noexcept { return {}; }
+bool MediaFoundationH264Capture::isRunning() const noexcept { return false; }
+
+#endif // defined(_WIN32)
+
+} // namespace ninjam::video

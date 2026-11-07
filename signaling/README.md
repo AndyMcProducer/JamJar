@@ -1,0 +1,158 @@
+# JamJar signalling service
+
+This is a small, self-hostable WebSocket control plane for the JamJar
+Companion. It coordinates room membership, WebRTC SDP/ICE negotiation, host
+election, and the authoritative interval clock. It never carries audio or
+video payloads: those travel directly between peers over WebRTC data channels.
+
+## Run locally
+
+Use Node.js 20 or newer. From this directory:
+
+```powershell
+npm install
+npm start
+```
+
+The default endpoint is `ws://127.0.0.1:8787`; its health endpoint is
+`http://127.0.0.1:8787/healthz`.
+
+Environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SIGNAL_HOST` | `127.0.0.1` | Address on which the HTTP/WebSocket server listens. |
+| `SIGNAL_PORT` | `8787` | TCP port (1–65535). |
+| `SIGNAL_ALLOWED_ORIGINS` | unset | Optional comma-separated browser `Origin` allowlist. It checks browser clients that provide an `Origin`; native peers normally do not, so this is not authentication. |
+
+For a public deployment, terminate TLS in a reverse proxy and expose the
+service as `wss://…`. This prototype deliberately has no authentication or
+room authorization; do not expose it as an open public service without adding
+those controls and TURN credentials appropriate to the deployment.
+
+## Interval-clock model
+
+The first peer in a room becomes the host. The server creates (or validates
+the creator's requested) timing object:
+
+```json
+{
+  "firstIntervalId": 0,
+  "epochMs": 1760000000000,
+  "bpm": 120,
+  "bpi": 16,
+  "revision": 1,
+  "intervalDurationMs": 8000
+}
+```
+
+`epochMs` is deliberately in the future. The duration is always
+`BPI * 60000 / BPM`. The room host alone may send `schedule-timing`; the
+service schedules it no earlier than two interval boundaries ahead, gives it a
+new revision, and broadcasts it before it takes effect. A timing segment starts
+at its exact old-clock boundary, so an A/V interval can be identified by the
+same `intervalId` and `revision` on every peer.
+
+This native companion profile accepts intervals of up to 12 seconds. The
+signalling service enforces the same limit for room creation and tempo changes,
+so a host cannot schedule a BPM/BPI combination that exceeds the companion's
+bounded ASIO playout window.
+
+If the host disconnects, the earliest joined remaining peer becomes host
+(peer ID breaks a tie). A room is deleted when its final peer leaves.
+
+## Wire protocol (JSON over WebSocket)
+
+Messages are JSON objects and max out at 64 KiB. Room and peer IDs must match
+`[A-Za-z0-9][A-Za-z0-9_-]{2,63}`. The server sends a `hello` message first.
+Optional `requestId` values are reflected in replies to correlate requests.
+
+### Join and presence
+
+```jsonc
+// Client → server. initialTiming is honored only when creating the room.
+{
+  "type": "join",
+  "requestId": "join-1",
+  "roomId": "friday-jam",
+  "peerId": "alice-9f3",
+  "displayName": "Alice",
+  "initialTiming": { "bpm": 120, "bpi": 16, "epochMs": 1760000000000 }
+}
+
+// Server → joining peer
+{ "type": "welcome", "self": { "peerId": "alice-9f3" }, "room": { "hostPeerId": "alice-9f3", "timing": {} } }
+
+// Server → existing peers
+{ "type": "peer-joined", "roomId": "friday-jam", "peer": { "peerId": "alice-9f3" } }
+```
+
+Use `{ "type": "leave" }` to leave without disconnecting. The server emits
+`peer-left` and, when necessary, `host-changed`. `{ "type": "get-room-state" }`
+returns the current peers, current timing, and any pending timing change.
+
+### Timing changes
+
+Only the elected host may send:
+
+```json
+{
+  "type": "schedule-timing",
+  "requestId": "tempo-2",
+  "bpm": 105,
+  "bpi": 12,
+  "effectiveIntervalId": 42
+}
+```
+
+`effectiveIntervalId` is optional; without it the server chooses the earliest
+safe boundary. It must be at least two intervals after the current interval,
+and only one timing change may be pending. The resulting `timing-scheduled`
+event contains both the current and pending timing segment. At the exact
+boundary, the server broadcasts `timing-applied`.
+
+### WebRTC signalling relay
+
+SDP and ICE are relayed only to a named peer in the same room:
+
+```jsonc
+// Client → server
+{ "type": "offer", "to": "bob-2c7", "sdp": "v=0\r\n..." }
+{ "type": "answer", "to": "alice-9f3", "sdp": "v=0\r\n..." }
+{
+  "type": "ice-candidate",
+  "to": "bob-2c7",
+  "candidate": {
+    "candidate": "candidate:...",
+    "sdpMid": "0",
+    "sdpMLineIndex": 0,
+    "usernameFragment": "…"
+  }
+}
+```
+
+Recipients receive the same message type plus `from` and `serverNowMs`.
+An ICE end-of-candidates marker is represented by `"candidate": null`.
+
+The narrow `control` relay supports only these tiny negotiation/status kinds:
+`peer-ready`, `ice-restart`, `data-channel-ready`, `av-capabilities`, and
+`receiver-buffer-status`. It may target a peer or use `"to": "*"` to send the
+control to every other room peer. Its structured JSON data is capped at 4 KiB.
+
+Do **not** send encoded audio, video frames, interval chunks, blobs, or base64
+media through this server. After SDP/ICE establishes a peer connection, send
+the NINJAM interval manifest and fragmented A/V payloads over direct WebRTC
+data channels.
+
+## Validation and limits
+
+- Binary WebSocket frames are rejected.
+- SDP, ICE, and control messages are individually capped; the generic limit is
+  64 KiB.
+- The service accepts at most 120 messages per peer per 10 seconds.
+- Three malformed/prohibited messages close the connection with policy code
+  `1008`.
+- Peer IDs are unique within a room. Disconnect/leave removes membership and
+  reevaluates host election immediately.
+
+Errors have the form `{ "type": "error", "code": "…", "message": "…" }`.

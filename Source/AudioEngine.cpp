@@ -1,0 +1,778 @@
+#include "AudioEngine.h"
+
+#include <cmath>
+#include <limits>
+
+namespace ninjam
+{
+
+namespace
+{
+
+constexpr double targetSampleRate = 48'000.0;
+
+bool isTargetSampleRate (double rate) noexcept
+{
+    return std::abs (rate - targetSampleRate) < 0.5;
+}
+
+bool supportsTargetSampleRate (juce::AudioIODevice& device)
+{
+    if (isTargetSampleRate (device.getCurrentSampleRate()))
+        return true;
+
+    for (const auto rate : device.getAvailableSampleRates())
+        if (isTargetSampleRate (rate))
+            return true;
+
+    return false;
+}
+
+} // namespace
+
+AudioEngine::CaptureRing::CaptureRing()
+    : sourceSequences (static_cast<std::size_t> (capacitySamples), 0),
+      streamGenerations (static_cast<std::size_t> (capacitySamples), 0)
+{
+    samples.clear();
+}
+
+void AudioEngine::CaptureRing::copyRange (int destinationStart,
+                                          const float* const* input,
+                                          int inputChannels,
+                                          int sourceStart,
+                                          int numSamples) noexcept
+{
+    for (int channel = 0; channel < channelCount; ++channel)
+    {
+        auto* destination = samples.getWritePointer (channel, destinationStart);
+
+        if (input != nullptr && channel < inputChannels && input[channel] != nullptr)
+            juce::FloatVectorOperations::copy (destination, input[channel] + sourceStart, numSamples);
+        else
+            juce::FloatVectorOperations::clear (destination, numSamples);
+    }
+}
+
+void AudioEngine::CaptureRing::stampRange (int destinationStart,
+                                           std::uint64_t firstSourceSequence,
+                                           std::uint32_t generation,
+                                           int numSamples) noexcept
+{
+    for (int sample = 0; sample < numSamples; ++sample)
+    {
+        const auto index = static_cast<std::size_t> (destinationStart + sample);
+        sourceSequences[index] = firstSourceSequence + static_cast<std::uint64_t> (sample);
+        streamGenerations[index] = generation;
+    }
+}
+
+void AudioEngine::CaptureRing::copyReadRange (float* const* destination,
+                                              int destinationChannels,
+                                              int destinationStart,
+                                              int sourceStart,
+                                              int numSamples) const noexcept
+{
+    const auto channelsToCopy = juce::jmin (destinationChannels, channelCount);
+
+    for (int channel = 0; channel < channelsToCopy; ++channel)
+        juce::FloatVectorOperations::copy (destination[channel] + destinationStart,
+                                           samples.getReadPointer (channel, sourceStart),
+                                           numSamples);
+}
+
+int AudioEngine::CaptureRing::contiguousReadableSamples (int start1,
+                                                          int size1,
+                                                          int start2,
+                                                          int size2,
+                                                          std::uint64_t& firstSequence,
+                                                          std::uint32_t& generation) const noexcept
+{
+    auto countContiguous = [&] (int start, int count, int alreadyRead) noexcept
+    {
+        for (int sample = 0; sample < count; ++sample)
+        {
+            const auto index = static_cast<std::size_t> (start + sample);
+            const auto sequence = sourceSequences[index];
+            const auto sampleGeneration = streamGenerations[index];
+
+            if (alreadyRead == 0 && sample == 0)
+            {
+                firstSequence = sequence;
+                generation = sampleGeneration;
+                continue;
+            }
+
+            const auto expectedSequence = firstSequence
+                                        + static_cast<std::uint64_t> (alreadyRead + sample);
+
+            if (sampleGeneration != generation || sequence != expectedSequence)
+                return sample;
+        }
+
+        return count;
+    };
+
+    const auto firstCount = countContiguous (start1, size1, 0);
+
+    if (firstCount < size1)
+        return firstCount;
+
+    const auto secondCount = countContiguous (start2, size2, firstCount);
+    return firstCount + secondCount;
+}
+
+void AudioEngine::CaptureRing::push (const float* const* input,
+                                     int inputChannels,
+                                     int numSamples) noexcept
+{
+    if (numSamples <= 0)
+        return;
+
+    const auto firstSourceSequence = nextSourceSequence.fetch_add (
+        static_cast<std::uint64_t> (numSamples), std::memory_order_relaxed);
+    const auto generation = writeGeneration.load (std::memory_order_relaxed);
+
+    int start1 = 0;
+    int size1 = 0;
+    int start2 = 0;
+    int size2 = 0;
+    fifo.prepareToWrite (numSamples, start1, size1, start2, size2);
+
+    const auto written = size1 + size2;
+
+    if (written < numSamples)
+        droppedSamples.fetch_add (static_cast<std::uint64_t> (numSamples - written),
+                                  std::memory_order_relaxed);
+
+    if (written <= 0)
+        return;
+
+    copyRange (start1, input, inputChannels, 0, size1);
+    copyRange (start2, input, inputChannels, size1, size2);
+    stampRange (start1, firstSourceSequence, generation, size1);
+    stampRange (start2, firstSourceSequence + static_cast<std::uint64_t> (size1), generation, size2);
+    fifo.finishedWrite (written);
+}
+
+AudioEngine::CaptureRing::ReadResult AudioEngine::CaptureRing::pop (float* const* destination,
+                                                                      int destinationChannels,
+                                                                      int maxSamples) noexcept
+{
+    ReadResult result;
+    result.totalDroppedSamples = droppedSamples.load (std::memory_order_relaxed);
+    result.totalDiscontinuities = discontinuityCount.load (std::memory_order_relaxed);
+
+    const auto channelsToCopy = juce::jmin (destinationChannels, channelCount);
+
+    if (destination == nullptr || channelsToCopy <= 0 || maxSamples <= 0)
+        return result;
+
+    for (int channel = 0; channel < channelsToCopy; ++channel)
+        if (destination[channel] == nullptr)
+            return result;
+
+    int start1 = 0;
+    int size1 = 0;
+    int start2 = 0;
+    int size2 = 0;
+    fifo.prepareToRead (maxSamples, start1, size1, start2, size2);
+
+    if (size1 + size2 <= 0)
+        return result;
+
+    std::uint64_t firstSequence = 0;
+    std::uint32_t generation = 0;
+    const auto contiguous = contiguousReadableSamples (start1, size1, start2, size2,
+                                                        firstSequence, generation);
+
+    if (contiguous <= 0)
+        return result;
+
+    const auto firstRange = juce::jmin (contiguous, size1);
+    copyReadRange (destination, destinationChannels, 0, start1, firstRange);
+
+    if (const auto secondRange = contiguous - firstRange; secondRange > 0)
+        copyReadRange (destination, destinationChannels, firstRange, start2, secondRange);
+
+    fifo.finishedRead (contiguous);
+
+    result.samplesRead = contiguous;
+    result.firstSampleSequence = firstSequence;
+    result.nextSampleSequence = firstSequence + static_cast<std::uint64_t> (contiguous);
+    result.streamGeneration = generation;
+    result.discontinuityBefore = ! hasExpectedReadSequence
+                              || generation != expectedReadGeneration
+                              || firstSequence != expectedReadSequence;
+
+    expectedReadSequence = result.nextSampleSequence;
+    expectedReadGeneration = generation;
+    hasExpectedReadSequence = true;
+    return result;
+}
+
+void AudioEngine::CaptureRing::markDiscontinuity() noexcept
+{
+    writeGeneration.fetch_add (1, std::memory_order_relaxed);
+    discontinuityCount.fetch_add (1, std::memory_order_relaxed);
+}
+
+int AudioEngine::CaptureRing::getReadySamples() const noexcept
+{
+    return fifo.getNumReady();
+}
+
+std::uint64_t AudioEngine::CaptureRing::getDroppedSamples() const noexcept
+{
+    return droppedSamples.load (std::memory_order_relaxed);
+}
+
+std::uint64_t AudioEngine::CaptureRing::getDiscontinuityCount() const noexcept
+{
+    return discontinuityCount.load (std::memory_order_relaxed);
+}
+
+AudioEngine::RemotePlayoutRing::RemotePlayoutRing()
+{
+    samples.clear();
+}
+
+AudioEngine::RemotePlayoutRing::WriteResult AudioEngine::RemotePlayoutRing::beginWrite (
+    int requestedSamples,
+    int& start1,
+    int& size1,
+    int& start2,
+    int& size2) noexcept
+{
+    WriteResult result;
+
+    if (requestedSamples <= 0)
+    {
+        result.clearPending = clearRequestGeneration.load (std::memory_order_acquire)
+                           != clearedGeneration.load (std::memory_order_acquire);
+        result.totalDroppedSamples = droppedSamples.load (std::memory_order_relaxed);
+        result.totalDiscontinuities = discontinuityCount.load (std::memory_order_relaxed);
+        return result;
+    }
+
+    producerWriteActive.store (true, std::memory_order_release);
+    const auto requestedClearGeneration = clearRequestGeneration.load (std::memory_order_acquire);
+    result.clearPending = requestedClearGeneration
+                       != clearedGeneration.load (std::memory_order_acquire);
+
+    // A clear is performed by the sole FIFO consumer (the device callback),
+    // so a producer never races AbstractFifo::reset(). Drop new material until
+    // that callback has observed the request rather than accidentally playing
+    // it on the obsolete room-clock generation.
+    if (result.clearPending)
+    {
+        result.droppedSamples = requestedSamples;
+        result.totalDroppedSamples = droppedSamples.fetch_add (
+            static_cast<std::uint64_t> (requestedSamples), std::memory_order_relaxed)
+                                  + static_cast<std::uint64_t> (requestedSamples);
+        result.totalDiscontinuities = discontinuityCount.load (std::memory_order_relaxed);
+        return result;
+    }
+
+    const auto cappedRequest = juce::jmin (requestedSamples, capacitySamples);
+    fifo.prepareToWrite (cappedRequest, start1, size1, start2, size2);
+
+    const auto writable = size1 + size2;
+    result.samplesQueued = writable;
+    result.droppedSamples = requestedSamples - writable;
+
+    if (result.droppedSamples > 0)
+        droppedSamples.fetch_add (static_cast<std::uint64_t> (result.droppedSamples),
+                                  std::memory_order_relaxed);
+
+    result.totalDroppedSamples = droppedSamples.load (std::memory_order_relaxed);
+    result.totalDiscontinuities = discontinuityCount.load (std::memory_order_relaxed);
+    return result;
+}
+
+void AudioEngine::RemotePlayoutRing::finishWrite (WriteResult& result,
+                                                   int writtenSamples) noexcept
+{
+    if (writtenSamples > 0)
+        fifo.finishedWrite (writtenSamples);
+
+    producerWriteActive.store (false, std::memory_order_release);
+
+    // beginWrite has already accounted for a bounded FIFO shortfall. Retain
+    // the values here in case a caller starts inspecting the result after the
+    // callback has concurrently updated the counters.
+    result.totalDroppedSamples = droppedSamples.load (std::memory_order_relaxed);
+    result.totalDiscontinuities = discontinuityCount.load (std::memory_order_relaxed);
+}
+
+void AudioEngine::RemotePlayoutRing::copyWriteRange (int destinationStart,
+                                                      const float* const* source,
+                                                      int sourceChannels,
+                                                      int sourceStart,
+                                                      int numSamples) noexcept
+{
+    for (int channel = 0; channel < channelCount; ++channel)
+    {
+        auto* destination = samples.getWritePointer (channel, destinationStart);
+
+        // A mono peer should sound centered in a stereo output. Missing
+        // channels beyond a single mono source are silence, never stale FIFO
+        // samples from a preceding interval.
+        const auto sourceChannel = sourceChannels == 1 ? 0 : channel;
+        if (source != nullptr && sourceChannel < sourceChannels && source[sourceChannel] != nullptr)
+            juce::FloatVectorOperations::copy (destination,
+                                               source[sourceChannel] + sourceStart,
+                                               numSamples);
+        else
+            juce::FloatVectorOperations::clear (destination, numSamples);
+    }
+}
+
+AudioEngine::RemotePlayoutRing::WriteResult AudioEngine::RemotePlayoutRing::push (
+    const float* const* source,
+    int sourceChannels,
+    int numSamples) noexcept
+{
+    int start1 = 0;
+    int size1 = 0;
+    int start2 = 0;
+    int size2 = 0;
+    auto result = beginWrite (numSamples, start1, size1, start2, size2);
+
+    if (result.samplesQueued > 0)
+    {
+        copyWriteRange (start1, source, sourceChannels, 0, size1);
+        copyWriteRange (start2, source, sourceChannels, size1, size2);
+    }
+
+    finishWrite (result, result.samplesQueued);
+    return result;
+}
+
+AudioEngine::RemotePlayoutRing::WriteResult AudioEngine::RemotePlayoutRing::pushSilence (
+    int numSamples) noexcept
+{
+    int start1 = 0;
+    int size1 = 0;
+    int start2 = 0;
+    int size2 = 0;
+    auto result = beginWrite (numSamples, start1, size1, start2, size2);
+
+    if (result.samplesQueued > 0)
+    {
+        for (int channel = 0; channel < channelCount; ++channel)
+        {
+            juce::FloatVectorOperations::clear (samples.getWritePointer (channel, start1), size1);
+            juce::FloatVectorOperations::clear (samples.getWritePointer (channel, start2), size2);
+        }
+    }
+
+    finishWrite (result, result.samplesQueued);
+    return result;
+}
+
+void AudioEngine::RemotePlayoutRing::mixInto (float* const* output,
+                                               int outputChannels,
+                                               int numSamples) noexcept
+{
+    const auto requestedClearGeneration = clearRequestGeneration.load (std::memory_order_acquire);
+    const auto completedClearGeneration = clearedGeneration.load (std::memory_order_acquire);
+
+    if (requestedClearGeneration != completedClearGeneration)
+    {
+        // Never reset AbstractFifo here: its producer could be between
+        // prepareToWrite() and finishedWrite(). A pending writer causes this
+        // short callback to output local monitoring/silence only; on a later
+        // callback we drain the completed FIFO as its sole consumer. New
+        // producer calls observe the pending generation and drop themselves.
+        if (! producerWriteActive.load (std::memory_order_acquire))
+        {
+            int start1 = 0;
+            int size1 = 0;
+            int start2 = 0;
+            int size2 = 0;
+            fifo.prepareToRead (capacitySamples, start1, size1, start2, size2);
+
+            const auto discarded = size1 + size2;
+            if (discarded > 0)
+                fifo.finishedRead (discarded);
+
+            discontinuityCount.fetch_add (1, std::memory_order_relaxed);
+            // If another clear arrives during the drain, retaining the older
+            // acknowledgement leaves the newer generation pending for the
+            // following callback.
+            clearedGeneration.store (requestedClearGeneration, std::memory_order_release);
+        }
+
+        return;
+    }
+
+    if (output == nullptr || outputChannels <= 0 || numSamples <= 0)
+        return;
+
+    int start1 = 0;
+    int size1 = 0;
+    int start2 = 0;
+    int size2 = 0;
+    fifo.prepareToRead (numSamples, start1, size1, start2, size2);
+
+    const auto readable = size1 + size2;
+    if (readable < numSamples)
+        underrunSamples.fetch_add (static_cast<std::uint64_t> (numSamples - readable),
+                                   std::memory_order_relaxed);
+
+    const auto outputChannelsToMix = juce::jmin (outputChannels, channelCount);
+    const auto mixRange = [&] (int sourceStart, int destinationStart, int count) noexcept
+    {
+        for (int channel = 0; channel < outputChannelsToMix; ++channel)
+        {
+            auto* destination = output[channel];
+            if (destination == nullptr)
+                continue;
+
+            const auto* source = samples.getReadPointer (channel, sourceStart);
+            for (int sample = 0; sample < count; ++sample)
+                destination[destinationStart + sample] += source[sample];
+        }
+    };
+
+    mixRange (start1, 0, size1);
+    mixRange (start2, size1, size2);
+
+    if (readable > 0)
+        fifo.finishedRead (readable);
+}
+
+void AudioEngine::RemotePlayoutRing::requestClear() noexcept
+{
+    clearRequestGeneration.fetch_add (1, std::memory_order_acq_rel);
+}
+
+int AudioEngine::RemotePlayoutRing::getReadySamples() const noexcept
+{
+    return fifo.getNumReady();
+}
+
+std::uint64_t AudioEngine::RemotePlayoutRing::getDroppedSamples() const noexcept
+{
+    return droppedSamples.load (std::memory_order_relaxed);
+}
+
+std::uint64_t AudioEngine::RemotePlayoutRing::getUnderrunSamples() const noexcept
+{
+    return underrunSamples.load (std::memory_order_relaxed);
+}
+
+std::uint64_t AudioEngine::RemotePlayoutRing::getDiscontinuityCount() const noexcept
+{
+    return discontinuityCount.load (std::memory_order_relaxed);
+}
+
+AudioEngine::AudioEngine() = default;
+
+AudioEngine::~AudioEngine()
+{
+    stop();
+}
+
+juce::Result AudioEngine::start()
+{
+    if (running.load (std::memory_order_acquire))
+        return juce::Result::ok();
+
+    // Request input and output. JUCE will select the best available defaults,
+    // and the user can later choose an ASIO device through device.select.
+    const auto error = deviceManager.initialise (2, 2, nullptr, true);
+
+    if (error.isNotEmpty())
+        return juce::Result::fail (error);
+
+    // Prefer the codec's native rate when the already-open default device
+    // explicitly advertises it. If a driver declines the request, retain the
+    // working default rather than failing startup or changing the device UI.
+    if (auto* device = deviceManager.getCurrentAudioDevice();
+        device != nullptr && supportsTargetSampleRate (*device)
+                         && ! isTargetSampleRate (device->getCurrentSampleRate()))
+    {
+        auto preferredSetup = deviceManager.getAudioDeviceSetup();
+        preferredSetup.sampleRate = targetSampleRate;
+        juce::ignoreUnused (deviceManager.setAudioDeviceSetup (preferredSetup, true));
+    }
+
+    deviceManager.addAudioCallback (this);
+    running.store (true, std::memory_order_release);
+    return juce::Result::ok();
+}
+
+void AudioEngine::stop()
+{
+    if (! running.exchange (false, std::memory_order_acq_rel))
+        return;
+
+    deviceManager.removeAudioCallback (this);
+    deviceManager.closeAudioDevice();
+}
+
+AudioDeviceStatus AudioEngine::getStatus() const
+{
+    AudioDeviceStatus status;
+    status.running = running.load (std::memory_order_acquire);
+    status.deviceType = deviceManager.getCurrentAudioDeviceType();
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    status.inputDevice = setup.inputDeviceName;
+    status.outputDevice = setup.outputDeviceName;
+    status.sampleRate = sampleRate.load (std::memory_order_relaxed);
+    status.blockSize = blockSize.load (std::memory_order_relaxed);
+    status.inputPeak = inputPeak.load (std::memory_order_relaxed);
+    status.outputPeak = outputPeak.load (std::memory_order_relaxed);
+    status.queuedCaptureSamples = captureRing.getReadySamples();
+    const auto droppedCaptureSamples = captureRing.getDroppedSamples();
+    status.droppedCaptureSamples = droppedCaptureSamples > static_cast<std::uint64_t> (std::numeric_limits<int>::max())
+                                ? std::numeric_limits<int>::max()
+                                : static_cast<int> (droppedCaptureSamples);
+    status.captureDiscontinuityCount = captureRing.getDiscontinuityCount();
+    status.queuedRemotePlayoutSamples = remotePlayoutRing.getReadySamples();
+    const auto droppedRemotePlayoutSamples = remotePlayoutRing.getDroppedSamples();
+    status.droppedRemotePlayoutSamples = droppedRemotePlayoutSamples
+                                      > static_cast<std::uint64_t> (std::numeric_limits<int>::max())
+                                       ? std::numeric_limits<int>::max()
+                                       : static_cast<int> (droppedRemotePlayoutSamples);
+    status.remotePlayoutUnderrunSamples = remotePlayoutRing.getUnderrunSamples();
+    status.remotePlayoutDiscontinuityCount = remotePlayoutRing.getDiscontinuityCount();
+    status.is48kHzCompatible = is48kHzCompatible.load (std::memory_order_relaxed);
+    status.deviceErrorCount = deviceErrorCount.load (std::memory_order_relaxed);
+    return status;
+}
+
+juce::var AudioEngine::listDevices()
+{
+    auto* root = new juce::DynamicObject();
+    juce::Array<juce::var> types;
+
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+    {
+        if (type == nullptr)
+            continue;
+
+        type->scanForDevices();
+
+        auto* description = new juce::DynamicObject();
+        description->setProperty ("name", type->getTypeName());
+        description->setProperty ("separateInputsAndOutputs", type->hasSeparateInputsAndOutputs());
+
+        juce::Array<juce::var> inputs;
+        for (const auto& name : type->getDeviceNames (true))
+            inputs.add (name);
+
+        juce::Array<juce::var> outputs;
+        for (const auto& name : type->getDeviceNames (false))
+            outputs.add (name);
+
+        description->setProperty ("inputs", juce::var { inputs });
+        description->setProperty ("outputs", juce::var { outputs });
+        types.add (juce::var { description });
+    }
+
+    root->setProperty ("types", juce::var { types });
+    return juce::var { root };
+}
+
+juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
+                                        const juce::String& requestedInput,
+                                        const juce::String& requestedOutput)
+{
+    if (! running.load (std::memory_order_acquire))
+    {
+        if (const auto result = start(); result.failed())
+            return result;
+    }
+
+    if (requestedType.isNotEmpty())
+        deviceManager.setCurrentAudioDeviceType (requestedType, true);
+
+    auto setup = deviceManager.getAudioDeviceSetup();
+
+    if (requestedInput.isNotEmpty())
+        setup.inputDeviceName = requestedInput;
+
+    if (requestedOutput.isNotEmpty())
+        setup.outputDeviceName = requestedOutput;
+
+    // Opus operates natively at 48 kHz. Ask for it first, then fall back to
+    // the selected device's previous setup if it does not support that rate.
+    // This keeps a device picker from becoming unusable for 44.1 kHz-only
+    // hardware; the future worker can surface the compatibility flag instead.
+    const auto fallbackSetup = setup;
+    auto preferredSetup = setup;
+    preferredSetup.sampleRate = targetSampleRate;
+
+    if (const auto preferredError = deviceManager.setAudioDeviceSetup (preferredSetup, true);
+        preferredError.isEmpty())
+    {
+        return juce::Result::ok();
+    }
+
+    const auto fallbackError = deviceManager.setAudioDeviceSetup (fallbackSetup, true);
+    return fallbackError.isEmpty() ? juce::Result::ok() : juce::Result::fail (fallbackError);
+}
+
+void AudioEngine::setLocalMonitorGain (float gain) noexcept
+{
+    localMonitorGain.store (juce::jlimit (0.0f, 1.0f, gain), std::memory_order_relaxed);
+}
+
+float AudioEngine::getLocalMonitorGain() const noexcept
+{
+    return localMonitorGain.load (std::memory_order_relaxed);
+}
+
+CaptureDrainResult AudioEngine::drainCapturedAudio (float* const* destination,
+                                                     int destinationChannels,
+                                                     int maxSamples) noexcept
+{
+    const auto drained = captureRing.pop (destination, destinationChannels, maxSamples);
+
+    CaptureDrainResult result;
+    result.samplesRead = drained.samplesRead;
+    result.firstSampleSequence = drained.firstSampleSequence;
+    result.nextSampleSequence = drained.nextSampleSequence;
+    result.streamGeneration = drained.streamGeneration;
+    result.totalDroppedSamples = drained.totalDroppedSamples;
+    result.totalDiscontinuities = drained.totalDiscontinuities;
+    result.discontinuityBefore = drained.discontinuityBefore;
+    return result;
+}
+
+RemotePlayoutWriteResult AudioEngine::queueRemotePlayout (const float* const* source,
+                                                           int sourceChannels,
+                                                           int numSamples) noexcept
+{
+    const auto queued = remotePlayoutRing.push (source, sourceChannels, numSamples);
+
+    RemotePlayoutWriteResult result;
+    result.samplesQueued = queued.samplesQueued;
+    result.droppedSamples = queued.droppedSamples;
+    result.totalDroppedSamples = queued.totalDroppedSamples;
+    result.totalDiscontinuities = queued.totalDiscontinuities;
+    result.clearPending = queued.clearPending;
+    return result;
+}
+
+RemotePlayoutWriteResult AudioEngine::queueRemotePlayoutSilence (int numSamples) noexcept
+{
+    const auto queued = remotePlayoutRing.pushSilence (numSamples);
+
+    RemotePlayoutWriteResult result;
+    result.samplesQueued = queued.samplesQueued;
+    result.droppedSamples = queued.droppedSamples;
+    result.totalDroppedSamples = queued.totalDroppedSamples;
+    result.totalDiscontinuities = queued.totalDiscontinuities;
+    result.clearPending = queued.clearPending;
+    return result;
+}
+
+void AudioEngine::clearRemotePlayout() noexcept
+{
+    remotePlayoutRing.requestClear();
+}
+
+std::uint64_t AudioEngine::getOutputSampleSequence() const noexcept
+{
+    return outputSampleSequence.load (std::memory_order_acquire);
+}
+
+void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
+{
+    if (device == nullptr)
+        return;
+
+    captureRing.markDiscontinuity();
+    remotePlayoutRing.requestClear();
+    sampleRate.store (device->getCurrentSampleRate(), std::memory_order_relaxed);
+    blockSize.store (device->getCurrentBufferSizeSamples(), std::memory_order_relaxed);
+    is48kHzCompatible.store (supportsTargetSampleRate (*device), std::memory_order_relaxed);
+}
+
+void AudioEngine::audioDeviceStopped()
+{
+    remotePlayoutRing.requestClear();
+    sampleRate.store (0.0, std::memory_order_relaxed);
+    blockSize.store (0, std::memory_order_relaxed);
+    inputPeak.store (0.0f, std::memory_order_relaxed);
+    outputPeak.store (0.0f, std::memory_order_relaxed);
+    is48kHzCompatible.store (false, std::memory_order_relaxed);
+}
+
+void AudioEngine::audioDeviceError (const juce::String& message)
+{
+    // Do not retain or format strings on a driver thread. The UI can surface the
+    // error count along with the result returned by device.select/start.
+    juce::ignoreUnused (message);
+    deviceErrorCount.fetch_add (1, std::memory_order_relaxed);
+}
+
+void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
+                                                     int totalNumInputChannels,
+                                                     float* const* outputChannelData,
+                                                     int totalNumOutputChannels,
+                                                     int numSamples,
+                                                     const juce::AudioIODeviceCallbackContext& context)
+{
+    juce::ignoreUnused (context);
+
+    captureRing.push (inputChannelData, totalNumInputChannels, numSamples);
+    outputSampleSequence.fetch_add (static_cast<std::uint64_t> (juce::jmax (0, numSamples)),
+                                    std::memory_order_release);
+
+    auto inputMax = 0.0f;
+    for (int channel = 0; channel < totalNumInputChannels; ++channel)
+    {
+        const auto* input = inputChannelData != nullptr ? inputChannelData[channel] : nullptr;
+
+        if (input == nullptr)
+            continue;
+
+        for (int sample = 0; sample < numSamples; ++sample)
+            inputMax = juce::jmax (inputMax, std::abs (input[sample]));
+    }
+
+    inputPeak.store (inputMax, std::memory_order_relaxed);
+
+    const auto gain = localMonitorGain.load (std::memory_order_relaxed);
+
+    for (int channel = 0; channel < totalNumOutputChannels; ++channel)
+    {
+        auto* output = outputChannelData != nullptr ? outputChannelData[channel] : nullptr;
+
+        if (output == nullptr)
+            continue;
+
+        const auto* input = (inputChannelData != nullptr && channel < totalNumInputChannels)
+                          ? inputChannelData[channel]
+                          : nullptr;
+
+        if (input == nullptr || gain <= 0.0f)
+            juce::FloatVectorOperations::clear (output, numSamples);
+        else
+            for (int sample = 0; sample < numSamples; ++sample)
+                output[sample] = input[sample] * gain;
+    }
+
+    remotePlayoutRing.mixInto (outputChannelData, totalNumOutputChannels, numSamples);
+
+    auto outputMax = 0.0f;
+    for (int channel = 0; channel < totalNumOutputChannels; ++channel)
+    {
+        const auto* output = outputChannelData != nullptr ? outputChannelData[channel] : nullptr;
+        if (output == nullptr)
+            continue;
+
+        for (int sample = 0; sample < numSamples; ++sample)
+            outputMax = juce::jmax (outputMax, std::abs (output[sample]));
+    }
+
+    outputPeak.store (outputMax, std::memory_order_relaxed);
+}
+
+} // namespace ninjam

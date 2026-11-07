@@ -1,0 +1,637 @@
+#include "WebViewHost.h"
+
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <string_view>
+#include <utility>
+
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
+namespace ninjam
+{
+
+struct WebViewHost::ResourceProviderState
+{
+    std::mutex mutex;
+    IntervalVideoFrameProvider intervalVideoFrameProvider;
+};
+
+namespace
+{
+
+constexpr auto commandEventId = "ninjam-command";
+constexpr auto nativeEventId = "ninjam-event";
+constexpr auto intervalVideoResourcePath = "interval-video/frame.jpg";
+constexpr std::size_t maxIntervalVideoBytes = 4U * 1024U * 1024U;
+
+juce::var makeObject()
+{
+    return juce::var { new juce::DynamicObject() };
+}
+
+juce::DynamicObject& objectFor (juce::var& value)
+{
+    jassert (value.getDynamicObject() != nullptr);
+    return *value.getDynamicObject();
+}
+
+juce::var makeEvent (const juce::String& type, const juce::var& payload)
+{
+    auto event = makeObject();
+    objectFor (event).setProperty ("type", type);
+    objectFor (event).setProperty ("payload", payload);
+    return event;
+}
+
+std::optional<juce::WebBrowserComponent::Resource> resourceFromFile (const juce::File& file,
+                                                                       const juce::String& mimeType)
+{
+    juce::MemoryBlock data;
+
+    if (! file.loadFileAsData (data))
+        return std::nullopt;
+
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (data.getSize());
+
+    if (data.getSize() != 0)
+        std::memcpy (resource.data.data(), data.getData(), data.getSize());
+
+    resource.mimeType = mimeType;
+    return resource;
+}
+
+std::optional<juce::WebBrowserComponent::Resource> fallbackPage()
+{
+    constexpr auto html = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><title>JamJar</title>
+<style>body{margin:0;background:#111722;color:#e8eef6;font:16px/1.5 system-ui;padding:40px}code{color:#82f0b0}</style>
+</head><body><h1>JamJar is running</h1>
+<p>The native ASIO/WebRTC companion started, but its bundled web UI was not found.</p>
+<p>Build or copy <code>web/index.html</code> beside the executable, then restart.</p></body></html>)HTML";
+
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (std::strlen (html));
+    std::memcpy (resource.data.data(), html, resource.data.size());
+    resource.mimeType = "text/html; charset=utf-8";
+    return resource;
+}
+
+juce::File executableWebRoot()
+{
+    return juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+        .getParentDirectory()
+        .getChildFile ("web");
+}
+
+juce::File sourceWebRoot()
+{
+#if defined(NINJAM_WEB_SOURCE_DIR)
+    return juce::File { juce::String { NINJAM_WEB_SOURCE_DIR } };
+#else
+    return {};
+#endif
+}
+
+juce::File webView2UserDataDirectory()
+{
+    auto directory = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                         .getChildFile ("JamJar")
+                         .getChildFile ("WebView2");
+
+   #if JUCE_WINDOWS
+    // WebView2 holds an exclusive lock on a user-data folder. A per-process
+    // profile lets two local companion instances run side by side for P2P
+    // testing, while a reused PID remains safe once its previous process has
+    // exited and released that lock.
+    directory = directory.getChildFile ("instance-"
+                                        + juce::String (static_cast<juce::int64> (::GetCurrentProcessId())));
+   #endif
+
+    return directory;
+}
+
+const juce::DynamicObject* childObject (const juce::DynamicObject& parent, const char* property)
+{
+    return parent.getProperty (property).getDynamicObject();
+}
+
+struct IntervalVideoFrameRequest
+{
+    std::uint64_t generation = 0;
+    std::uint32_t frameIndex = 0;
+};
+
+std::optional<std::uint64_t> parseUnsignedQueryValue (const std::string_view text)
+{
+    if (text.empty())
+        return std::nullopt;
+
+    std::uint64_t value = 0;
+    const auto parsed = std::from_chars (text.data(), text.data() + text.size(), value);
+    if (parsed.ec != std::errc {} || parsed.ptr != text.data() + text.size())
+        return std::nullopt;
+    return value;
+}
+
+std::optional<IntervalVideoFrameRequest> parseIntervalVideoFrameRequest (const juce::String& query)
+{
+    const auto text = query.toStdString();
+    constexpr auto prefix = "?g=";
+    constexpr std::size_t prefixLength = 3;
+    constexpr auto frameSeparator = "&f=";
+    constexpr std::size_t frameSeparatorLength = 3;
+
+    if (text.size() <= prefixLength || text.rfind (prefix, 0) != 0)
+        return std::nullopt;
+
+    const auto separator = text.find (frameSeparator, prefixLength);
+    if (separator == std::string::npos)
+        return std::nullopt;
+
+    const auto generation = parseUnsignedQueryValue (
+        std::string_view { text }.substr (prefixLength, separator - prefixLength));
+    const auto frame = parseUnsignedQueryValue (
+        std::string_view { text }.substr (separator + frameSeparatorLength));
+    if (! generation.has_value() || ! frame.has_value() || *generation == 0
+        || *frame > 239)
+        return std::nullopt;
+
+    return IntervalVideoFrameRequest { *generation, static_cast<std::uint32_t> (*frame) };
+}
+
+bool looksLikeCompleteJpeg (const std::vector<std::uint8_t>& bytes)
+{
+    return bytes.size() >= 4
+        && bytes.front() == 0xff
+        && bytes[1] == 0xd8
+        && bytes[bytes.size() - 2] == 0xff
+        && bytes.back() == 0xd9;
+}
+
+} // namespace
+
+WebViewHost::WebViewHost (CompanionEngine& engineIn)
+    : WebViewHost (engineIn, std::make_shared<ResourceProviderState>())
+{
+}
+
+WebViewHost::WebViewHost (CompanionEngine& engineIn,
+                          std::shared_ptr<ResourceProviderState> resourceProviderStateIn)
+    : juce::WebBrowserComponent (makeOptions (engineIn, resourceProviderStateIn)),
+      engine (engineIn),
+      resourceProviderState (std::move (resourceProviderStateIn))
+{
+    startTimerHz (20);
+    goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
+}
+
+WebViewHost::~WebViewHost()
+{
+    stopTimer();
+
+    if (resourceProviderState != nullptr)
+    {
+        const std::lock_guard lock (resourceProviderState->mutex);
+        resourceProviderState->intervalVideoFrameProvider = {};
+    }
+}
+
+void WebViewHost::setIntervalVideoFrameProvider (IntervalVideoFrameProvider provider)
+{
+    if (resourceProviderState == nullptr)
+        return;
+
+    const std::lock_guard lock (resourceProviderState->mutex);
+    resourceProviderState->intervalVideoFrameProvider = std::move (provider);
+}
+
+juce::WebBrowserComponent::Options WebViewHost::makeOptions (
+    CompanionEngine& engine,
+    const std::shared_ptr<ResourceProviderState>& resourceProviderState)
+{
+    const auto userDataDirectory = webView2UserDataDirectory();
+
+    const auto webView2Options = juce::WebBrowserComponent::Options::WinWebView2 {}
+                                     .withUserDataFolder (userDataDirectory)
+                                     .withStatusBarDisabled()
+                                     .withBuiltInErrorPageDisabled()
+                                     .withBackgroundColour (juce::Colour::fromRGB (16, 22, 32));
+
+    // The UI is written against window.ninjamNative. JUCE injects this adapter
+    // before page resources load, so the web bundle never needs direct access
+    // to WebView2 or to native audio/network resources.
+    constexpr auto bridgeScript = R"JS((function installNinjamNativeBridge () {
+  // On some WebView2 starts the user script is evaluated a fraction before
+  // JUCE installs its backend object. Retry rather than falling back to raw
+  // chrome.webview messages, which bypass the validated JUCE event bridge.
+  if (!window.__JUCE__ || !window.__JUCE__.backend) {
+    window.setTimeout(installNinjamNativeBridge, 0);
+    return;
+  }
+  window.ninjamNative = {
+    send: function (command, payload) {
+      window.__JUCE__.backend.emitEvent('ninjam-command', {
+        method: command,
+        payload: payload || {}
+      });
+    }
+  };
+  window.__JUCE__.backend.addEventListener('ninjam-event', function (event) {
+    if (!event || !event.type || !window.NinjamCompanion ||
+        typeof window.NinjamCompanion.receive !== 'function') return;
+    window.NinjamCompanion.receive(event.type, event.payload || {});
+  });
+}()));)JS";
+
+    return juce::WebBrowserComponent::Options {}
+        .withBackend (juce::WebBrowserComponent::Options::Backend::webview2)
+        .withKeepPageLoadedWhenBrowserIsHidden()
+        .withNativeIntegrationEnabled()
+        .withWinWebView2Options (webView2Options)
+        .withResourceProvider ([resourceProviderState] (const juce::String& path)
+        {
+            return resourceForPath (path, resourceProviderState);
+        })
+        .withEventListener (commandEventId, [&engine] (juce::var request)
+        {
+            // JUCE invokes native event listeners on its message thread. The
+            // engine only mutates command state here; its audio callback reads
+            // a small atomic control surface and remains independent.
+            engine.dispatch (request);
+        })
+        .withUserScript (bridgeScript);
+}
+
+std::optional<juce::WebBrowserComponent::Resource> WebViewHost::resourceForPath (
+    const juce::String& requestedPath,
+    const std::shared_ptr<ResourceProviderState>& resourceProviderState)
+{
+    auto path = requestedPath;
+
+    const auto queryIndex = path.indexOfChar ('?');
+    const auto query = queryIndex >= 0 ? path.substring (queryIndex) : juce::String {};
+
+    if (queryIndex >= 0)
+        path = path.substring (0, queryIndex);
+
+    if (path.isEmpty() || path == "/")
+        path = "index.html";
+
+    while (path.startsWithChar ('/'))
+        path = path.substring (1);
+
+    // The resource provider is an application privilege boundary. Only files
+    // from our own bundle are permitted, plus the single validated native
+    // interval-image route. No local traversal, network URL, or arbitrary
+    // extension can reach this provider.
+    if (path.isEmpty() || path.contains ("..") || path.containsChar (':')
+        || path.containsChar ('\\') || path.containsChar ('#'))
+        return std::nullopt;
+
+    if (path == intervalVideoResourcePath)
+        return intervalVideoResourceForPath (query, resourceProviderState);
+
+    // Web assets in this bundle do not need query parameters. Rejecting them
+    // makes the dynamic image route the only cache-busting URL surface.
+    if (query.isNotEmpty())
+        return std::nullopt;
+
+    const auto resourceFromRoot = [&] (const juce::File& root)
+        -> std::optional<juce::WebBrowserComponent::Resource>
+    {
+        const auto candidate = root.getChildFile (path);
+        return candidate.existsAsFile() ? resourceFromFile (candidate, mimeTypeFor (path))
+                                        : std::nullopt;
+    };
+
+   #if JUCE_DEBUG
+    // During a local debug run, prefer the workspace bundle. It makes an
+    // updated UI available on the next new WebView without relying on a
+    // relink solely to copy assets beside a locked test executable.
+    if (const auto resource = resourceFromRoot (sourceWebRoot()))
+        return resource;
+   #endif
+
+    if (const auto resource = resourceFromRoot (executableWebRoot()))
+        return resource;
+
+   #if ! JUCE_DEBUG
+    if (const auto resource = resourceFromRoot (sourceWebRoot()))
+        return resource;
+   #endif
+
+    return path == "index.html" ? fallbackPage() : std::nullopt;
+}
+
+std::optional<juce::WebBrowserComponent::Resource> WebViewHost::intervalVideoResourceForPath (
+    const juce::String& query,
+    const std::shared_ptr<ResourceProviderState>& resourceProviderState)
+{
+    const auto request = parseIntervalVideoFrameRequest (query);
+
+    if (! request.has_value() || resourceProviderState == nullptr)
+        return std::nullopt;
+
+    IntervalVideoFrameProvider provider;
+
+    {
+        const std::lock_guard lock (resourceProviderState->mutex);
+        provider = resourceProviderState->intervalVideoFrameProvider;
+    }
+
+    if (! provider)
+        return std::nullopt;
+
+    std::optional<IntervalVideoFrame> frame;
+
+    try
+    {
+        frame = provider (request->generation, request->frameIndex);
+    }
+    catch (...)
+    {
+        // A native presentation fault must not turn into a WebView process
+        // fault. The page will retain its truthful waiting surface instead.
+        return std::nullopt;
+    }
+
+    if (! frame.has_value()
+        || frame->generation != request->generation
+        || frame->frameIndex != request->frameIndex
+        || frame->jpeg.size() > maxIntervalVideoBytes
+        || ! looksLikeCompleteJpeg (frame->jpeg))
+        return std::nullopt;
+
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (frame->jpeg.size());
+    std::memcpy (resource.data.data(), frame->jpeg.data(), frame->jpeg.size());
+    resource.mimeType = "image/jpeg";
+    return resource;
+}
+
+juce::String WebViewHost::mimeTypeFor (const juce::String& path)
+{
+    const auto extension = juce::File { path }.getFileExtension().toLowerCase();
+
+    if (extension == ".html" || extension == ".htm") return "text/html; charset=utf-8";
+    if (extension == ".js" || extension == ".mjs")   return "text/javascript; charset=utf-8";
+    if (extension == ".css")                            return "text/css; charset=utf-8";
+    if (extension == ".json")                           return "application/json; charset=utf-8";
+    if (extension == ".svg")                            return "image/svg+xml";
+    if (extension == ".png")                            return "image/png";
+    if (extension == ".jpg" || extension == ".jpeg")  return "image/jpeg";
+    if (extension == ".webp")                           return "image/webp";
+    if (extension == ".woff2")                          return "font/woff2";
+    return "application/octet-stream";
+}
+
+void WebViewHost::timerCallback()
+{
+    publishState();
+}
+
+void WebViewHost::publishState()
+{
+    const auto state = engine.getState();
+    const auto* root = state.getDynamicObject();
+
+    if (root == nullptr)
+        return;
+
+    const auto* nativeVideo = childObject (*root, "video");
+    const auto* nativeTransport = childObject (*root, "transport");
+
+    if (const auto* room = childObject (*root, "room"))
+    {
+        auto payload = makeObject();
+        auto& object = objectFor (payload);
+        object.setProperty ("room", room->getProperty ("id"));
+        // Keep the WebView's presence display tied to the native signalling
+        // state. A submitted join command is not the same thing as actually
+        // being accepted into a room.
+        object.setProperty ("joined", room->getProperty ("connected"));
+        object.setProperty ("joinRequested", room->getProperty ("joinRequested"));
+        object.setProperty ("connected", room->getProperty ("connected"));
+        object.setProperty ("peerId", room->getProperty ("peerId"));
+        object.setProperty ("hostPeerId", room->getProperty ("hostPeerId"));
+        object.setProperty ("peerCount", room->getProperty ("peerCount"));
+        object.setProperty ("peers", room->getProperty ("peers"));
+        object.setProperty ("peerConnectionCount", nativeTransport != nullptr
+                                                    ? nativeTransport->getProperty ("peerConnectionCount")
+                                                    : juce::var { 0 });
+        object.setProperty ("readyDataChannelPeerCount", nativeTransport != nullptr
+                                                            ? nativeTransport->getProperty ("readyDataChannelPeerCount")
+                                                            : juce::var { 0 });
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("room", payload));
+
+        // Before server acceptance, the engine has a locally seeded fallback
+        // clock. It must never be presented as a live room clock in the UI.
+        const auto roomConnected = static_cast<bool> (room->getProperty ("connected"));
+        if (roomConnected)
+        {
+            auto timingPayload = makeObject();
+            auto& timing = objectFor (timingPayload);
+            timing.setProperty ("bpm", room->getProperty ("bpm"));
+            timing.setProperty ("bpi", room->getProperty ("beatsPerInterval"));
+            timing.setProperty ("interval", room->getProperty ("currentInterval"));
+            timing.setProperty ("revision", room->getProperty ("timingRevision"));
+            timing.setProperty ("pending", room->getProperty ("pendingTiming"));
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("roomTiming", timingPayload));
+
+            const auto intervalSeconds = static_cast<double> (room->getProperty ("intervalDurationSeconds"));
+            const auto intervalStart = static_cast<juce::int64> (room->getProperty ("currentIntervalStartMicros"));
+            const auto nowMicros = juce::Time::getCurrentTime().toMilliseconds() * static_cast<juce::int64> (1'000);
+            const auto phase = juce::jlimit (0.0, intervalSeconds,
+                                             static_cast<double> (nowMicros - intervalStart) / 1'000'000.0);
+
+            auto transportPayload = makeObject();
+            auto& transport = objectFor (transportPayload);
+            transport.setProperty ("phase", phase);
+            transport.setProperty ("intervalSeconds", intervalSeconds);
+            transport.setProperty ("interval", room->getProperty ("currentInterval"));
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("transport", transportPayload));
+        }
+
+        // The native camera capture path is opt-in. The media worker decodes
+        // a complete remote frame sequence during its preparation lookahead;
+        // this event exposes only frame timing plus a fixed local route. The
+        // page may preload JPEGs, but schedules its first visible frame at
+        // the exact N+2 room boundary supplied below.
+        const auto remotePresentationAvailable = nativeVideo != nullptr
+                                              && static_cast<bool> (nativeVideo->getProperty (
+                                                  "remotePresentationAvailable"));
+        const auto remoteGeneration = nativeVideo != nullptr
+                                    ? static_cast<juce::int64> (nativeVideo->getProperty (
+                                        "remotePresentationGeneration"))
+                                    : 0;
+
+        if (roomConnected && remotePresentationAvailable && remoteGeneration > 0
+            && static_cast<std::uint64_t> (remoteGeneration)
+                   != lastPublishedIntervalVideoGeneration)
+        {
+            const auto presentation = engine.getIntervalVideoPresentation (
+                static_cast<std::uint64_t> (remoteGeneration));
+            if (presentation.has_value())
+            {
+                auto videoPayload = makeObject();
+                auto& video = objectFor (videoPayload);
+                video.setProperty ("prepared", true);
+                video.setProperty ("state", "prepared");
+                video.setProperty ("interval", static_cast<juce::int64> (presentation->intervalId));
+                video.setProperty ("peerName", juce::String::fromUTF8 (presentation->peerId.c_str()));
+                video.setProperty ("resource", intervalVideoResourcePath);
+                video.setProperty ("generation", static_cast<juce::int64> (presentation->generation));
+                video.setProperty ("playoutBoundaryMicros",
+                                   static_cast<juce::int64> (presentation->playoutBoundaryRoomMicros));
+                video.setProperty ("timingRevision",
+                                   static_cast<juce::int64> (presentation->timingRevision));
+                video.setProperty ("width", static_cast<int> (presentation->width));
+                video.setProperty ("height", static_cast<int> (presentation->height));
+                video.setProperty ("sourceHint", "NATIVE JPEG FRAME SEQUENCE — ARMED FOR N+2");
+
+                juce::Array<juce::var> frames;
+                frames.ensureStorageAllocated (static_cast<int> (presentation->frames.size()));
+                for (const auto& frame : presentation->frames)
+                {
+                    auto framePayload = makeObject();
+                    auto& frameObject = objectFor (framePayload);
+                    frameObject.setProperty ("offsetMicros",
+                                             static_cast<juce::int64> (frame.presentationOffsetMicros));
+                    frameObject.setProperty ("durationMicros",
+                                             static_cast<juce::int64> (frame.presentationDurationMicros));
+                    frames.add (framePayload);
+                }
+                video.setProperty ("frames", juce::var { frames });
+                emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
+                lastPublishedIntervalVideoGeneration = presentation->generation;
+            }
+        }
+        else if (lastPublishedIntervalVideoGeneration != 0
+                 && (! roomConnected || ! remotePresentationAvailable))
+        {
+            auto videoPayload = makeObject();
+            auto& video = objectFor (videoPayload);
+            video.setProperty ("clear", true);
+            video.setProperty ("state", "staged");
+            video.setProperty ("sourceHint", "NATIVE A/V PIPELINE — REMOTE INTERVAL CLEARED");
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
+            lastPublishedIntervalVideoGeneration = 0;
+        }
+    }
+
+    if (nativeVideo != nullptr)
+    {
+        auto capturePayload = makeObject();
+        auto& capture = objectFor (capturePayload);
+        capture.setProperty ("requested", nativeVideo->getProperty ("requested"));
+        capture.setProperty ("running", nativeVideo->getProperty ("running"));
+        capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));
+    }
+
+    if (const auto* audio = childObject (*root, "audio"))
+    {
+        const auto audioRunning = static_cast<bool> (audio->getProperty ("running"));
+
+        auto audioPayload = makeObject();
+        auto& audioPayloadObject = objectFor (audioPayload);
+        audioPayloadObject.setProperty ("running", audioRunning);
+        audioPayloadObject.setProperty ("deviceType", audio->getProperty ("deviceType"));
+        audioPayloadObject.setProperty ("inputDevice", audio->getProperty ("inputDevice"));
+        audioPayloadObject.setProperty ("outputDevice", audio->getProperty ("outputDevice"));
+        audioPayloadObject.setProperty ("sampleRate", audio->getProperty ("sampleRate"));
+        audioPayloadObject.setProperty ("blockSize", audio->getProperty ("blockSize"));
+        audioPayloadObject.setProperty ("is48kHzCompatible", audio->getProperty ("is48kHzCompatible"));
+        audioPayloadObject.setProperty ("localMonitorGain", audio->getProperty ("localMonitorGain"));
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("audio", audioPayload));
+
+        auto meterPayload = makeObject();
+        auto& meter = objectFor (meterPayload);
+        meter.setProperty ("available", audioRunning);
+        if (audioRunning)
+        {
+            const auto peak = static_cast<float> (audio->getProperty ("inputPeak"));
+            meter.setProperty ("db", 20.0f * std::log10 (juce::jmax (peak, 0.000001f)));
+        }
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("meter", meterPayload));
+
+        const auto* room = childObject (*root, "room");
+        const auto* transport = nativeTransport;
+        const auto connected = room != nullptr && static_cast<bool> (room->getProperty ("connected"));
+        const auto signalingOpen = transport != nullptr
+                                && static_cast<bool> (transport->getProperty ("signalingOpen"));
+        const auto peerConnectionCount = transport != nullptr
+                                     ? static_cast<int> (transport->getProperty ("peerConnectionCount"))
+                                     : 0;
+        const auto readyDataChannelPeerCount = transport != nullptr
+                                             ? static_cast<int> (transport->getProperty ("readyDataChannelPeerCount"))
+                                             : 0;
+
+        auto diagnosticsPayload = makeObject();
+        auto& diagnostics = objectFor (diagnosticsPayload);
+        juce::String channelState;
+        if (! connected)
+            channelState = "OFFLINE";
+        else if (peerConnectionCount <= 0)
+            channelState = "WAITING FOR PEER";
+        else if (readyDataChannelPeerCount >= peerConnectionCount)
+            channelState = "OPEN";
+        else if (readyDataChannelPeerCount > 0)
+            channelState = juce::String (readyDataChannelPeerCount) + "/"
+                         + juce::String (peerConnectionCount) + " READY";
+        else
+            channelState = "NEGOTIATING";
+        diagnostics.setProperty ("offset", room != nullptr
+                                        ? room->getProperty ("clockState").toString().toUpperCase()
+                                        : "UNKNOWN");
+        diagnostics.setProperty ("queue", audio->getProperty ("queuedCaptureSamples").toString() + " samples");
+        diagnostics.setProperty ("path", ! connected ? (signalingOpen ? "CONNECTING" : "WAITING")
+                                                       : (readyDataChannelPeerCount > 0 ? "DIRECT P2P"
+                                                                                        : (peerConnectionCount > 0 ? "PEER LINK" : "ROOM READY")));
+        diagnostics.setProperty ("channel", channelState);
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("diagnostics", diagnosticsPayload));
+
+        const auto startupError = audio->getProperty ("startupError").toString();
+        if (startupError.isNotEmpty())
+        {
+            auto errorPayload = makeObject();
+            objectFor (errorPayload).setProperty ("kind", "error");
+            objectFor (errorPayload).setProperty ("message", startupError);
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("state", errorPayload));
+        }
+    }
+}
+
+bool WebViewHost::pageAboutToLoad (const juce::String& newURL)
+{
+    const auto& allowedRoot = juce::WebBrowserComponent::getResourceProviderRoot();
+    return newURL == "about:blank" || newURL.startsWith (allowedRoot);
+}
+
+void WebViewHost::pageFinishedLoading (const juce::String& url)
+{
+    juce::ignoreUnused (url);
+    // A navigation creates a fresh JS scheduler, so resend the current
+    // prepared interval even if this host announced it before the reload.
+    lastPublishedIntervalVideoGeneration = 0;
+    publishState();
+
+    auto payload = makeObject();
+    objectFor (payload).setProperty ("message", "Native companion bridge ready");
+    emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("event", payload));
+}
+
+void WebViewHost::newWindowAttemptingToLoad (const juce::String& newURL)
+{
+    // Deliberately ignore pop-ups/external navigation. The WebView has native
+    // privileges, so all content must come from the bundled resource provider.
+    juce::ignoreUnused (newURL);
+}
+
+} // namespace ninjam

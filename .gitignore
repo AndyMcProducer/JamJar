@@ -1,0 +1,12 @@
+/build/
+/build-*/
+/.vs/
+/signaling/node_modules/
+*.user
+*.VC.db
+*.VC.opendb
+*.pdb
+*.ilk
+*.obj
+*.log
+/.cache/

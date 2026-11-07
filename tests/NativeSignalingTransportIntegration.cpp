@@ -1,0 +1,283 @@
+#include "NativeSignalingTransport.h"
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace
+{
+
+using Clock = std::chrono::steady_clock;
+using Transport = ninjam::network::NativeSignalingTransport;
+
+struct ObservedEvents
+{
+    bool joined = false;
+    bool channelsReady = false;
+    bool receivedInterval = false;
+    bool timingScheduled = false;
+    std::vector<std::string> failures;
+};
+
+void consumeEvents (Transport& transport,
+                    ObservedEvents& observed,
+                    const std::vector<std::uint8_t>& expectedInterval)
+{
+    for (auto event : transport.drainEvents())
+    {
+        switch (event.kind)
+        {
+            case Transport::EventKind::roomWelcome:
+                observed.joined = true;
+                break;
+
+            case Transport::EventKind::dataChannelOpened:
+                // Each pair exposes both labelled channels. The status count
+                // below confirms that the connection is actually usable.
+                observed.channelsReady = true;
+                break;
+
+            case Transport::EventKind::intervalData:
+                observed.receivedInterval = event.binary == expectedInterval;
+                if (! observed.receivedInterval)
+                    observed.failures.push_back ("received interval bytes differed from the sent fragment");
+                break;
+
+            case Transport::EventKind::timingScheduled:
+                observed.timingScheduled = true;
+                break;
+
+            case Transport::EventKind::signalingError:
+            case Transport::EventKind::serverError:
+                observed.failures.push_back (event.detail.empty() ? "signalling error" : event.detail);
+                break;
+
+            default:
+                break;
+        }
+    }
+}
+
+template <typename Predicate>
+bool waitFor (Transport& first,
+              ObservedEvents& firstObserved,
+              Transport& second,
+              ObservedEvents& secondObserved,
+              const std::vector<std::uint8_t>& expectedInterval,
+              std::chrono::milliseconds timeout,
+              Predicate&& predicate)
+{
+    const auto deadline = Clock::now() + timeout;
+    while (Clock::now() < deadline)
+    {
+        consumeEvents (first, firstObserved, expectedInterval);
+        consumeEvents (second, secondObserved, expectedInterval);
+        if (! firstObserved.failures.empty() || ! secondObserved.failures.empty())
+            return false;
+        if (predicate())
+            return true;
+
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+
+    consumeEvents (first, firstObserved, expectedInterval);
+    consumeEvents (second, secondObserved, expectedInterval);
+    return predicate() && firstObserved.failures.empty() && secondObserved.failures.empty();
+}
+
+std::string uniqueSuffix()
+{
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds> (
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::to_string (milliseconds);
+}
+
+bool failWithEvents (const ObservedEvents& first, const ObservedEvents& second, const char* fallback)
+{
+    std::cerr << "FAILED: " << fallback << '\n';
+    for (const auto& failure : first.failures)
+        std::cerr << "  first peer: " << failure << '\n';
+    for (const auto& failure : second.failures)
+        std::cerr << "  second peer: " << failure << '\n';
+    return false;
+}
+
+} // namespace
+
+int main()
+{
+    const auto suffix = uniqueSuffix();
+    const auto roomId = "transport-" + suffix;
+    const auto firstPeerId = "alice-" + suffix;
+    const auto secondPeerId = "bobby-" + suffix;
+    const std::vector<std::uint8_t> fragment { 0x4e, 0x4a, 0x46, 0x47, 0x01, 0x02, 0x03 };
+
+    Transport first;
+    Transport second;
+    ObservedEvents firstObserved;
+    ObservedEvents secondObserved;
+
+    Transport::Config firstConfig;
+    firstConfig.roomId = roomId;
+    firstConfig.peerId = firstPeerId;
+    firstConfig.displayName = "Alice test";
+    const auto initialEpoch = std::chrono::duration_cast<std::chrono::milliseconds> (
+        std::chrono::system_clock::now().time_since_epoch()).count() + 10'000;
+    firstConfig.initialTiming = Transport::InitialTiming { 120.0, 1, initialEpoch };
+
+    Transport::Config secondConfig;
+    secondConfig.roomId = roomId;
+    secondConfig.peerId = secondPeerId;
+    secondConfig.displayName = "Bobby test";
+
+    std::string reason;
+    if (! first.connect (firstConfig, &reason))
+    {
+        std::cerr << "FAILED: first native transport could not connect: " << reason << '\n';
+        return 1;
+    }
+
+    const auto cleanup = [&]
+    {
+        first.disconnect();
+        second.disconnect();
+    };
+
+    if (! waitFor (first, firstObserved, second, secondObserved, fragment,
+                   std::chrono::seconds (5), [&] { return first.getStatus().joined; }))
+    {
+        const auto ignored = failWithEvents (firstObserved, secondObserved,
+                                             "first peer did not join the local signalling room");
+        static_cast<void> (ignored);
+        cleanup();
+        return 1;
+    }
+
+    if (! second.connect (secondConfig, &reason))
+    {
+        std::cerr << "FAILED: second native transport could not connect: " << reason << '\n';
+        cleanup();
+        return 1;
+    }
+
+    const auto ready = waitFor (first, firstObserved, second, secondObserved, fragment,
+                                std::chrono::seconds (15), [&]
+    {
+        return first.getStatus().joined && second.getStatus().joined
+            && first.getStatus().peerConnectionCount == 1
+            && second.getStatus().peerConnectionCount == 1
+            && first.getStatus().readyDataChannelPeerCount == 1
+            && second.getStatus().readyDataChannelPeerCount == 1
+            && firstObserved.channelsReady && secondObserved.channelsReady;
+    });
+    if (! ready)
+    {
+        const auto ignored = failWithEvents (firstObserved, secondObserved,
+                                             "native peers did not establish their labelled data channels");
+        static_cast<void> (ignored);
+        cleanup();
+        return 1;
+    }
+
+    if (! first.sendInterval (secondPeerId, fragment, &reason))
+    {
+        std::cerr << "FAILED: native interval fragment send failed: " << reason << '\n';
+        cleanup();
+        return 1;
+    }
+
+    if (! first.scheduleTiming (123.0, 12, std::nullopt, &reason))
+    {
+        std::cerr << "FAILED: native BPM/BPI schedule request failed: " << reason << '\n';
+        cleanup();
+        return 1;
+    }
+
+    const auto delivered = waitFor (first, firstObserved, second, secondObserved, fragment,
+                                    std::chrono::seconds (5), [&]
+    {
+        return secondObserved.receivedInterval
+            && firstObserved.timingScheduled
+            && secondObserved.timingScheduled;
+    });
+
+    if (! delivered)
+    {
+        const auto ignored = failWithEvents (firstObserved, secondObserved,
+                                             "native interval delivery or shared BPM/BPI schedule did not arrive");
+        static_cast<void> (ignored);
+        cleanup();
+        return 1;
+    }
+
+    // A callback from the old socket/data channels may still be in flight
+    // when a user leaves and immediately joins another room.  disconnect()
+    // must clear any already queued events and reject any late callback before
+    // a new connect advances to its generation.
+    if (! first.sendInterval (secondPeerId, fragment, &reason))
+    {
+        std::cerr << "FAILED: could not create an in-flight interval before disconnect: " << reason << '\n';
+        cleanup();
+        return 1;
+    }
+
+    second.disconnect();
+    const auto emptyDeadline = Clock::now() + std::chrono::milliseconds (300);
+    while (Clock::now() < emptyDeadline)
+    {
+        const auto events = second.drainEvents();
+        if (! events.empty())
+        {
+            std::cerr << "FAILED: disconnected transport retained an event from its old room\n";
+            cleanup();
+            return 1;
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+
+    auto rejoinConfig = secondConfig;
+    const auto rejoinRoomId = "rejoin-" + suffix;
+    rejoinConfig.roomId = rejoinRoomId;
+    rejoinConfig.initialTiming = Transport::InitialTiming {
+        120.0,
+        4,
+        std::chrono::duration_cast<std::chrono::milliseconds> (
+            std::chrono::system_clock::now().time_since_epoch()).count() + 10'000,
+    };
+    if (! second.connect (rejoinConfig, &reason))
+    {
+        std::cerr << "FAILED: second transport could not rejoin after disconnect: " << reason << '\n';
+        cleanup();
+        return 1;
+    }
+
+    bool sawRejoinWelcome = false;
+    bool sawOldRoomEvent = false;
+    const auto rejoinDeadline = Clock::now() + std::chrono::seconds (5);
+    while (Clock::now() < rejoinDeadline && ! sawRejoinWelcome)
+    {
+        for (const auto& event : second.drainEvents())
+        {
+            if (event.payloadJson.find (roomId) != std::string::npos)
+                sawOldRoomEvent = true;
+            if (event.kind == Transport::EventKind::roomWelcome)
+                sawRejoinWelcome = true;
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+
+    if (! sawRejoinWelcome || sawOldRoomEvent || ! second.getStatus().joined)
+    {
+        std::cerr << "FAILED: a transport reconnect delivered an old-room event or missed its new welcome\n";
+        cleanup();
+        return 1;
+    }
+
+    std::cout << "NativeSignalingTransport localhost integration passed\n" << std::flush;
+    cleanup();
+    return 0;
+}

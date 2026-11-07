@@ -1,0 +1,153 @@
+#pragma once
+
+#include "AudioEngine.h"
+#include "IntervalProtocol.h"
+#include "NativeSignalingTransport.h"
+
+#if NINJAM_HAS_OPUS_CODEC
+ #include "CameraIntervalBridge.h"
+ #include "IntervalMediaWorker.h"
+ #include "RemoteVideoPresenter.h"
+#endif
+
+#include <memory>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace ninjam
+{
+
+// The only stateful surface made available to the web UI. It intentionally
+// accepts a small command vocabulary and never exposes audio buffers, sockets,
+// arbitrary navigation, or filesystem access to the browser. A bounded ws://
+// or wss:// signalling endpoint is an explicit validated room-join setting.
+class CompanionEngine final
+{
+public:
+    // These are deliberately narrow handoffs used by WebViewHost's one
+    // custom-resource route. The page receives neither a camera object nor
+    // H.264 packets: only bounded JPEG frames and timing metadata owned by
+    // native code.
+    struct IntervalVideoFrameTiming
+    {
+        std::int64_t presentationOffsetMicros = 0;
+        std::uint32_t presentationDurationMicros = 0;
+    };
+
+    struct IntervalVideoPresentation
+    {
+        std::uint64_t generation = 0;
+        std::string peerId;
+        std::uint64_t intervalId = 0;
+        std::uint64_t timingRevision = 0;
+        std::int64_t playoutBoundaryRoomMicros = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::vector<IntervalVideoFrameTiming> frames;
+    };
+
+    struct IntervalVideoFrame
+    {
+        std::uint64_t generation = 0;
+        std::uint32_t frameIndex = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+
+    CompanionEngine();
+    ~CompanionEngine();
+
+    CompanionEngine(const CompanionEngine&) = delete;
+    CompanionEngine& operator= (const CompanionEngine&) = delete;
+
+    juce::var dispatch (const juce::var& request);
+    juce::var getState();
+    [[nodiscard]] std::optional<IntervalVideoPresentation> getIntervalVideoPresentation (
+        std::uint64_t generation = 0) const;
+    [[nodiscard]] std::optional<IntervalVideoFrame> getIntervalVideoFrame (
+        std::uint64_t generation,
+        std::uint32_t frameIndex) const;
+
+private:
+    juce::var handleRoomJoin (const juce::var& payload);
+    juce::var handleRoomLeave();
+    juce::var handleRoomScheduleTempo (const juce::var& payload);
+    juce::var handleDeviceList();
+    juce::var handleDeviceSelect (const juce::var& payload);
+    juce::var handleMixSet (const juce::var& payload);
+    juce::var handleChatSend (const juce::var& payload);
+#if NINJAM_HAS_OPUS_CODEC
+    juce::var handleVideoStart (const juce::var& payload);
+    juce::var handleVideoStop();
+    juce::var handleVideoDeviceList();
+#endif
+
+    juce::var makeResponse (bool ok,
+                            const juce::String& error = {},
+                            const juce::var& payload = {});
+
+    static juce::String stringProperty (const juce::var& object, const char* name);
+    static double numberProperty (const juce::var& object, const char* name, double fallback);
+    static bool isValidRoomId (const juce::String& roomId);
+    std::uint64_t currentIntervalId() const noexcept;
+    void applyDueTimingChange();
+    void pollTransportEvents();
+    void handleTransportEvent (const network::NativeSignalingTransport::Event& event);
+    void updateServerClockOffset (const juce::DynamicObject& message);
+    bool applyRoomSnapshot (const juce::DynamicObject& room);
+    void upsertRoomPeer (const juce::String& id, const juce::String& name);
+    void removeRoomPeer (const juce::String& id);
+    bool applyTimingMessage (const juce::DynamicObject& message,
+                             bool includesPendingTiming);
+    std::optional<RoomIntervalClock> parseRoomClock (const juce::DynamicObject& timing) const;
+
+#if NINJAM_HAS_OPUS_CODEC
+    bool startMediaWorker();
+    void stopMediaWorker();
+    bool startCameraBridge (const video::MediaFoundationVideoCaptureSettings& settings,
+                            juce::String* error = nullptr);
+    void stopCameraBridge();
+    void schedulePendingMediaTiming();
+    void queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan);
+#endif
+
+    AudioEngine audio;
+    network::NativeSignalingTransport transport;
+    juce::String roomId;
+    juce::String peerId;
+    juce::String displayName;
+    juce::String signalingUrl { "ws://127.0.0.1:8787" };
+    juce::String hostPeerId;
+    juce::String lastChatPreview;
+    juce::String startupError;
+    juce::String lastNetworkError;
+    juce::String lastNetworkDetail;
+    struct RoomPeer
+    {
+        juce::String id;
+        juce::String displayName;
+    };
+    std::vector<RoomPeer> roomPeers;
+    RoomIntervalClock roomClock;
+    std::optional<ScheduledRoomTimingChange> pendingTimingChange;
+    std::int64_t serverClockOffsetMicros = 0;
+    bool hasServerClockOffset = false;
+    bool roomJoinRequested = false;
+
+#if NINJAM_HAS_OPUS_CODEC
+    // This worker owns all codec/reassembly work and is stopped before the
+    // transport/audio members are torn down. The WebView never receives media
+    // bytes; it sees only the counters published by getState().
+    std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
+    std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
+    video::RemoteVideoPresenter remoteVideoPresenter;
+    video::MediaFoundationVideoCaptureSettings cameraCaptureSettings;
+    bool cameraCaptureEnabled = false;
+    std::uint64_t mediaWorkerScheduledRevision = 0;
+    std::uint64_t cameraBridgeScheduledRevision = 0;
+    std::int64_t lastQueuedRemoteAudioBoundaryMicros = 0;
+#endif
+};
+
+} // namespace ninjam
