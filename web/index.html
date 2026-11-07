@@ -2862,39 +2862,60 @@
         function setNativeSelectOptions(element, options, selectedValue, emptyLabel, enabled) {
           if (!element) { return; }
           var selected = nativeText(selectedValue);
-          element.textContent = "";
+          // State telemetry arrives at 20 Hz. Replacing the option nodes on
+          // every tick makes a selector appear populated, but closes its menu
+          // before a musician can click an item. Keep each native catalogue
+          // stable until its actual contents or selected value changes.
+          var signature = [selected, emptyLabel].concat(options.map(function (option) {
+            return nativeText(option.id) + "\u001f" + nativeText(option.label);
+          })).join("\u001e");
 
-          if (!options.length) {
-            var empty = document.createElement("option");
-            empty.value = "";
-            empty.selected = true;
-            empty.textContent = emptyLabel;
-            element.appendChild(empty);
-            element.disabled = true;
-            element.setAttribute("aria-busy", "false");
-            return;
+          if (element.dataset.nativeOptionsSignature !== signature) {
+            element.textContent = "";
+
+            if (!options.length) {
+              var empty = document.createElement("option");
+              empty.value = "";
+              empty.selected = true;
+              empty.textContent = emptyLabel;
+              element.appendChild(empty);
+            } else {
+              var selectedIsAvailable = options.some(function (option) { return option.id === selected; });
+              if (!selectedIsAvailable) {
+                var prompt = document.createElement("option");
+                prompt.value = "";
+                prompt.disabled = true;
+                prompt.selected = true;
+                prompt.textContent = selected ? "Native selection unavailable" : "Choose a native option";
+                element.appendChild(prompt);
+              }
+
+              options.forEach(function (item) {
+                var option = document.createElement("option");
+                option.value = item.id;
+                option.textContent = item.label;
+                option.selected = selectedIsAvailable && item.id === selected;
+                element.appendChild(option);
+              });
+            }
+
+            element.dataset.nativeOptionsSignature = signature;
           }
 
-          var selectedIsAvailable = options.some(function (option) { return option.id === selected; });
-          if (!selectedIsAvailable) {
-            var prompt = document.createElement("option");
-            prompt.value = "";
-            prompt.disabled = true;
-            prompt.selected = true;
-            prompt.textContent = selected ? "Native selection unavailable" : "Choose a native option";
-            element.appendChild(prompt);
-          }
+          element.disabled = !enabled || !options.length;
+          element.setAttribute("aria-busy", "false");
+        }
 
-          options.forEach(function (item) {
-            var option = document.createElement("option");
-            option.value = item.id;
-            option.textContent = item.label;
-            option.selected = selectedIsAvailable && item.id === selected;
-            element.appendChild(option);
+        function invalidateAudioSelectOptions() {
+          [
+            elements.audioDriver,
+            elements.audioInputDevice,
+            elements.audioOutputDevice,
+            elements.audioInputChannels,
+            elements.audioOutputChannels
+          ].forEach(function (element) {
+            if (element) { element.removeAttribute("data-native-options-signature"); }
           });
-
-          element.disabled = !enabled;
-          element.setAttribute("aria-busy", enabled ? "false" : "true");
         }
 
         function catalogTypeForSelection(catalog, selectedType) {
@@ -3027,6 +3048,9 @@
             appState.audioConfigPending = false;
             appState.audioHardwareError = error && error.message
               ? error.message : "The native audio device rejected this selection.";
+            // Revert a local choice that the driver rejected to the last
+            // confirmed native catalogue rather than leaving it displayed.
+            invalidateAudioSelectOptions();
             renderAudioHardware();
           });
         }
