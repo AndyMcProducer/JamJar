@@ -594,6 +594,11 @@ void WebViewHost::publishState()
         audioPayloadObject.setProperty ("blockSize", audio->getProperty ("blockSize"));
         audioPayloadObject.setProperty ("is48kHzCompatible", audio->getProperty ("is48kHzCompatible"));
         audioPayloadObject.setProperty ("localMonitorGain", audio->getProperty ("localMonitorGain"));
+        // A failed default route must be visible to the musician, but it is
+        // recoverable: device.list/device.select remain available so they can
+        // choose a working driver or endpoint. Keep this in the inline audio
+        // hardware state instead of raising the full-screen room-error layer.
+        audioPayloadObject.setProperty ("startupError", audio->getProperty ("startupError"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("audio", audioPayload));
 
         auto meterPayload = makeObject();
@@ -642,14 +647,9 @@ void WebViewHost::publishState()
         diagnostics.setProperty ("channel", channelState);
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("diagnostics", diagnosticsPayload));
 
-        const auto startupError = audio->getProperty ("startupError").toString();
-        if (startupError.isNotEmpty())
-        {
-            auto errorPayload = makeObject();
-            objectFor (errorPayload).setProperty ("kind", "error");
-            objectFor (errorPayload).setProperty ("message", startupError);
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("state", errorPayload));
-        }
+        // Do not turn an audio-startup failure into a blocking room overlay.
+        // The inline audio panel receives startupError above and remains the
+        // recovery surface for selecting another native device.
     }
 }
 

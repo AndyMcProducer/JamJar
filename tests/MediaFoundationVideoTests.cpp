@@ -6,9 +6,23 @@
 #include <string_view>
 #include <vector>
 
-int main()
+int main (int argc, char* argv[])
 {
     using namespace ninjam::video;
+
+    bool enumerateCameras = false;
+    for (int index = 1; index < argc; ++index)
+    {
+        const std::string_view argument { argv[index] };
+        if (argument == "--enumerate-cameras")
+        {
+            enumerateCameras = true;
+            continue;
+        }
+
+        std::cerr << "Usage: NINJAMMediaFoundationVideoTests [--enumerate-cameras]\n";
+        return 2;
+    }
 
     MediaFoundationVideoCaptureSettings capture;
     assert (capture.isValid());
@@ -44,8 +58,35 @@ int main()
         MediaFoundationVideoError::h264EncoderUnavailable) }.find ("H.264")
             != std::string_view::npos);
 
-    // This test deliberately does not enumerate or activate a camera, so it
-    // remains safe on development machines without camera permission.
+    // The default CTest invocation deliberately does not enumerate or
+    // activate a camera, so it remains safe on development machines without
+    // camera permission.  The explicit probe below exercises discovery only:
+    // it does not call IMFActivate::ActivateObject or turn a camera on.
+    if (enumerateCameras)
+    {
+        std::vector<MediaFoundationCameraDevice> cameras;
+        const auto enumeration = MediaFoundationH264Capture::enumerateCameraDevices (cameras);
+        if (! enumeration)
+        {
+            std::cerr << "Camera enumeration failed: "
+                      << (enumeration.detail.empty()
+                              ? describeMediaFoundationVideoError (enumeration.error)
+                              : enumeration.detail)
+                      << " (HRESULT " << enumeration.nativeError << ")\n";
+            return 1;
+        }
+
+        std::cout << "Media Foundation enumerated " << cameras.size() << " camera(s)\n";
+        for (const auto& camera : cameras)
+            std::wcout << L" - " << camera.friendlyName << L"\n";
+
+        if (cameras.empty())
+        {
+            std::cerr << "No Media Foundation video-capture devices were found.\n";
+            return 1;
+        }
+    }
+
     std::cout << "MediaFoundationVideo settings tests passed\n";
     return 0;
 }

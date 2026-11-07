@@ -721,12 +721,6 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
                                         const juce::String& requestedInputChannelMask,
                                         const juce::String& requestedOutputChannelMask)
 {
-    if (! running.load (std::memory_order_acquire))
-    {
-        if (const auto result = start(); result.failed())
-            return result;
-    }
-
     juce::BigInteger inputChannelMask;
     juce::BigInteger outputChannelMask;
     const auto hasInputChannelMask = requestedInputChannelMask.trim().isNotEmpty();
@@ -737,6 +731,18 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
 
     if (hasOutputChannelMask && ! parseChannelMask (requestedOutputChannelMask, outputChannelMask))
         return juce::Result::fail ("The requested output channel layout is invalid.");
+
+    const auto wasRunning = running.load (std::memory_order_acquire);
+
+    // An explicit device selection is the recovery path when the operating
+    // system's default route could not be opened at startup. Do not retry that
+    // same default route and return early before applying the musician's
+    // chosen driver/device.
+    if (! wasRunning && requestedType.isEmpty())
+    {
+        if (const auto result = start(); result.failed())
+            return result;
+    }
 
     if (requestedType.isNotEmpty())
     {
@@ -785,11 +791,32 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
     if (const auto preferredError = deviceManager.setAudioDeviceSetup (preferredSetup, true);
         preferredError.isEmpty())
     {
+        // start() normally attaches this callback after opening the default
+        // device. An explicit selection can instead be the first successful
+        // route, so attach it here only once a real device is open. JUCE calls
+        // audioDeviceAboutToStart when a callback is added to an open device.
+        if (! running.load (std::memory_order_acquire)
+            && deviceManager.getCurrentAudioDevice() != nullptr)
+        {
+            deviceManager.addAudioCallback (this);
+            running.store (true, std::memory_order_release);
+        }
+
         return juce::Result::ok();
     }
 
     const auto fallbackError = deviceManager.setAudioDeviceSetup (fallbackSetup, true);
-    return fallbackError.isEmpty() ? juce::Result::ok() : juce::Result::fail (fallbackError);
+    if (fallbackError.isNotEmpty())
+        return juce::Result::fail (fallbackError);
+
+    if (! running.load (std::memory_order_acquire)
+        && deviceManager.getCurrentAudioDevice() != nullptr)
+    {
+        deviceManager.addAudioCallback (this);
+        running.store (true, std::memory_order_release);
+    }
+
+    return juce::Result::ok();
 }
 
 void AudioEngine::setLocalMonitorGain (float gain) noexcept

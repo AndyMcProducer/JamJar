@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <string_view>
 #include <thread>
@@ -1390,7 +1391,16 @@ MediaFoundationH264Capture::~MediaFoundationH264Capture()
     stop();
 }
 
-MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
+namespace
+{
+
+// Device discovery is intentionally separate from capture and never calls
+// IMFActivate::ActivateObject.  Keep it on a fresh MTA thread nonetheless:
+// WebView2/JUCE's message thread is normally an STA, so attempting to switch
+// it to COINIT_MULTITHREADED returns RPC_E_CHANGED_MODE.  Some camera
+// providers enumerate reliably only from the MTA context used by the actual
+// capture worker.
+[[nodiscard]] MediaFoundationVideoResult enumerateCameraDevicesOnMtaWorker (
     std::vector<MediaFoundationCameraDevice>& devices)
 {
     devices.clear();
@@ -1425,6 +1435,61 @@ MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
     }
 
     return makeSuccess();
+}
+
+} // namespace
+
+MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
+    std::vector<MediaFoundationCameraDevice>& devices)
+{
+    devices.clear();
+
+    // The caller is usually the JUCE message thread.  Do not borrow its COM
+    // apartment: this short-lived worker starts as MTA and pairs MFStartup /
+    // MFShutdown and CoInitializeEx / CoUninitialize on that same thread.
+    std::vector<MediaFoundationCameraDevice> enumerated;
+    MediaFoundationVideoResult result;
+
+    try
+    {
+        std::thread worker ([&]
+        {
+            try
+            {
+                result = enumerateCameraDevicesOnMtaWorker (enumerated);
+            }
+            catch (const std::exception& exception)
+            {
+                result = makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                                      E_FAIL,
+                                      std::string { "camera enumeration worker threw: " }
+                                          + exception.what());
+            }
+            catch (...)
+            {
+                result = makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                                      E_FAIL,
+                                      "camera enumeration worker threw an unknown exception");
+            }
+        });
+        worker.join();
+    }
+    catch (const std::exception& exception)
+    {
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            E_FAIL,
+                            std::string { "could not start camera enumeration worker: " }
+                                + exception.what());
+    }
+    catch (...)
+    {
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            E_FAIL,
+                            "could not start camera enumeration worker");
+    }
+
+    devices = std::move (enumerated);
+    return result;
 }
 
 MediaFoundationVideoResult MediaFoundationH264Capture::start (
