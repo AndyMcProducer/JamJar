@@ -207,15 +207,25 @@ endif()
 
 # The UI is deliberately a separately-built web bundle. If it exists at
 # configure time, keep a copy next to the executable for the native resource
-# provider. The application also falls back to the source directory during
-# development and to a native diagnostic page if it is absent.
+# provider, and stage one unambiguous runnable bundle at dist/JamJar. The
+# application also falls back to the source directory during development and
+# to a native diagnostic page if it is absent.
 set(NINJAM_WEB_SOURCE_DIR_PATH "${CMAKE_CURRENT_SOURCE_DIR}/web")
+set(NINJAM_STAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dist/JamJar")
 if (EXISTS "${NINJAM_WEB_SOURCE_DIR_PATH}/index.html")
     add_custom_command(TARGET NINJAMCompanion POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:NINJAMCompanion>/web"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${NINJAM_WEB_SOURCE_DIR_PATH}"
             "$<TARGET_FILE_DIR:NINJAMCompanion>/web"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${NINJAM_STAGE_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:NINJAMCompanion>"
+            "${NINJAM_STAGE_DIR}/$<TARGET_FILE_NAME:NINJAMCompanion>"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${NINJAM_STAGE_DIR}/web"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${NINJAM_WEB_SOURCE_DIR_PATH}"
+            "${NINJAM_STAGE_DIR}/web"
         VERBATIM)
 else()
     message(STATUS "No web/index.html yet; NINJAMCompanion will show its built-in UI diagnostic until the web bundle is added.")
