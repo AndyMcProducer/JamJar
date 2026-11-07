@@ -754,12 +754,22 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
     const auto type = stringProperty (payload, "type");
     const auto input = stringProperty (payload, "input");
     const auto output = stringProperty (payload, "output");
+    // Channel layouts are bounded hexadecimal masks supplied only by the
+    // native device catalogue. AudioEngine validates them again before a
+    // driver is touched, so a page cannot select arbitrary physical lanes.
+    const auto inputChannels = stringProperty (payload, "inputChannels");
+    const auto outputChannels = stringProperty (payload, "outputChannels");
 
-    if (const auto result = audio.selectDevice (type, input, output); result.failed())
+    if (const auto result = audio.selectDevice (type,
+                                                input,
+                                                output,
+                                                inputChannels,
+                                                outputChannels);
+        result.failed())
         return makeResponse (false, result.getErrorMessage());
 
     startupError.clear();
-    return makeResponse (true);
+    return makeResponse (true, {}, audio.listDevices());
 }
 
 juce::var CompanionEngine::handleMixSet (const juce::var& payload)

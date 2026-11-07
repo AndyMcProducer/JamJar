@@ -1,5 +1,7 @@
 #include "AudioEngine.h"
 
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <limits>
 
@@ -10,6 +12,7 @@ namespace
 {
 
 constexpr double targetSampleRate = 48'000.0;
+constexpr int maximumPublishedChannels = 64;
 
 bool isTargetSampleRate (double rate) noexcept
 {
@@ -26,6 +29,102 @@ bool supportsTargetSampleRate (juce::AudioIODevice& device)
             return true;
 
     return false;
+}
+
+juce::String maskToHex (const juce::BigInteger& mask)
+{
+    return mask.toString (16).toLowerCase();
+}
+
+bool parseChannelMask (const juce::String& source, juce::BigInteger& destination)
+{
+    const auto text = source.trim();
+
+    // Channel masks are passed as compact hexadecimal strings rather than
+    // JavaScript numbers so a many-channel ASIO device never loses a bit to
+    // IEEE-754 rounding. Keep the accepted surface deliberately small.
+    if (text.isEmpty() || text.length() > 16)
+        return false;
+
+    for (const auto character : text)
+        if (! std::isxdigit (static_cast<unsigned char> (character)))
+            return false;
+
+    juce::BigInteger parsed;
+    parsed.parseString (text, 16);
+
+    if (parsed.getHighestBit() < 0 || parsed.getHighestBit() >= maximumPublishedChannels)
+        return false;
+
+    destination = std::move (parsed);
+    return true;
+}
+
+int nthEnabledChannel (const juce::BigInteger& channels, const int ordinal) noexcept
+{
+    auto index = channels.findNextSetBit (0);
+
+    for (int remaining = ordinal; index >= 0 && remaining > 0; --remaining)
+        index = channels.findNextSetBit (index + 1);
+
+    return index;
+}
+
+juce::String channelLabel (const juce::StringArray& names, const int first, const int second)
+{
+    const auto displayName = [&names] (const int index)
+    {
+        const auto name = names[index].trim();
+        return name.isNotEmpty() ? name : "Channel " + juce::String (index + 1);
+    };
+
+    if (second < 0)
+        return "CH " + juce::String (first + 1) + " / " + displayName (first);
+
+    return "CH " + juce::String (first + 1) + "–" + juce::String (second + 1)
+         + " / " + displayName (first) + " + " + displayName (second);
+}
+
+void appendChannelOption (juce::Array<juce::var>& destination,
+                          const juce::BigInteger& mask,
+                          const juce::String& label)
+{
+    auto* item = new juce::DynamicObject();
+    item->setProperty ("id", maskToHex (mask));
+    item->setProperty ("name", label);
+    destination.add (juce::var { item });
+}
+
+void appendChannelOptions (juce::Array<juce::var>& destination,
+                           const juce::StringArray& names,
+                           const juce::BigInteger& activeChannels)
+{
+    const auto count = juce::jmin (names.size(), maximumPublishedChannels);
+
+    if (count <= 0)
+        return;
+
+    // Always include the device's current active layout, even when it is an
+    // unusual non-consecutive ASIO map. It is then possible to show exactly
+    // what the driver opened rather than silently replacing it in the UI.
+    if (activeChannels.getHighestBit() >= 0 && activeChannels.getHighestBit() < count)
+        appendChannelOption (destination, activeChannels, "CURRENT / "
+                              + maskToHex (activeChannels));
+
+    for (int channel = 0; channel < count; ++channel)
+    {
+        juce::BigInteger single;
+        single.setBit (channel);
+        appendChannelOption (destination, single, channelLabel (names, channel, -1));
+
+        if (channel + 1 < count)
+        {
+            juce::BigInteger pair;
+            pair.setBit (channel);
+            pair.setBit (channel + 1);
+            appendChannelOption (destination, pair, channelLabel (names, channel, channel + 1));
+        }
+    }
 }
 
 } // namespace
@@ -373,7 +472,9 @@ AudioEngine::RemotePlayoutRing::WriteResult AudioEngine::RemotePlayoutRing::push
 
 void AudioEngine::RemotePlayoutRing::mixInto (float* const* output,
                                                int outputChannels,
-                                               int numSamples) noexcept
+                                               int numSamples,
+                                               int firstOutputChannel,
+                                               int secondOutputChannel) noexcept
 {
     const auto requestedClearGeneration = clearRequestGeneration.load (std::memory_order_acquire);
     const auto completedClearGeneration = clearedGeneration.load (std::memory_order_acquire);
@@ -421,12 +522,20 @@ void AudioEngine::RemotePlayoutRing::mixInto (float* const* output,
         underrunSamples.fetch_add (static_cast<std::uint64_t> (numSamples - readable),
                                    std::memory_order_relaxed);
 
-    const auto outputChannelsToMix = juce::jmin (outputChannels, channelCount);
+    const std::array<int, channelCount> physicalChannels {
+        firstOutputChannel,
+        secondOutputChannel,
+    };
+
     const auto mixRange = [&] (int sourceStart, int destinationStart, int count) noexcept
     {
-        for (int channel = 0; channel < outputChannelsToMix; ++channel)
+        for (int channel = 0; channel < channelCount; ++channel)
         {
-            auto* destination = output[channel];
+            const auto physicalChannel = physicalChannels[static_cast<std::size_t> (channel)];
+            if (physicalChannel < 0 || physicalChannel >= outputChannels)
+                continue;
+
+            auto* destination = output[physicalChannel];
             if (destination == nullptr)
                 continue;
 
@@ -549,6 +658,11 @@ juce::var AudioEngine::listDevices()
 {
     auto* root = new juce::DynamicObject();
     juce::Array<juce::var> types;
+    const auto setup = deviceManager.getAudioDeviceSetup();
+
+    root->setProperty ("selectedType", deviceManager.getCurrentAudioDeviceType());
+    root->setProperty ("selectedInput", setup.inputDeviceName);
+    root->setProperty ("selectedOutput", setup.outputDeviceName);
 
     for (auto* type : deviceManager.getAvailableDeviceTypes())
     {
@@ -575,12 +689,37 @@ juce::var AudioEngine::listDevices()
     }
 
     root->setProperty ("types", juce::var { types });
+
+    juce::Array<juce::var> inputChannels;
+    juce::Array<juce::var> outputChannels;
+
+    if (auto* device = deviceManager.getCurrentAudioDevice())
+    {
+        const auto activeInputs = device->getActiveInputChannels();
+        const auto activeOutputs = device->getActiveOutputChannels();
+
+        appendChannelOptions (inputChannels, device->getInputChannelNames(), activeInputs);
+        appendChannelOptions (outputChannels, device->getOutputChannelNames(), activeOutputs);
+
+        root->setProperty ("selectedInputChannels", maskToHex (activeInputs));
+        root->setProperty ("selectedOutputChannels", maskToHex (activeOutputs));
+    }
+    else
+    {
+        root->setProperty ("selectedInputChannels", juce::String {});
+        root->setProperty ("selectedOutputChannels", juce::String {});
+    }
+
+    root->setProperty ("inputChannels", juce::var { inputChannels });
+    root->setProperty ("outputChannels", juce::var { outputChannels });
     return juce::var { root };
 }
 
 juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
                                         const juce::String& requestedInput,
-                                        const juce::String& requestedOutput)
+                                        const juce::String& requestedOutput,
+                                        const juce::String& requestedInputChannelMask,
+                                        const juce::String& requestedOutputChannelMask)
 {
     if (! running.load (std::memory_order_acquire))
     {
@@ -588,8 +727,32 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
             return result;
     }
 
+    juce::BigInteger inputChannelMask;
+    juce::BigInteger outputChannelMask;
+    const auto hasInputChannelMask = requestedInputChannelMask.trim().isNotEmpty();
+    const auto hasOutputChannelMask = requestedOutputChannelMask.trim().isNotEmpty();
+
+    if (hasInputChannelMask && ! parseChannelMask (requestedInputChannelMask, inputChannelMask))
+        return juce::Result::fail ("The requested input channel layout is invalid.");
+
+    if (hasOutputChannelMask && ! parseChannelMask (requestedOutputChannelMask, outputChannelMask))
+        return juce::Result::fail ("The requested output channel layout is invalid.");
+
     if (requestedType.isNotEmpty())
+    {
+        auto typeFound = false;
+        for (auto* type : deviceManager.getAvailableDeviceTypes())
+            if (type != nullptr && type->getTypeName() == requestedType)
+            {
+                typeFound = true;
+                break;
+            }
+
+        if (! typeFound)
+            return juce::Result::fail ("The requested audio driver is not available on this computer.");
+
         deviceManager.setCurrentAudioDeviceType (requestedType, true);
+    }
 
     auto setup = deviceManager.getAudioDeviceSetup();
 
@@ -598,6 +761,18 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
 
     if (requestedOutput.isNotEmpty())
         setup.outputDeviceName = requestedOutput;
+
+    if (hasInputChannelMask)
+    {
+        setup.inputChannels = inputChannelMask;
+        setup.useDefaultInputChannels = false;
+    }
+
+    if (hasOutputChannelMask)
+    {
+        setup.outputChannels = outputChannelMask;
+        setup.useDefaultOutputChannels = false;
+    }
 
     // Opus operates natively at 48 kHz. Ask for it first, then fall back to
     // the selected device's previous setup if it does not support that rate.
@@ -687,6 +862,13 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     if (device == nullptr)
         return;
 
+    const auto activeInputs = device->getActiveInputChannels();
+    const auto activeOutputs = device->getActiveOutputChannels();
+    captureInputChannel0.store (nthEnabledChannel (activeInputs, 0), std::memory_order_release);
+    captureInputChannel1.store (nthEnabledChannel (activeInputs, 1), std::memory_order_release);
+    playoutOutputChannel0.store (nthEnabledChannel (activeOutputs, 0), std::memory_order_release);
+    playoutOutputChannel1.store (nthEnabledChannel (activeOutputs, 1), std::memory_order_release);
+
     captureRing.markDiscontinuity();
     remotePlayoutRing.requestClear();
     sampleRate.store (device->getCurrentSampleRate(), std::memory_order_relaxed);
@@ -697,6 +879,10 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 void AudioEngine::audioDeviceStopped()
 {
     remotePlayoutRing.requestClear();
+    captureInputChannel0.store (-1, std::memory_order_release);
+    captureInputChannel1.store (-1, std::memory_order_release);
+    playoutOutputChannel0.store (-1, std::memory_order_release);
+    playoutOutputChannel1.store (-1, std::memory_order_release);
     sampleRate.store (0.0, std::memory_order_relaxed);
     blockSize.store (0, std::memory_order_relaxed);
     inputPeak.store (0.0f, std::memory_order_relaxed);
@@ -721,15 +907,33 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
 {
     juce::ignoreUnused (context);
 
-    captureRing.push (inputChannelData, totalNumInputChannels, numSamples);
+    const std::array<int, CaptureRing::channelCount> inputChannels {
+        captureInputChannel0.load (std::memory_order_acquire),
+        captureInputChannel1.load (std::memory_order_acquire),
+    };
+    const std::array<int, RemotePlayoutRing::channelCount> outputChannels {
+        playoutOutputChannel0.load (std::memory_order_acquire),
+        playoutOutputChannel1.load (std::memory_order_acquire),
+    };
+    std::array<const float*, CaptureRing::channelCount> selectedInputs {};
+
+    for (int channel = 0; channel < CaptureRing::channelCount; ++channel)
+    {
+        const auto physicalChannel = inputChannels[static_cast<std::size_t> (channel)];
+        if (inputChannelData != nullptr && physicalChannel >= 0
+            && physicalChannel < totalNumInputChannels)
+        {
+            selectedInputs[static_cast<std::size_t> (channel)] = inputChannelData[physicalChannel];
+        }
+    }
+
+    captureRing.push (selectedInputs.data(), static_cast<int> (selectedInputs.size()), numSamples);
     outputSampleSequence.fetch_add (static_cast<std::uint64_t> (juce::jmax (0, numSamples)),
                                     std::memory_order_release);
 
     auto inputMax = 0.0f;
-    for (int channel = 0; channel < totalNumInputChannels; ++channel)
+    for (const auto* input : selectedInputs)
     {
-        const auto* input = inputChannelData != nullptr ? inputChannelData[channel] : nullptr;
-
         if (input == nullptr)
             continue;
 
@@ -748,18 +952,33 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
         if (output == nullptr)
             continue;
 
-        const auto* input = (inputChannelData != nullptr && channel < totalNumInputChannels)
-                          ? inputChannelData[channel]
-                          : nullptr;
-
-        if (input == nullptr || gain <= 0.0f)
-            juce::FloatVectorOperations::clear (output, numSamples);
-        else
-            for (int sample = 0; sample < numSamples; ++sample)
-                output[sample] = input[sample] * gain;
+        juce::FloatVectorOperations::clear (output, numSamples);
     }
 
-    remotePlayoutRing.mixInto (outputChannelData, totalNumOutputChannels, numSamples);
+    if (gain > 0.0f)
+    {
+        for (int channel = 0; channel < RemotePlayoutRing::channelCount; ++channel)
+        {
+            const auto physicalChannel = outputChannels[static_cast<std::size_t> (channel)];
+            auto* output = outputChannelData != nullptr && physicalChannel >= 0
+                         && physicalChannel < totalNumOutputChannels
+                         ? outputChannelData[physicalChannel]
+                         : nullptr;
+            const auto* input = selectedInputs[static_cast<std::size_t> (channel)];
+
+            if (output == nullptr || input == nullptr)
+                continue;
+
+            for (int sample = 0; sample < numSamples; ++sample)
+                output[sample] = input[sample] * gain;
+        }
+    }
+
+    remotePlayoutRing.mixInto (outputChannelData,
+                               totalNumOutputChannels,
+                               numSamples,
+                               outputChannels[0],
+                               outputChannels[1]);
 
     auto outputMax = 0.0f;
     for (int channel = 0; channel < totalNumOutputChannels; ++channel)

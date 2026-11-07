@@ -417,6 +417,58 @@
         border-top: 1px solid var(--line);
       }
 
+      .hardware-rack {
+        display: grid;
+        gap: 10px;
+      }
+
+      .hardware-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .hardware-heading .field-label {
+        margin: 0;
+      }
+
+      .hardware-state {
+        min-width: 0;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 800;
+        letter-spacing: 0.09em;
+        overflow: hidden;
+        text-align: right;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .hardware-state.is-ready { color: var(--lime); }
+      .hardware-state.is-pending { color: var(--amber); }
+      .hardware-state.is-error { color: var(--coral); }
+
+      .hardware-grid {
+        display: grid;
+        gap: 8px;
+      }
+
+      .hardware-grid.is-paired {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .hardware-field {
+        min-width: 0;
+      }
+
+      .hardware-field .field-label {
+        margin-bottom: 5px;
+        font-size: 8px;
+      }
+
       .device-select {
         height: 37px;
         padding: 0 34px 0 10px;
@@ -433,6 +485,17 @@
         font-size: 12px;
       }
 
+      .device-select:disabled {
+        cursor: not-allowed;
+        border-color: var(--line);
+        color: var(--dim);
+      }
+
+      .device-select option {
+        color: var(--text);
+        background: #071011;
+      }
+
       .device-meta {
         display: flex;
         justify-content: space-between;
@@ -443,6 +506,68 @@
       }
 
       .device-meta strong { color: var(--cyan); font-weight: 600; }
+
+      .device-note {
+        min-height: 1.2em;
+        margin: -1px 0 0;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        line-height: 1.45;
+      }
+
+      .camera-device {
+        padding-top: 15px;
+        border-top: 1px solid var(--line);
+      }
+
+      .camera-controls {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: end;
+      }
+
+      .camera-controls .hardware-field .field-label {
+        margin-bottom: 5px;
+      }
+
+      .device-action {
+        min-width: 78px;
+        height: 37px;
+        padding: 0 10px;
+        border: 1px solid rgba(136, 231, 220, 0.48);
+        border-radius: 0;
+        color: var(--cyan);
+        background: rgba(136, 231, 220, 0.05);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+      }
+
+      .device-action:hover:not(:disabled) {
+        border-color: var(--lime);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.08);
+      }
+
+      .device-action[aria-pressed="true"] {
+        border-color: rgba(199, 250, 76, 0.58);
+        color: #142000;
+        background: var(--lime);
+      }
+
+      .device-action:disabled {
+        cursor: not-allowed;
+        border-color: var(--line);
+        color: var(--dim);
+        background: transparent;
+      }
 
       .input-section {
         display: grid;
@@ -1909,7 +2034,15 @@
         .primary-button { height: 35px; }
         .room-status { font-size: 10px; }
         .audio-device,
-        .input-section { padding-top: 10px; }
+        .input-section,
+        .camera-device { padding-top: 10px; }
+        .hardware-rack { gap: 7px; }
+        .hardware-grid { gap: 6px; }
+        .hardware-field .field-label { margin-bottom: 4px; }
+        .device-select,
+        .device-action { height: 32px; }
+        .device-action { min-width: 67px; padding: 0 8px; font-size: 8px; }
+        .device-note { font-size: 7px; }
         .device-meta { margin-top: 6px; }
         .monitor-control { gap: 5px; }
 
@@ -2109,6 +2242,9 @@
         .header-join-button { min-width: 48px; padding: 0 7px; }
         .connection-pill { display: none; }
         .input-section { grid-template-columns: 1fr 75px; }
+        .hardware-grid.is-paired { grid-template-columns: 1fr; }
+        .camera-controls { grid-template-columns: 1fr; }
+        .camera-controls .device-action { width: 100%; }
         .transport-focus { grid-template-columns: 1fr; }
         .transport-ring { width: min(66vw, 208px); }
         .transport-data { grid-template-columns: 1fr 1fr; }
@@ -2168,16 +2304,57 @@
           </header>
 
           <div class="control-content">
-            <div class="audio-device">
-              <label class="field-label" for="audioDevice">Audio device</label>
-              <select class="device-select" id="audioDevice" disabled>
-                <option value="" selected>Awaiting native audio device</option>
-              </select>
+            <section class="audio-device hardware-rack" id="audioHardwareRack" aria-labelledby="audioHardwareLabel">
+              <div class="hardware-heading">
+                <span class="field-label" id="audioHardwareLabel">Audio hardware</span>
+                <strong class="hardware-state" id="audioHardwareState">AWAITING NATIVE</strong>
+              </div>
+
+              <div class="hardware-grid">
+                <div class="hardware-field">
+                  <label class="field-label" for="audioDriver">Driver</label>
+                  <select class="device-select" id="audioDriver" disabled>
+                    <option value="" selected>Awaiting native drivers</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="hardware-grid is-paired">
+                <div class="hardware-field">
+                  <label class="field-label" for="audioInputDevice">Input device</label>
+                  <select class="device-select" id="audioInputDevice" disabled>
+                    <option value="" selected>Awaiting native inputs</option>
+                  </select>
+                </div>
+                <div class="hardware-field">
+                  <label class="field-label" for="audioOutputDevice">Output device</label>
+                  <select class="device-select" id="audioOutputDevice" disabled>
+                    <option value="" selected>Awaiting native outputs</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="hardware-grid is-paired">
+                <div class="hardware-field">
+                  <label class="field-label" for="audioInputChannels">Input channels</label>
+                  <select class="device-select" id="audioInputChannels" disabled>
+                    <option value="" selected>Awaiting device channels</option>
+                  </select>
+                </div>
+                <div class="hardware-field">
+                  <label class="field-label" for="audioOutputChannels">Output channels</label>
+                  <select class="device-select" id="audioOutputChannels" disabled>
+                    <option value="" selected>Awaiting device channels</option>
+                  </select>
+                </div>
+              </div>
+
               <div class="device-meta">
                 <span><strong id="sampleRate">—</strong> / <span id="blockSize">—</span> samples</span>
                 <span id="deviceState">UNKNOWN</span>
               </div>
-            </div>
+              <p class="device-note" id="audioHardwareDetail" aria-live="polite">Waiting for native audio hardware.</p>
+            </section>
 
             <div class="input-section">
               <div>
@@ -2193,15 +2370,30 @@
               <div class="monitor-control">
                 <button class="switch" id="monitorToggle" type="button" aria-pressed="false" aria-label="Toggle local monitor"></button>
                 <span class="switch-label">LOCAL MON</span>
-                <button class="switch" id="cameraToggle" type="button" aria-pressed="false" aria-label="Start synchronized camera capture"></button>
-                <span class="switch-label">CAMERA A/V</span>
               </div>
             </div>
+
+            <section class="camera-device hardware-rack" id="cameraHardwareRack" aria-labelledby="cameraHardwareLabel">
+              <div class="hardware-heading">
+                <span class="field-label" id="cameraHardwareLabel">Camera capture</span>
+                <strong class="hardware-state" id="cameraHardwareState">AWAITING NATIVE</strong>
+              </div>
+              <div class="camera-controls">
+                <div class="hardware-field">
+                  <label class="field-label" for="cameraDevice">Camera</label>
+                  <select class="device-select" id="cameraDevice" disabled>
+                    <option value="" selected>Awaiting native cameras</option>
+                  </select>
+                </div>
+                <button class="device-action" id="cameraToggle" type="button" aria-pressed="false" disabled>Start</button>
+              </div>
+              <p class="device-note" id="cameraHardwareDetail" aria-live="polite">Choose a native camera before starting capture.</p>
+            </section>
 
             <div class="local-channel-slate" id="localChannelSlate" aria-live="polite">
               <span>Local A/V channel</span>
               <strong id="localChannelState">CAMERA CAPTURE OFF</strong>
-              <small id="localChannelHint">Native ASIO input remains active independently.</small>
+              <small id="localChannelHint">Native audio capture remains active independently.</small>
             </div>
           </div>
         </section>
@@ -2374,7 +2566,6 @@
           joined: false,
           joinRequested: false,
           monitor: false,
-          cameraEnabled: false,
           room: "",
           tempo: null,
           bpi: null,
@@ -2385,6 +2576,20 @@
           pendingTiming: null,
           videoInterval: null,
           audioSignature: "",
+          audioStatus: null,
+          audioCatalog: null,
+          audioConfigPending: false,
+          audioHardwareError: "",
+          audioRequestSequence: 0,
+          cameraDevices: [],
+          cameraSelectedSymbolicLink: "",
+          cameraRequested: false,
+          cameraRunning: false,
+          cameraPending: false,
+          cameraPendingTarget: false,
+          cameraHardwareError: "",
+          cameraDetail: "",
+          cameraRequestSequence: 0,
           toastTimer: 0
         };
 
@@ -2397,9 +2602,20 @@
           topRoomName: document.getElementById("topRoomName"),
           monitorToggle: document.getElementById("monitorToggle"),
           cameraToggle: document.getElementById("cameraToggle"),
+          audioHardwareRack: document.getElementById("audioHardwareRack"),
+          audioHardwareState: document.getElementById("audioHardwareState"),
+          audioHardwareDetail: document.getElementById("audioHardwareDetail"),
+          audioDriver: document.getElementById("audioDriver"),
+          audioInputDevice: document.getElementById("audioInputDevice"),
+          audioOutputDevice: document.getElementById("audioOutputDevice"),
+          audioInputChannels: document.getElementById("audioInputChannels"),
+          audioOutputChannels: document.getElementById("audioOutputChannels"),
+          cameraHardwareRack: document.getElementById("cameraHardwareRack"),
+          cameraHardwareState: document.getElementById("cameraHardwareState"),
+          cameraHardwareDetail: document.getElementById("cameraHardwareDetail"),
+          cameraDevice: document.getElementById("cameraDevice"),
           localChannelState: document.getElementById("localChannelState"),
           localChannelHint: document.getElementById("localChannelHint"),
-          audioDevice: document.getElementById("audioDevice"),
           deviceState: document.getElementById("deviceState"),
           sampleRate: document.getElementById("sampleRate"),
           blockSize: document.getElementById("blockSize"),
@@ -2542,6 +2758,32 @@
               showToast("Native bridge unavailable.");
               return false;
             }
+          },
+          request: function (command, payload) {
+            try {
+              if (!window.ninjamNative || typeof window.ninjamNative.request !== "function") {
+                return Promise.reject(new Error("The native request bridge is unavailable."));
+              }
+              return Promise.resolve(window.ninjamNative.request(command, payload || {})).then(function (response) {
+                if (typeof response === "string") {
+                  try {
+                    response = JSON.parse(response);
+                  } catch (error) {
+                    throw new Error("The native companion returned an invalid response.");
+                  }
+                }
+                if (!response || typeof response !== "object") {
+                  throw new Error("The native companion returned no response.");
+                }
+                if (response.ok !== true) {
+                  throw new Error(typeof response.error === "string" && response.error
+                    ? response.error : "The native companion rejected this request.");
+                }
+                return response;
+              });
+            } catch (error) {
+              return Promise.reject(error);
+            }
           }
         };
 
@@ -2572,6 +2814,373 @@
           while (elements.eventFeed.children.length > 4) {
             elements.eventFeed.removeChild(elements.eventFeed.lastElementChild);
           }
+        }
+
+        function nativeText(value) {
+          return typeof value === "string" ? value.trim() : "";
+        }
+
+        function firstNativeText(source, names) {
+          if (!source || typeof source !== "object") { return ""; }
+          for (var index = 0; index < names.length; index += 1) {
+            var candidate = nativeText(source[names[index]]);
+            if (candidate) { return candidate; }
+          }
+          return "";
+        }
+
+        function nativeOptionList(values, idNames) {
+          if (!Array.isArray(values)) { return []; }
+          var seen = Object.create(null);
+          var result = [];
+          values.forEach(function (value) {
+            var id = "";
+            var label = "";
+            if (typeof value === "string") {
+              id = value.trim();
+              label = id;
+            } else if (value && typeof value === "object") {
+              id = firstNativeText(value, idNames || ["id", "value", "name"]);
+              label = firstNativeText(value, ["label", "name", "displayName", "description"]);
+              if (!label) { label = id; }
+            }
+            if (!id || seen[id]) { return; }
+            seen[id] = true;
+            result.push({ id: id, label: label || id });
+          });
+          return result;
+        }
+
+        function setHardwareState(element, label, kind) {
+          if (!element) { return; }
+          element.textContent = label;
+          element.classList.toggle("is-ready", kind === "ready");
+          element.classList.toggle("is-pending", kind === "pending");
+          element.classList.toggle("is-error", kind === "error");
+        }
+
+        function setNativeSelectOptions(element, options, selectedValue, emptyLabel, enabled) {
+          if (!element) { return; }
+          var selected = nativeText(selectedValue);
+          element.textContent = "";
+
+          if (!options.length) {
+            var empty = document.createElement("option");
+            empty.value = "";
+            empty.selected = true;
+            empty.textContent = emptyLabel;
+            element.appendChild(empty);
+            element.disabled = true;
+            element.setAttribute("aria-busy", "false");
+            return;
+          }
+
+          var selectedIsAvailable = options.some(function (option) { return option.id === selected; });
+          if (!selectedIsAvailable) {
+            var prompt = document.createElement("option");
+            prompt.value = "";
+            prompt.disabled = true;
+            prompt.selected = true;
+            prompt.textContent = selected ? "Native selection unavailable" : "Choose a native option";
+            element.appendChild(prompt);
+          }
+
+          options.forEach(function (item) {
+            var option = document.createElement("option");
+            option.value = item.id;
+            option.textContent = item.label;
+            option.selected = selectedIsAvailable && item.id === selected;
+            element.appendChild(option);
+          });
+
+          element.disabled = !enabled;
+          element.setAttribute("aria-busy", enabled ? "false" : "true");
+        }
+
+        function catalogTypeForSelection(catalog, selectedType) {
+          var types = catalog && Array.isArray(catalog.types) ? catalog.types : [];
+          var selected = nativeText(selectedType);
+          for (var index = 0; index < types.length; index += 1) {
+            var type = types[index];
+            if (type && nativeText(type.name) === selected) { return type; }
+          }
+          return null;
+        }
+
+        function renderAudioHardware() {
+          var catalog = appState.audioCatalog;
+          var status = appState.audioStatus || {};
+          var types = catalog && Array.isArray(catalog.types) ? catalog.types : [];
+          var selectedType = firstNativeText(catalog, ["selectedType"]) || nativeText(status.deviceType);
+          var selectedInput = firstNativeText(catalog, ["selectedInput"]) || nativeText(status.inputDevice);
+          var selectedOutput = firstNativeText(catalog, ["selectedOutput"]) || nativeText(status.outputDevice);
+          var selectedInputChannels = firstNativeText(catalog, ["selectedInputChannels"]) || nativeText(status.inputChannels);
+          var selectedOutputChannels = firstNativeText(catalog, ["selectedOutputChannels"]) || nativeText(status.outputChannels);
+          var activeType = catalogTypeForSelection(catalog, selectedType);
+          var typeOptions = nativeOptionList(types, ["name"]);
+          var inputOptions = nativeOptionList(activeType && activeType.inputs, ["id", "value", "name"]);
+          var outputOptions = nativeOptionList(activeType && activeType.outputs, ["id", "value", "name"]);
+          var inputChannelOptions = nativeOptionList(catalog && catalog.inputChannels, ["id", "value", "name"]);
+          var outputChannelOptions = nativeOptionList(catalog && catalog.outputChannels, ["id", "value", "name"]);
+          var readyForEditing = !appState.audioConfigPending && typeOptions.length > 0;
+
+          setNativeSelectOptions(elements.audioDriver, typeOptions, selectedType,
+                                 "Awaiting native drivers", readyForEditing);
+          setNativeSelectOptions(elements.audioInputDevice, inputOptions, selectedInput,
+                                 activeType ? "No native input device" : "Choose a driver first",
+                                 readyForEditing && inputOptions.length > 0);
+          setNativeSelectOptions(elements.audioOutputDevice, outputOptions, selectedOutput,
+                                 activeType ? "No native output device" : "Choose a driver first",
+                                 readyForEditing && outputOptions.length > 0);
+          setNativeSelectOptions(elements.audioInputChannels, inputChannelOptions, selectedInputChannels,
+                                 "No native input channels", readyForEditing && inputChannelOptions.length > 0);
+          setNativeSelectOptions(elements.audioOutputChannels, outputChannelOptions, selectedOutputChannels,
+                                 "No native output channels", readyForEditing && outputChannelOptions.length > 0);
+
+          if (appState.audioConfigPending) {
+            setHardwareState(elements.audioHardwareState, "APPLYING", "pending");
+            elements.audioHardwareDetail.textContent = "Applying the requested native driver, device, and channel route.";
+          } else if (appState.audioHardwareError) {
+            setHardwareState(elements.audioHardwareState, "NOT APPLIED", "error");
+            elements.audioHardwareDetail.textContent = appState.audioHardwareError;
+          } else if (!catalog) {
+            setHardwareState(elements.audioHardwareState, "QUERYING", "pending");
+            elements.audioHardwareDetail.textContent = "Waiting for the native driver and device list.";
+          } else if (typeOptions.length === 0) {
+            setHardwareState(elements.audioHardwareState, "NO DRIVERS", "error");
+            elements.audioHardwareDetail.textContent = "Windows did not report an audio driver through the native engine.";
+          } else if (status.running === true) {
+            var is48kHz = status.is48kHzCompatible !== false;
+            setHardwareState(elements.audioHardwareState, is48kHz ? "READY" : "48 KHZ REQUIRED",
+                             is48kHz ? "ready" : "error");
+            elements.audioHardwareDetail.textContent = is48kHz
+              ? "Native capture is running on the selected hardware route."
+              : "This route is active, but interval media requires a 48 kHz device clock.";
+          } else {
+            setHardwareState(elements.audioHardwareState, "OFFLINE", "error");
+            elements.audioHardwareDetail.textContent = nativeText(status.startupError)
+              || "Choose a native driver and device route to start audio.";
+          }
+        }
+
+        function applyAudioCatalog(payload) {
+          appState.audioCatalog = payload && typeof payload === "object" ? payload : null;
+          appState.audioHardwareError = "";
+          renderAudioHardware();
+        }
+
+        function refreshAudioHardware() {
+          var sequence = ++appState.audioRequestSequence;
+          appState.audioHardwareError = "";
+          if (!appState.audioConfigPending) {
+            setHardwareState(elements.audioHardwareState, "QUERYING", "pending");
+            elements.audioHardwareDetail.textContent = "Querying the native driver and device list.";
+          }
+          return bridge.request("device.list", {}).then(function (response) {
+            if (sequence !== appState.audioRequestSequence) { return response; }
+            if (response.state && response.state.audio) {
+              renderAudio(response.state.audio);
+            }
+            applyAudioCatalog(response.payload);
+            return response;
+          }).catch(function (error) {
+            if (sequence !== appState.audioRequestSequence) { return; }
+            appState.audioCatalog = null;
+            appState.audioHardwareError = error && error.message
+              ? error.message : "The native audio device list is unavailable.";
+            renderAudioHardware();
+          });
+        }
+
+        function requestAudioSelection(changedControl) {
+          if (appState.audioConfigPending) { return; }
+          var type = nativeText(elements.audioDriver.value);
+          if (!type) {
+            elements.audioHardwareDetail.textContent = "Choose a native driver before selecting a device.";
+            setHardwareState(elements.audioHardwareState, "SELECT DRIVER", "error");
+            return;
+          }
+
+          var payload = {
+            type: type,
+            input: changedControl === "driver" ? "" : nativeText(elements.audioInputDevice.value),
+            output: changedControl === "driver" ? "" : nativeText(elements.audioOutputDevice.value),
+            inputChannels: changedControl === "driver" ? "" : nativeText(elements.audioInputChannels.value),
+            outputChannels: changedControl === "driver" ? "" : nativeText(elements.audioOutputChannels.value)
+          };
+          var sequence = ++appState.audioRequestSequence;
+          appState.audioConfigPending = true;
+          appState.audioHardwareError = "";
+          renderAudioHardware();
+
+          bridge.request("device.select", payload).then(function (response) {
+            if (sequence !== appState.audioRequestSequence) { return; }
+            appState.audioConfigPending = false;
+            appState.audioHardwareError = "";
+            if (response.state && response.state.audio) {
+              renderAudio(response.state.audio);
+            }
+            showToast("Native audio hardware selection applied.");
+            refreshAudioHardware();
+          }).catch(function (error) {
+            if (sequence !== appState.audioRequestSequence) { return; }
+            appState.audioConfigPending = false;
+            appState.audioHardwareError = error && error.message
+              ? error.message : "The native audio device rejected this selection.";
+            renderAudioHardware();
+          });
+        }
+
+        function cameraOptions() {
+          return nativeOptionList(appState.cameraDevices, ["cameraSymbolicLink", "symbolicLink", "id", "value", "name"]);
+        }
+
+        function updateLocalCameraSlate() {
+          if (appState.cameraRunning) {
+            elements.localChannelState.textContent = "CAMERA CAPTURE ACTIVE";
+            elements.localChannelHint.textContent = appState.cameraDetail
+              || "Frames are entering the native interval capture pipeline.";
+          } else if (appState.cameraRequested) {
+            elements.localChannelState.textContent = "CAMERA START REQUESTED";
+            elements.localChannelHint.textContent = appState.cameraDetail
+              || "The native capture worker is preparing the selected camera.";
+          } else {
+            elements.localChannelState.textContent = "CAMERA CAPTURE OFF";
+            elements.localChannelHint.textContent = appState.cameraDetail
+              || "Native audio capture remains active independently.";
+          }
+        }
+
+        function renderCameraHardware() {
+          var options = cameraOptions();
+          var selected = appState.cameraSelectedSymbolicLink;
+          var captureActive = appState.cameraRunning || appState.cameraRequested;
+          var canChooseCamera = !appState.cameraPending && !captureActive && options.length > 0;
+          setNativeSelectOptions(elements.cameraDevice, options, selected,
+                                 "No native cameras found", canChooseCamera);
+          elements.cameraToggle.setAttribute("aria-pressed", String(appState.cameraRunning));
+          elements.cameraToggle.setAttribute("aria-label", appState.cameraRunning
+            ? "Stop synchronized camera capture" : "Start synchronized camera capture");
+          var canStopCamera = appState.cameraRunning || appState.cameraRequested;
+          var canStartCamera = appState.joined && !!selected;
+          elements.cameraToggle.disabled = appState.cameraPending
+            || (!canStopCamera && !canStartCamera);
+          elements.cameraToggle.textContent = appState.cameraPending
+            ? (appState.cameraPendingTarget ? "Starting" : "Stopping")
+            : (appState.cameraRunning || appState.cameraRequested ? "Stop" : "Start");
+
+          if (appState.cameraPending) {
+            setHardwareState(elements.cameraHardwareState,
+                             appState.cameraPendingTarget ? "STARTING" : "STOPPING", "pending");
+            elements.cameraHardwareDetail.textContent = "Waiting for the native camera worker to confirm the request.";
+          } else if (appState.cameraHardwareError) {
+            setHardwareState(elements.cameraHardwareState, "NOT STARTED", "error");
+            elements.cameraHardwareDetail.textContent = appState.cameraHardwareError;
+          } else if (appState.cameraRunning) {
+            setHardwareState(elements.cameraHardwareState, "CAPTURE ACTIVE", "ready");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "The selected camera is active in the native interval pipeline.";
+          } else if (appState.cameraRequested) {
+            setHardwareState(elements.cameraHardwareState, "REQUESTED", "pending");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "The selected camera is being prepared by the native worker.";
+          } else if (options.length === 0) {
+            setHardwareState(elements.cameraHardwareState, "NO CAMERA", "error");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "Windows did not report a camera to the native capture engine.";
+          } else if (!appState.joined) {
+            setHardwareState(elements.cameraHardwareState, "JOIN ROOM", "pending");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "Choose a camera now; join a room before synchronized interval capture can start.";
+          } else if (selected) {
+            setHardwareState(elements.cameraHardwareState, "READY", "ready");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "Selected for the next native capture request.";
+          } else {
+            setHardwareState(elements.cameraHardwareState, "SELECT CAMERA", "pending");
+            elements.cameraHardwareDetail.textContent = appState.cameraDetail
+              || "Choose a native camera before starting synchronized capture.";
+          }
+          updateLocalCameraSlate();
+        }
+
+        function applyCameraCaptureStatus(payload) {
+          payload = payload || {};
+          var hasNativeState = typeof payload.requested === "boolean" || typeof payload.running === "boolean";
+          if (typeof payload.requested === "boolean") { appState.cameraRequested = payload.requested; }
+          if (typeof payload.running === "boolean") { appState.cameraRunning = payload.running; }
+          var selected = firstNativeText(payload, ["cameraSymbolicLink", "selectedCameraSymbolicLink", "cameraId"]);
+          if (selected) { appState.cameraSelectedSymbolicLink = selected; }
+          if (nativeText(payload.detail)) { appState.cameraDetail = nativeText(payload.detail); }
+          if (hasNativeState) { appState.cameraPending = false; }
+          renderCameraHardware();
+        }
+
+        function refreshCameraDevices() {
+          appState.cameraHardwareError = "";
+          setHardwareState(elements.cameraHardwareState, "QUERYING", "pending");
+          elements.cameraHardwareDetail.textContent = "Querying native cameras.";
+          return bridge.request("video.devices", {}).then(function (response) {
+            var payload = response.payload && typeof response.payload === "object" ? response.payload : {};
+            appState.cameraDevices = Array.isArray(payload.devices) ? payload.devices : [];
+            appState.cameraHardwareError = "";
+            if (response.state && response.state.video) {
+              applyCameraCaptureStatus(response.state.video);
+            } else {
+              renderCameraHardware();
+            }
+            return response;
+          }).catch(function (error) {
+            appState.cameraDevices = [];
+            appState.cameraPending = false;
+            appState.cameraHardwareError = error && error.message
+              ? error.message : "The native camera list is unavailable.";
+            renderCameraHardware();
+          });
+        }
+
+        function requestCameraToggle() {
+          if (appState.cameraPending) { return; }
+          var shouldStart = !(appState.cameraRunning || appState.cameraRequested);
+          var selected = nativeText(appState.cameraSelectedSymbolicLink);
+          if (shouldStart && !appState.joined) {
+            setHardwareState(elements.cameraHardwareState, "JOIN ROOM", "error");
+            elements.cameraHardwareDetail.textContent = "Join a room before synchronized interval capture can start.";
+            return;
+          }
+          if (shouldStart && !selected) {
+            setHardwareState(elements.cameraHardwareState, "SELECT CAMERA", "error");
+            elements.cameraHardwareDetail.textContent = "Choose a native camera before starting capture.";
+            return;
+          }
+
+          var sequence = ++appState.cameraRequestSequence;
+          appState.cameraPending = true;
+          appState.cameraPendingTarget = shouldStart;
+          appState.cameraHardwareError = "";
+          renderCameraHardware();
+          bridge.request(shouldStart ? "video.start" : "video.stop",
+                         shouldStart ? { cameraSymbolicLink: selected } : {}).then(function (response) {
+            if (sequence !== appState.cameraRequestSequence) { return; }
+            appState.cameraPending = false;
+            appState.cameraHardwareError = "";
+            if (response.state && response.state.video) {
+              applyCameraCaptureStatus(response.state.video);
+            } else {
+              var responsePayload = response.payload && typeof response.payload === "object" ? response.payload : {};
+              if (typeof responsePayload.requested === "boolean") {
+                appState.cameraRequested = responsePayload.requested;
+              }
+              if (nativeText(responsePayload.detail)) { appState.cameraDetail = nativeText(responsePayload.detail); }
+              renderCameraHardware();
+            }
+          }).catch(function (error) {
+            if (sequence !== appState.cameraRequestSequence) { return; }
+            appState.cameraPending = false;
+            appState.cameraHardwareError = error && error.message
+              ? error.message : "The native camera request was not accepted.";
+            renderCameraHardware();
+          });
         }
 
         function renderBeats(progress) {
@@ -2717,34 +3326,17 @@
             setIntervalVideo({ clear: true });
           }
 
+          // Camera discovery is available offline, but capture is tied to an
+          // authoritative BPM/BPI room clock. Keep its action state aligned
+          // with each native room transition.
+          renderCameraHardware();
+
           if (source === "native" && changed) {
             if (appState.joined) {
               logEvent("native room connection established");
             } else if (!appState.joinRequested) {
               logEvent("native room connection closed");
             }
-          }
-        }
-
-        function setCameraEnabled(enabled, source) {
-          appState.cameraEnabled = !!enabled;
-          elements.cameraToggle.setAttribute("aria-pressed", String(appState.cameraEnabled));
-          elements.cameraToggle.setAttribute(
-            "aria-label",
-            appState.cameraEnabled ? "Stop synchronized camera capture" : "Start synchronized camera capture"
-          );
-          if (elements.localChannelState) {
-            elements.localChannelState.textContent = appState.cameraEnabled
-              ? "CAMERA CAPTURE ARMED"
-              : "CAMERA CAPTURE OFF";
-          }
-          if (elements.localChannelHint) {
-            elements.localChannelHint.textContent = appState.cameraEnabled
-              ? "Frames are collected for the next native interval when available."
-              : "Native ASIO input remains active independently.";
-          }
-          if (source !== "native") {
-            bridge.send(appState.cameraEnabled ? "video.start" : "video.stop", {});
           }
         }
 
@@ -2861,24 +3453,18 @@
 
         function renderAudio(payload) {
           payload = payload || {};
+          appState.audioStatus = payload;
           var running = payload.running === true;
           var sampleRate = Number(payload.sampleRate);
           var blockSize = Number(payload.blockSize);
           var type = typeof payload.deviceType === "string" ? payload.deviceType.trim() : "";
           var input = typeof payload.inputDevice === "string" ? payload.inputDevice.trim() : "";
           var output = typeof payload.outputDevice === "string" ? payload.outputDevice.trim() : "";
-          var name = input || output || type || "Native audio device unavailable";
-          var signature = [running, name, sampleRate, blockSize, payload.is48kHzCompatible].join("\u001f");
+          var signature = [running, type, input, output, sampleRate, blockSize, payload.is48kHzCompatible,
+                           payload.inputChannels, payload.outputChannels, payload.startupError].join("\u001f");
 
           if (signature !== appState.audioSignature) {
             appState.audioSignature = signature;
-            elements.audioDevice.textContent = "";
-            var option = document.createElement("option");
-            option.value = "";
-            option.selected = true;
-            option.textContent = name;
-            elements.audioDevice.appendChild(option);
-            elements.audioDevice.disabled = true;
             elements.sampleRate.textContent = Number.isFinite(sampleRate) && sampleRate > 0
               ? (sampleRate / 1000).toFixed(1) + " kHz" : "—";
             elements.blockSize.textContent = Number.isFinite(blockSize) && blockSize > 0
@@ -2888,6 +3474,8 @@
               : "UNAVAILABLE";
             elements.deviceState.style.color = running ? "var(--lime)" : "var(--coral)";
           }
+
+          renderAudioHardware();
 
           if (typeof payload.localMonitorGain === "number") {
             appState.monitor = payload.localMonitorGain > 0.0001;
@@ -3260,10 +3848,8 @@
             } else if (type === "intervalVideo" || type === "video" || type === "videoState") {
               setIntervalVideo(payload);
             } else if (type === "videoCapture") {
-              if (typeof payload.requested === "boolean") {
-                setCameraEnabled(payload.requested, "native");
-              }
-              if (payload.detail && payload.requested) {
+              applyCameraCaptureStatus(payload);
+              if (payload.detail && (payload.requested || payload.running)) {
                 elements.videoSourceHint.textContent = payload.detail;
               }
             } else if (type === "audio") {
@@ -3293,6 +3879,8 @@
         renderMeter(null);
         renderPeers([], "");
         renderNoRemoteVideo();
+        renderAudioHardware();
+        renderCameraHardware();
 
         elements.joinButton.addEventListener("click", function () {
           if (appState.joined || appState.joinRequested) {
@@ -3325,10 +3913,36 @@
         });
 
         elements.cameraToggle.addEventListener("click", function () {
-          setCameraEnabled(!appState.cameraEnabled);
-          showToast(appState.cameraEnabled
-            ? "Camera request sent to the native companion."
-            : "Camera stop request sent to the native companion.");
+          requestCameraToggle();
+        });
+
+        elements.cameraDevice.addEventListener("change", function () {
+          appState.cameraSelectedSymbolicLink = nativeText(elements.cameraDevice.value);
+          appState.cameraHardwareError = "";
+          appState.cameraDetail = appState.cameraSelectedSymbolicLink
+            ? "Selected for the next native capture request."
+            : "Choose a native camera before starting synchronized capture.";
+          renderCameraHardware();
+        });
+
+        elements.audioDriver.addEventListener("change", function () {
+          requestAudioSelection("driver");
+        });
+
+        elements.audioInputDevice.addEventListener("change", function () {
+          requestAudioSelection("input");
+        });
+
+        elements.audioOutputDevice.addEventListener("change", function () {
+          requestAudioSelection("output");
+        });
+
+        elements.audioInputChannels.addEventListener("change", function () {
+          requestAudioSelection("inputChannels");
+        });
+
+        elements.audioOutputChannels.addEventListener("change", function () {
+          requestAudioSelection("outputChannels");
         });
 
         elements.tempoForm.addEventListener("submit", function (event) {
@@ -3385,8 +3999,11 @@
         });
 
         document.getElementById("settingsButton").addEventListener("click", function () {
-          bridge.send("ui.openSettings", {});
-          showToast("Settings request sent to the native companion.");
+          elements.audioHardwareRack.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          if (!elements.audioDriver.disabled) {
+            elements.audioDriver.focus();
+          }
+          showToast("Audio driver, device, and camera controls are in Your Channel.");
         });
 
         elements.stateAction.addEventListener("click", function () {
@@ -3410,6 +4027,24 @@
             window.NinjamCompanion.receive(type, payload);
           });
         }
+
+        function requestNativeHardwareWhenReady(attempt) {
+          if (!window.ninjamNative || typeof window.ninjamNative.request !== "function") {
+            if (attempt < 20) {
+              window.setTimeout(function () { requestNativeHardwareWhenReady(attempt + 1); }, 100);
+              return;
+            }
+            setHardwareState(elements.audioHardwareState, "UNAVAILABLE", "error");
+            elements.audioHardwareDetail.textContent = "The native request bridge did not become available.";
+            setHardwareState(elements.cameraHardwareState, "UNAVAILABLE", "error");
+            elements.cameraHardwareDetail.textContent = "The native request bridge did not become available.";
+            return;
+          }
+          refreshAudioHardware();
+          refreshCameraDevices();
+        }
+
+        requestNativeHardwareWhenReady(0);
 
       }());
     </script>

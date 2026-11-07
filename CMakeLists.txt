@@ -119,6 +119,8 @@ juce_add_gui_app(NINJAMCompanion
     COMPANY_NAME "JamJar"
     PRODUCT_NAME "JamJar"
     BUNDLE_ID "com.ninjamp2p.companion"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-256.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png"
     NEEDS_WEBVIEW2 TRUE)
 
 target_sources(NINJAMCompanion

@@ -234,13 +234,43 @@ juce::WebBrowserComponent::Options WebViewHost::makeOptions (
     window.setTimeout(installNinjamNativeBridge, 0);
     return;
   }
-  window.ninjamNative = {
-    send: function (command, payload) {
-      window.__JUCE__.backend.emitEvent('ninjam-command', {
-        method: command,
-        payload: payload || {}
-      });
+  var backend = window.__JUCE__.backend;
+  var nextRequestId = 1;
+  var pendingRequests = Object.create(null);
+
+  // JUCE native functions are Promise based. Keeping the small adapter here
+  // avoids exposing the generic JUCE helper module to the application page,
+  // while allowing device enumeration and hardware-start errors to reach the
+  // page that initiated the action.
+  backend.addEventListener('__juce__complete', function (event) {
+    if (!event || !Object.prototype.hasOwnProperty.call(pendingRequests, event.promiseId)) {
+      return;
     }
+
+    var resolve = pendingRequests[event.promiseId];
+    delete pendingRequests[event.promiseId];
+    resolve(event.result || { ok: false, error: 'The native companion returned an empty response.' });
+  });
+
+  function request(command, payload) {
+    return new Promise(function (resolve) {
+      var requestId = nextRequestId++;
+      pendingRequests[requestId] = resolve;
+      backend.emitEvent('__juce__invoke', {
+        name: 'ninjamDispatch',
+        params: [{ method: command, payload: payload || {} }],
+        resultId: requestId
+      });
+    });
+  }
+
+  window.ninjamNative = {
+    // Retain the original one-way surface for existing room/mix controls.
+    // A caller that needs the command result can use request() below.
+    send: function (command, payload) {
+      return request(command, payload);
+    },
+    request: request
   };
   window.__JUCE__.backend.addEventListener('ninjam-event', function (event) {
     if (!event || !event.type || !window.NinjamCompanion ||
@@ -257,6 +287,21 @@ juce::WebBrowserComponent::Options WebViewHost::makeOptions (
         .withResourceProvider ([resourceProviderState] (const juce::String& path)
         {
             return resourceForPath (path, resourceProviderState);
+        })
+        .withNativeFunction ("ninjamDispatch", [&engine] (const juce::Array<juce::var>& arguments,
+                                                          juce::WebBrowserComponent::NativeFunctionCompletion complete)
+        {
+            if (arguments.size() != 1)
+            {
+                auto response = makeObject();
+                auto& object = objectFor (response);
+                object.setProperty ("ok", false);
+                object.setProperty ("error", "A native command requires exactly one request object.");
+                complete (response);
+                return;
+            }
+
+            complete (engine.dispatch (arguments[0]));
         })
         .withEventListener (commandEventId, [&engine] (juce::var request)
         {

@@ -79,7 +79,9 @@ public:
     juce::var listDevices();
     juce::Result selectDevice (const juce::String& deviceType,
                                const juce::String& inputDevice,
-                               const juce::String& outputDevice);
+                               const juce::String& outputDevice,
+                               const juce::String& inputChannelMask = {},
+                               const juce::String& outputChannelMask = {});
 
     void setLocalMonitorGain (float gain) noexcept;
     float getLocalMonitorGain() const noexcept;
@@ -206,7 +208,9 @@ private:
         WriteResult pushSilence (int numSamples) noexcept;
         void mixInto (float* const* output,
                       int outputChannels,
-                      int numSamples) noexcept;
+                      int numSamples,
+                      int firstOutputChannel,
+                      int secondOutputChannel) noexcept;
         void requestClear() noexcept;
         int getReadySamples() const noexcept;
         std::uint64_t getDroppedSamples() const noexcept;
@@ -264,6 +268,16 @@ private:
     std::atomic<std::uint64_t> outputSampleSequence { 0 };
     std::atomic<bool> is48kHzCompatible { false };
     std::atomic<int> deviceErrorCount { 0 };
+
+    // The device callback sees physical channel indices (with null entries
+    // for disabled channels), while the capture and remote-playout rings are
+    // intentionally stereo. These atomics map the two logical JamJar lanes
+    // to the user-selected physical device channels without allocating or
+    // locking on the real-time callback.
+    std::atomic<int> captureInputChannel0 { -1 };
+    std::atomic<int> captureInputChannel1 { -1 };
+    std::atomic<int> playoutOutputChannel0 { -1 };
+    std::atomic<int> playoutOutputChannel1 { -1 };
 };
 
 } // namespace ninjam
