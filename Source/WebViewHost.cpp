@@ -452,6 +452,29 @@ void WebViewHost::publishState()
     const auto* nativeVideo = childObject (*root, "video");
     const auto* nativeTransport = childObject (*root, "transport");
 
+    // Device discovery is native-owned and can happen before a WebView2
+    // document has installed its request/reply helper. Publish the cached
+    // catalogue through the same state channel that already drives room,
+    // meter, and capture state. Repeating it at a low rate prevents a missed
+    // first-navigation event from leaving every selector disabled forever.
+    const auto hardwareState = root->getProperty ("hardware");
+    if (const auto* hardware = hardwareState.getDynamicObject())
+    {
+        const auto revisionValue = static_cast<juce::int64> (hardware->getProperty ("revision"));
+        const auto revision = revisionValue > 0 ? static_cast<std::uint64_t> (revisionValue) : 0;
+        const auto nowMilliseconds = juce::Time::getCurrentTime().toMilliseconds();
+        constexpr auto republishIntervalMilliseconds = 1'000;
+
+        if (revision != lastPublishedHardwareRevision
+            || nowMilliseconds - lastHardwareCatalogPublishMilliseconds
+                   >= republishIntervalMilliseconds)
+        {
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("hardware", hardwareState));
+            lastPublishedHardwareRevision = revision;
+            lastHardwareCatalogPublishMilliseconds = nowMilliseconds;
+        }
+    }
+
     if (const auto* room = childObject (*root, "room"))
     {
         auto payload = makeObject();
@@ -665,6 +688,8 @@ void WebViewHost::pageFinishedLoading (const juce::String& url)
     // A navigation creates a fresh JS scheduler, so resend the current
     // prepared interval even if this host announced it before the reload.
     lastPublishedIntervalVideoGeneration = 0;
+    lastPublishedHardwareRevision = 0;
+    lastHardwareCatalogPublishMilliseconds = 0;
     publishState();
 
     auto payload = makeObject();

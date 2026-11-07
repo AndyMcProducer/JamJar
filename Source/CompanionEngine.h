@@ -73,6 +73,7 @@ private:
     juce::var handleRoomJoin (const juce::var& payload);
     juce::var handleRoomLeave();
     juce::var handleRoomScheduleTempo (const juce::var& payload);
+    juce::var handleHardwareRefresh();
     juce::var handleDeviceList();
     juce::var handleDeviceSelect (const juce::var& payload);
     juce::var handleMixSet (const juce::var& payload);
@@ -86,6 +87,11 @@ private:
     juce::var makeResponse (bool ok,
                             const juce::String& error = {},
                             const juce::var& payload = {});
+    [[nodiscard]] juce::var makeHardwareState() const;
+    void refreshAudioHardwareCatalog();
+#if NINJAM_HAS_OPUS_CODEC
+    void refreshCameraHardwareCatalog();
+#endif
 
     static juce::String stringProperty (const juce::var& object, const char* name);
     static double numberProperty (const juce::var& object, const char* name, double fallback);
@@ -123,6 +129,14 @@ private:
     juce::String startupError;
     juce::String lastNetworkError;
     juce::String lastNetworkDetail;
+    // Hardware catalogues are native-owned snapshots. The WebView receives
+    // them through the normal state-event channel rather than needing a
+    // one-shot Promise completion during its first navigation.
+    juce::var audioHardwareCatalog;
+    juce::var cameraHardwareCatalog;
+    juce::String audioHardwareError;
+    juce::String cameraHardwareError;
+    std::uint64_t hardwareRevision = 0;
     struct RoomPeer
     {
         juce::String id;

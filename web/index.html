@@ -2737,13 +2737,74 @@
           window.__ninjamNativeEventReceiverInstalled = true;
         }
 
+        /*
+          This adapter deliberately lives in the page, rather than depending
+          on a document-created user script. WebView2 can occasionally finish
+          its first navigation before an optional user script is installed.
+          The ordinary JUCE backend is still enough to make a native function
+          call, and keeping the request map here makes device controls work on
+          that first navigation as well as after reloads.
+        */
+        function ensureNativeRequestBridge() {
+          var backend = ensureNativeBackend();
+          if (!backend) { return null; }
+          if (window.__jamJarNativeRequestBridge &&
+              window.__jamJarNativeRequestBridge.backend === backend) {
+            return window.__jamJarNativeRequestBridge.request;
+          }
+
+          var nextRequestId = 1000000;
+          var pendingRequests = Object.create(null);
+
+          function settle(requestId, response) {
+            var pending = pendingRequests[requestId];
+            if (!pending) { return; }
+            window.clearTimeout(pending.timer);
+            delete pendingRequests[requestId];
+            pending.resolve(response);
+          }
+
+          backend.addEventListener("__juce__complete", function (event) {
+            if (!event) { return; }
+            settle(event.promiseId, event.result || {
+              ok: false,
+              error: "The native companion returned an empty response."
+            });
+          });
+
+          var request = function (command, payload) {
+            return new Promise(function (resolve) {
+              var requestId = nextRequestId++;
+              var timer = window.setTimeout(function () {
+                settle(requestId, {
+                  ok: false,
+                  error: "The native companion did not answer in time. Try the hardware controls again."
+                });
+              }, 4000);
+              pendingRequests[requestId] = { resolve: resolve, timer: timer };
+
+              try {
+                backend.emitEvent("__juce__invoke", {
+                  name: "ninjamDispatch",
+                  params: [{ method: command, payload: payload || {} }],
+                  resultId: requestId
+                });
+              } catch (error) {
+                settle(requestId, {
+                  ok: false,
+                  error: "The native companion request could not be sent."
+                });
+              }
+            });
+          };
+
+          window.__jamJarNativeRequestBridge = { backend: backend, request: request };
+          return request;
+        }
+
         var bridge = {
           send: function (command, payload) {
             try {
-              if (window.ninjamNative && typeof window.ninjamNative.send === "function") {
-                window.ninjamNative.send(command, payload || {});
-                return true;
-              }
               var backend = ensureNativeBackend();
               if (backend) {
                 backend.emitEvent("ninjam-command", {
@@ -2761,10 +2822,11 @@
           },
           request: function (command, payload) {
             try {
-              if (!window.ninjamNative || typeof window.ninjamNative.request !== "function") {
+              var nativeRequest = ensureNativeRequestBridge();
+              if (!nativeRequest) {
                 return Promise.reject(new Error("The native request bridge is unavailable."));
               }
-              return Promise.resolve(window.ninjamNative.request(command, payload || {})).then(function (response) {
+              return Promise.resolve(nativeRequest(command, payload || {})).then(function (response) {
                 if (typeof response === "string") {
                   try {
                     response = JSON.parse(response);
@@ -3138,6 +3200,22 @@
           if (nativeText(payload.detail)) { appState.cameraDetail = nativeText(payload.detail); }
           if (hasNativeState) { appState.cameraPending = false; }
           renderCameraHardware();
+        }
+
+        function applyNativeHardwareState(payload) {
+          payload = payload && typeof payload === "object" ? payload : {};
+
+          if (payload.audioCatalog && typeof payload.audioCatalog === "object") {
+            appState.audioCatalog = payload.audioCatalog;
+            appState.audioHardwareError = nativeText(payload.audioError);
+            renderAudioHardware();
+          }
+
+          if (Array.isArray(payload.cameraDevices)) {
+            appState.cameraDevices = payload.cameraDevices;
+            appState.cameraHardwareError = nativeText(payload.cameraError);
+            renderCameraHardware();
+          }
         }
 
         function refreshCameraDevices() {
@@ -3876,6 +3954,8 @@
               if (payload.detail && (payload.requested || payload.running)) {
                 elements.videoSourceHint.textContent = payload.detail;
               }
+            } else if (type === "hardware") {
+              applyNativeHardwareState(payload);
             } else if (type === "audio") {
               renderAudio(payload);
             } else if (type === "meter") {
@@ -4024,6 +4104,7 @@
 
         document.getElementById("settingsButton").addEventListener("click", function () {
           elements.audioHardwareRack.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          bridge.send("hardware.refresh", {});
           if (!elements.audioDriver.disabled) {
             elements.audioDriver.focus();
           }
@@ -4053,19 +4134,20 @@
         }
 
         function requestNativeHardwareWhenReady(attempt) {
-          if (!window.ninjamNative || typeof window.ninjamNative.request !== "function") {
+          // The native engine publishes cached hardware over the normal state
+          // event channel. This one-way refresh works even if WebView2 missed
+          // an optional document-created request bridge on first navigation.
+          if (!bridge.send("hardware.refresh", {})) {
             if (attempt < 20) {
               window.setTimeout(function () { requestNativeHardwareWhenReady(attempt + 1); }, 100);
               return;
             }
             setHardwareState(elements.audioHardwareState, "UNAVAILABLE", "error");
-            elements.audioHardwareDetail.textContent = "The native request bridge did not become available.";
+            elements.audioHardwareDetail.textContent = "The native hardware event channel did not become available.";
             setHardwareState(elements.cameraHardwareState, "UNAVAILABLE", "error");
-            elements.cameraHardwareDetail.textContent = "The native request bridge did not become available.";
+            elements.cameraHardwareDetail.textContent = "The native hardware event channel did not become available.";
             return;
           }
-          refreshAudioHardware();
-          refreshCameraDevices();
         }
 
         requestNativeHardwareWhenReady(0);

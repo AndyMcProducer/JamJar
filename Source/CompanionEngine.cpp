@@ -149,6 +149,14 @@ CompanionEngine::CompanionEngine()
 
     if (const auto result = audio.start(); result.failed())
         startupError = result.getErrorMessage();
+
+    // Populate native-owned snapshots before the first WebView navigation.
+    // The page receives these over the ordinary state channel, so a one-shot
+    // native-function completion cannot leave every hardware control disabled.
+    refreshAudioHardwareCatalog();
+#if NINJAM_HAS_OPUS_CODEC
+    refreshCameraHardwareCatalog();
+#endif
 }
 
 CompanionEngine::~CompanionEngine()
@@ -231,6 +239,9 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
 
     if (method == "room.scheduleTempo")
         return handleRoomScheduleTempo (payload);
+
+    if (method == "hardware.refresh")
+        return handleHardwareRefresh();
 
     if (method == "device.list")
         return handleDeviceList();
@@ -319,6 +330,7 @@ juce::var CompanionEngine::getState()
     if (startupError.isNotEmpty())
         audioObject.setProperty ("startupError", startupError);
     rootObject.setProperty ("audio", audioState);
+    rootObject.setProperty ("hardware", makeHardwareState());
 
     const auto nativeTransportStatus = transport.getStatus();
     auto transportState = makeObject();
@@ -512,7 +524,7 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("chat", chatState);
 
     juce::Array<juce::var> commands;
-    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "device.list", "device.select", "mix.set", "chat.send",
+    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "chat.send",
 #if NINJAM_HAS_OPUS_CODEC
                                   "video.start", "video.stop", "video.devices",
 #endif
@@ -744,9 +756,77 @@ juce::var CompanionEngine::handleRoomScheduleTempo (const juce::var& payload)
     return makeResponse (true, {}, accepted);
 }
 
+juce::var CompanionEngine::makeHardwareState() const
+{
+    auto state = makeObject();
+    auto& object = objectFor (state);
+    object.setProperty ("revision", static_cast<juce::int64> (hardwareRevision));
+    object.setProperty ("audioCatalog", audioHardwareCatalog);
+    object.setProperty ("audioError", audioHardwareError);
+    object.setProperty ("cameraDevices", cameraHardwareCatalog);
+    object.setProperty ("cameraError", cameraHardwareError);
+    return state;
+}
+
+void CompanionEngine::refreshAudioHardwareCatalog()
+{
+    // Scanning remains entirely native. This snapshot is small device metadata
+    // only; the page never receives an audio handle or a driver object.
+    audioHardwareCatalog = audio.listDevices();
+    ++hardwareRevision;
+}
+
+#if NINJAM_HAS_OPUS_CODEC
+
+void CompanionEngine::refreshCameraHardwareCatalog()
+{
+    std::vector<video::MediaFoundationCameraDevice> devices;
+    const auto result = video::CameraIntervalBridge::enumerateCameraDevices (devices);
+
+    juce::Array<juce::var> values;
+    if (result)
+    {
+        values.ensureStorageAllocated (static_cast<int> (devices.size()));
+        for (const auto& device : devices)
+        {
+            auto item = makeObject();
+            auto& object = objectFor (item);
+            object.setProperty ("cameraSymbolicLink", juce::String (device.symbolicLink.c_str()));
+            object.setProperty ("name", juce::String (device.friendlyName.c_str()));
+            values.add (item);
+        }
+        cameraHardwareError.clear();
+    }
+    else
+    {
+        cameraHardwareError = juce::String::fromUTF8 (
+            result.detail.empty() ? video::describeMediaFoundationVideoError (result.error)
+                                  : result.detail.c_str());
+    }
+
+    cameraHardwareCatalog = juce::var { values };
+    ++hardwareRevision;
+}
+
+#endif // NINJAM_HAS_OPUS_CODEC
+
+juce::var CompanionEngine::handleHardwareRefresh()
+{
+    refreshAudioHardwareCatalog();
+#if NINJAM_HAS_OPUS_CODEC
+    refreshCameraHardwareCatalog();
+#else
+    cameraHardwareCatalog = juce::var { juce::Array<juce::var> {} };
+    cameraHardwareError = "This build has no native camera capture bridge.";
+    ++hardwareRevision;
+#endif
+    return makeResponse (true, {}, makeHardwareState());
+}
+
 juce::var CompanionEngine::handleDeviceList()
 {
-    return makeResponse (true, {}, audio.listDevices());
+    refreshAudioHardwareCatalog();
+    return makeResponse (true, {}, audioHardwareCatalog);
 }
 
 juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
@@ -766,10 +846,16 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
                                                 inputChannels,
                                                 outputChannels);
         result.failed())
-        return makeResponse (false, result.getErrorMessage());
+    {
+        audioHardwareError = result.getErrorMessage();
+        refreshAudioHardwareCatalog();
+        return makeResponse (false, audioHardwareError);
+    }
 
     startupError.clear();
-    return makeResponse (true, {}, audio.listDevices());
+    audioHardwareError.clear();
+    refreshAudioHardwareCatalog();
+    return makeResponse (true, {}, audioHardwareCatalog);
 }
 
 juce::var CompanionEngine::handleMixSet (const juce::var& payload)
@@ -909,23 +995,12 @@ juce::var CompanionEngine::handleVideoStop()
 
 juce::var CompanionEngine::handleVideoDeviceList()
 {
-    std::vector<video::MediaFoundationCameraDevice> devices;
-    const auto result = video::CameraIntervalBridge::enumerateCameraDevices (devices);
-    if (! result)
-        return makeResponse (false, juce::String::fromUTF8 (result.detail.c_str()));
-
-    juce::Array<juce::var> values;
-    for (const auto& device : devices)
-    {
-        auto item = makeObject();
-        auto& object = objectFor (item);
-        object.setProperty ("cameraSymbolicLink", juce::String (device.symbolicLink.c_str()));
-        object.setProperty ("name", juce::String (device.friendlyName.c_str()));
-        values.add (item);
-    }
+    refreshCameraHardwareCatalog();
+    if (cameraHardwareError.isNotEmpty())
+        return makeResponse (false, cameraHardwareError);
 
     auto payload = makeObject();
-    objectFor (payload).setProperty ("devices", juce::var { values });
+    objectFor (payload).setProperty ("devices", cameraHardwareCatalog);
     return makeResponse (true, {}, payload);
 }
 

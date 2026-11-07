@@ -66,6 +66,8 @@ private:
     CompanionEngine& engine;
     std::shared_ptr<ResourceProviderState> resourceProviderState;
     std::uint64_t lastPublishedIntervalVideoGeneration = 0;
+    std::uint64_t lastPublishedHardwareRevision = 0;
+    std::int64_t lastHardwareCatalogPublishMilliseconds = 0;
 };
 
 } // namespace ninjam
