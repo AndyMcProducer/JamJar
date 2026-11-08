@@ -702,10 +702,8 @@ struct ActivationArray final
 }
 
 [[nodiscard]] bool configureCodecBitrate (IMFTransform& transform,
-                                           std::uint32_t targetBitrate,
-                                           bool& supportsForceKeyframe)
+                                           std::uint32_t targetBitrate)
 {
-    supportsForceKeyframe = false;
     ComPtr<ICodecAPI> codecApi;
     if (FAILED (transform.QueryInterface (IID_PPV_ARGS (&codecApi))))
         return false;
@@ -714,12 +712,29 @@ struct ActivationArray final
     bitrate.vt = VT_UI4;
     bitrate.ulVal = targetBitrate;
     (void) codecApi->SetValue (&CODECAPI_AVEncCommonMeanBitRate, &bitrate);
+    return true;
+}
 
-    supportsForceKeyframe = SUCCEEDED (
-        codecApi->IsSupported (&CODECAPI_AVEncVideoForceKeyFrame))
-        && SUCCEEDED (codecApi->IsModifiable (&CODECAPI_AVEncVideoForceKeyFrame));
+// The Microsoft H.264 MFT does not advertise per-frame keyframe mutability
+// until its input and output types are committed. Do not perform this check
+// beside the static bitrate setup above: at that point the exact same encoder
+// reports the property as unavailable even though SetValue succeeds while
+// running. A guarded SetValue probe is stronger than IsModifiable here: the
+// latter reports the setting as read-only on some in-box driver paths despite
+// accepting a per-frame force-keyframe request before ProcessInput.
+[[nodiscard]] bool supportsCodecKeyframeRequest (IMFTransform& transform)
+{
+    ComPtr<ICodecAPI> codecApi;
+    if (FAILED (transform.QueryInterface (IID_PPV_ARGS (&codecApi))))
+        return false;
 
-    return supportsForceKeyframe;
+    // `IsSupported` can be another early/driver-specific false negative. The
+    // actual request below is the only capability result that matters: an
+    // unsupported MFT safely rejects SetValue before any ProcessInput call.
+    VARIANT value {};
+    value.vt = VT_UI4;
+    value.ulVal = 1;
+    return SUCCEEDED (codecApi->SetValue (&CODECAPI_AVEncVideoForceKeyFrame, &value));
 }
 
 [[nodiscard]] HRESULT requestCodecKeyframe (IMFTransform& transform)
@@ -1493,14 +1508,19 @@ namespace
     // ICodecAPI settings such as bitrate/profile are static encoder
     // configuration. Apply them before committing the output type so the
     // Microsoft MFT evaluates one coherent H.264 format.
-    supportsKeyframeRequest = configureCodecBitrate (encoder,
-                                                      impl.settings.targetBitrateBitsPerSecond,
-                                                      supportsKeyframeRequest);
+    const auto codecApiAvailableBeforeTypes = configureCodecBitrate (
+        encoder, impl.settings.targetBitrateBitsPerSecond);
 
     if (FAILED (result = encoder.SetOutputType (0, outputType.Get(), 0))
         || FAILED (result = encoder.SetInputType (0, inputType.Get(), 0))
         || FAILED (result = encoder.GetOutputStreamInfo (0, &outputInfo)))
         return result;
+
+    // Older/vendor MFTs sometimes expose CodecAPI only after their media
+    // types are installed. The media type itself still carries the requested
+    // bitrate, so retrying the optional property here is safe.
+    if (! codecApiAvailableBeforeTypes)
+        (void) configureCodecBitrate (encoder, impl.settings.targetBitrateBitsPerSecond);
 
     // Some MFTs expose no sequence header until their first output. That is
     // normal, and extractAnnexBParameterSets() below covers the in-band case.
@@ -1511,6 +1531,10 @@ namespace
     encoder.ProcessMessage (MFT_MESSAGE_COMMAND_FLUSH, 0);
     encoder.ProcessMessage (MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     encoder.ProcessMessage (MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+    // Probe a real request only once streaming has begun. Its first IDR is
+    // harmless (the bridge waits for its own future boundary request), while
+    // proving this exact MFT can honour the per-frame request later.
+    supportsKeyframeRequest = supportsCodecKeyframeRequest (encoder);
     return S_OK;
 }
 
