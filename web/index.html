@@ -2871,6 +2871,7 @@
             width: 0,
             height: 0,
             frameRate: 0,
+            encoderKind: "none",
             previewFrameRate: 0
           },
           cameraRequestSequence: 0,
@@ -3714,6 +3715,7 @@
           var height = positiveCameraFormatValue(payload.height);
           var frameRate = positiveCameraFormatValue(payload.frameRate);
           var previewFrameRate = positiveCameraFormatValue(payload.previewFrameRate);
+          var encoderKind = nativeText(payload.encoderKind).toLowerCase();
 
           if (requestedWidth) { format.requestedWidth = requestedWidth; }
           if (requestedHeight) { format.requestedHeight = requestedHeight; }
@@ -3722,6 +3724,9 @@
           if (height) { format.height = height; }
           if (frameRate) { format.frameRate = frameRate; }
           if (previewFrameRate) { format.previewFrameRate = previewFrameRate; }
+          if (encoderKind === "hardware" || encoderKind === "software" || encoderKind === "none") {
+            format.encoderKind = encoderKind;
+          }
 
           if (typeof payload.gpuPreviewAvailable === "boolean") {
             gpuPreview.available = payload.gpuPreviewAvailable;
@@ -3766,6 +3771,9 @@
           var intervalRestriction = cameraIntervalRestriction(selected);
           var maximumSize = largestCameraResolution(availableModes);
           var maxReadout = maximumSize ? maximumSize.replace("x", " × ") : "";
+          var encoderDescription = format.encoderKind === "hardware"
+            ? "Hardware H.264 encoder"
+            : (format.encoderKind === "software" ? "Software H.264 fallback" : "H.264 encoder");
 
           setNativeSelectOptions(elements.cameraResolution, resolutionOptions, format.selectedSize,
                                  format.capabilitiesLoading ? "Reading native modes…" : "Choose a native resolution",
@@ -3782,7 +3790,7 @@
               : "Capture is stopping; format controls will unlock shortly.";
           } else if (appState.cameraRunning && actual) {
             setCameraFormatState("NEGOTIATED", "ready");
-            elements.cameraFormatDetail.textContent = "Native capture " + actual +
+            elements.cameraFormatDetail.textContent = "Native capture " + actual + "; " + encoderDescription +
               (format.previewFrameRate ? "; preview " + format.previewFrameRate + " FPS max." : ".") +
               " Stop capture to change it.";
           } else if (captureActive) {
@@ -4179,6 +4187,7 @@
             appState.cameraFormat.width = 0;
             appState.cameraFormat.height = 0;
             appState.cameraFormat.frameRate = 0;
+            appState.cameraFormat.encoderKind = "none";
             appState.cameraFormat.previewFrameRate = 0;
             appState.nativeGpuPreview.active = false;
             appState.nativeGpuPreview.frameRate = 0;

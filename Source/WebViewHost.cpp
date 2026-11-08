@@ -714,6 +714,7 @@ void WebViewHost::publishState()
         capture.setProperty ("width", nativeVideo->getProperty ("width"));
         capture.setProperty ("height", nativeVideo->getProperty ("height"));
         capture.setProperty ("frameRate", nativeVideo->getProperty ("frameRate"));
+        capture.setProperty ("encoderKind", nativeVideo->getProperty ("encoderKind"));
         capture.setProperty ("previewFrameRate", nativeVideo->getProperty ("previewFrameRate"));
         // Raw NV12 frames stay exclusively in Main's native D3D overlay.
         // The bundled page receives only the active/fallback mode so it can

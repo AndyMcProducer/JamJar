@@ -47,6 +47,18 @@ constexpr double maximumNativeOverlayScale = 8.0;
         && bounds.deviceScale <= maximumNativeOverlayScale;
 }
 
+[[nodiscard]] const char* encoderKindName (const video::H264EncoderKind kind) noexcept
+{
+    switch (kind)
+    {
+        case video::H264EncoderKind::hardware: return "hardware";
+        case video::H264EncoderKind::software: return "software";
+        case video::H264EncoderKind::none:     return "none";
+    }
+
+    return "none";
+}
+
 juce::var makeObject()
 {
     return juce::var { new juce::DynamicObject() };
@@ -686,6 +698,7 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("width", static_cast<int> (cameraStatus.width));
     videoObject.setProperty ("height", static_cast<int> (cameraStatus.height));
     videoObject.setProperty ("frameRate", static_cast<int> (cameraStatus.frameRate));
+    videoObject.setProperty ("encoderKind", encoderKindName (cameraStatus.encoderKind));
     videoObject.setProperty ("previewFrameRate",
                              static_cast<int> (cameraStatus.previewFrameRate));
     // The page receives only mode/metadata. The raw NV12 bytes are consumed
@@ -798,6 +811,7 @@ juce::var CompanionEngine::getState()
     }
 #else
     videoObject.setProperty ("available", false);
+    videoObject.setProperty ("encoderKind", "none");
     videoObject.setProperty ("gpuPreviewAvailable", false);
     videoObject.setProperty ("gpuPreviewActive", false);
     videoObject.setProperty ("gpuPreviewFrameRate", 0);

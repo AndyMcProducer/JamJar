@@ -34,6 +34,10 @@ int main (int argc, char* argv[])
     MediaFoundationVideoCaptureSettings capture;
     assert (capture.isValid());
 
+    MediaFoundationVideoCaptureStatus inactiveCapture;
+    assert (inactiveCapture.encoderKind == H264EncoderKind::none);
+    assert (! inactiveCapture.usingSynchronousEncoder);
+
     MediaFoundationCameraMode cameraMode { 1'280, 720, 30 };
     assert (cameraMode.isValid());
     cameraMode.width = 1'279; // NV12/H.264 dimensions must be even.

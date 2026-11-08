@@ -177,10 +177,25 @@ struct MediaFoundationVideoCaptureSettings
     [[nodiscard]] bool isValid() const noexcept;
 };
 
+// The capture path tries a Windows hardware H.264 MFT first. Hardware MFTs
+// are asynchronous, so a value of `hardware` means the event-driven encoder
+// pump has been configured and also proved it can accept boundary keyframe
+// requests. `software` is the established synchronous Media Foundation
+// fallback. The enum stays platform-neutral for UI/status consumers.
+enum class H264EncoderKind : std::uint8_t
+{
+    none,
+    hardware,
+    software,
+};
+
 struct MediaFoundationVideoCaptureStatus
 {
     bool running = false;
     bool keyframeRequestSupported = false;
+    H264EncoderKind encoderKind = H264EncoderKind::none;
+    // Retained for existing callers. It is true exactly when encoderKind is
+    // software; hardware MFTs always use the asynchronous event pump.
     bool usingSynchronousEncoder = false;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -240,10 +255,12 @@ struct MediaFoundationCaptureReadResult
 //   thread. The request applies to the next encoder input sample; callers must
 //   issue it slightly before a room interval boundary.
 //
-// The implementation intentionally selects synchronous H.264 MFTs. Async
-// hardware MFTs require an event-driven transform pump; accepting them here
-// would make timing and teardown less reliable. Drivers that expose a
-// synchronous MFT are usable, otherwise Windows' in-box encoder is selected.
+// Startup first attempts an asynchronous hardware H.264 MFT, using a bounded
+// NeedInput/HaveOutput pump on this same dedicated capture worker. It accepts
+// that path only after format and boundary-keyframe checks succeed; the
+// established synchronous software MFT is the automatic fallback. The bridge
+// still validates real random-access output before assigning an interval
+// boundary, so hardware latency never becomes a room-clock authority.
 class MediaFoundationH264Capture final
 {
 public:

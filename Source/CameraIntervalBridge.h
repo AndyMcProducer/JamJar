@@ -110,6 +110,10 @@ struct CameraIntervalBridgeStatus
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t frameRate = 0;
+    // The active H.264 implementation selected by Media Foundation after it
+    // has completed its start-time capability/keyframe checks. `none` means
+    // capture is inactive or failed before an encoder became usable.
+    H264EncoderKind encoderKind = H264EncoderKind::none;
     // An upper bound for native JPEG feedback. It is kept at or below the
     // negotiated source rate and does not affect interval H.264 capture.
     std::uint32_t previewFrameRate = 0;
@@ -210,6 +214,7 @@ private:
     std::atomic<std::uint32_t> captureWidth { 0 };
     std::atomic<std::uint32_t> captureHeight { 0 };
     std::atomic<std::uint32_t> captureFrameRate { 0 };
+    std::atomic<H264EncoderKind> encoderKind { H264EncoderKind::none };
     std::atomic<std::uint32_t> previewFrameRate { 0 };
     std::atomic<bool> gpuPreviewAvailable { false };
     std::atomic<bool> gpuPreviewActive { false };

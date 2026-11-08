@@ -130,6 +130,7 @@ bool CameraIntervalBridge::start (CameraIntervalBridgeSettings requestedSettings
         captureWidth.store (0, std::memory_order_release);
         captureHeight.store (0, std::memory_order_release);
         captureFrameRate.store (0, std::memory_order_release);
+        encoderKind.store (H264EncoderKind::none, std::memory_order_release);
         previewFrameRate.store (0, std::memory_order_release);
         gpuPreviewAvailable.store (settings.callbacks.submitGpuPreview != nullptr,
                                    std::memory_order_release);
@@ -197,6 +198,7 @@ void CameraIntervalBridge::stop()
     captureWidth.store (0, std::memory_order_release);
     captureHeight.store (0, std::memory_order_release);
     captureFrameRate.store (0, std::memory_order_release);
+    encoderKind.store (H264EncoderKind::none, std::memory_order_release);
     previewFrameRate.store (0, std::memory_order_release);
     gpuPreviewAvailable.store (false, std::memory_order_release);
     gpuPreviewActive.store (false, std::memory_order_release);
@@ -218,6 +220,7 @@ CameraIntervalBridgeStatus CameraIntervalBridge::getStatus() const
     status.width = captureWidth.load (std::memory_order_acquire);
     status.height = captureHeight.load (std::memory_order_acquire);
     status.frameRate = captureFrameRate.load (std::memory_order_acquire);
+    status.encoderKind = encoderKind.load (std::memory_order_acquire);
     status.previewFrameRate = previewFrameRate.load (std::memory_order_acquire);
     status.gpuPreviewAvailable = gpuPreviewAvailable.load (std::memory_order_acquire);
     status.gpuPreviewActive = gpuPreviewActive.load (std::memory_order_acquire);
@@ -355,7 +358,7 @@ void CameraIntervalBridge::captureLoop()
         {
             capture.stop();
             reportError (CameraIntervalBridgeError::captureStartFailed,
-                         "The selected synchronous H.264 encoder cannot force boundary keyframes.");
+                         "The selected H.264 encoder cannot force boundary keyframes.");
             return;
         }
 
@@ -365,6 +368,7 @@ void CameraIntervalBridge::captureLoop()
         captureWidth.store (captureStatus.width, std::memory_order_release);
         captureHeight.store (captureStatus.height, std::memory_order_release);
         captureFrameRate.store (captureStatus.frameRate, std::memory_order_release);
+        encoderKind.store (captureStatus.encoderKind, std::memory_order_release);
         previewFrameRate.store (captureSettings.localPreview.enabled
                                     ? std::min (captureSettings.localPreview.maxFrameRate,
                                                 captureStatus.frameRate)
@@ -399,6 +403,20 @@ void CameraIntervalBridge::captureLoop()
             updateBoundaryTarget (capture, nowBeforeRead);
 
             auto read = capture.readNext();
+            // A D3D-aware MFT may only reveal that it rejects system-memory
+            // input on the first source sample. MediaFoundationH264Capture
+            // can then safely retry that untouched sample with its software
+            // fallback, so refresh the externally visible backend here rather
+            // than leaving the WebView claiming GPU H.264 for the session.
+            const auto liveEncoderKind = capture.getStatus().encoderKind;
+            const auto previousEncoderKind = encoderKind.exchange (
+                liveEncoderKind, std::memory_order_acq_rel);
+            if (previousEncoderKind != liveEncoderKind)
+            {
+                reportDiagnostic (liveEncoderKind == H264EncoderKind::software
+                                      ? "Camera H.264 capture switched to the software fallback."
+                                      : "Camera H.264 encoder backend changed.");
+            }
             if (! read.result)
             {
                 ++consecutiveFailures;
@@ -483,6 +501,7 @@ void CameraIntervalBridge::captureLoop()
     captureWidth.store (0, std::memory_order_release);
     captureHeight.store (0, std::memory_order_release);
     captureFrameRate.store (0, std::memory_order_release);
+    encoderKind.store (H264EncoderKind::none, std::memory_order_release);
     previewFrameRate.store (0, std::memory_order_release);
     gpuPreviewActive.store (false, std::memory_order_release);
     gpuPreviewFrameRate.store (0, std::memory_order_release);
