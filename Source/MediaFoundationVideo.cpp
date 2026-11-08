@@ -734,7 +734,10 @@ struct ActivationArray final
     VARIANT value {};
     value.vt = VT_UI4;
     value.ulVal = 1;
-    return SUCCEEDED (codecApi->SetValue (&CODECAPI_AVEncVideoForceKeyFrame, &value));
+    // S_FALSE is a success-class HRESULT, but for this optional property it
+    // means the MFT did not accept a mutable force-keyframe request. Only a
+    // real S_OK lets the interval bridge rely on an exact boundary IDR.
+    return codecApi->SetValue (&CODECAPI_AVEncVideoForceKeyFrame, &value) == S_OK;
 }
 
 [[nodiscard]] HRESULT requestCodecKeyframe (IMFTransform& transform)
@@ -2005,7 +2008,10 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
     if (impl->keyframeRequested.exchange (false, std::memory_order_acq_rel))
     {
         const auto forceResult = requestCodecKeyframe (*impl->encoder.Get());
-        if (SUCCEEDED (forceResult))
+        // Do not count S_FALSE as a request the encoder will honour. It is a
+        // success-class HRESULT at the ABI level but not a valid boundary-IDR
+        // acknowledgement for this interval protocol.
+        if (forceResult == S_OK)
             impl->forcedKeyframeRequests.fetch_add (1, std::memory_order_relaxed);
         else
             impl->rejectedKeyframeRequests.fetch_add (1, std::memory_order_relaxed);

@@ -702,6 +702,17 @@ void WebViewHost::publishState()
         capture.setProperty ("requested", nativeVideo->getProperty ("requested"));
         capture.setProperty ("running", nativeVideo->getProperty ("running"));
         capture.setProperty ("preflight", nativeVideo->getProperty ("preflight"));
+        // Keep the format fields in the incremental event as well as the
+        // full state snapshot. The WebView can then update its negotiated
+        // format label as soon as the native camera worker opens the device.
+        capture.setProperty ("requestedWidth", nativeVideo->getProperty ("requestedWidth"));
+        capture.setProperty ("requestedHeight", nativeVideo->getProperty ("requestedHeight"));
+        capture.setProperty ("requestedFrameRate", nativeVideo->getProperty ("requestedFrameRate"));
+        capture.setProperty ("requestedBitrateBps", nativeVideo->getProperty ("requestedBitrateBps"));
+        capture.setProperty ("width", nativeVideo->getProperty ("width"));
+        capture.setProperty ("height", nativeVideo->getProperty ("height"));
+        capture.setProperty ("frameRate", nativeVideo->getProperty ("frameRate"));
+        capture.setProperty ("previewFrameRate", nativeVideo->getProperty ("previewFrameRate"));
         capture.setProperty ("error", nativeVideo->getProperty ("error"));
         capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));

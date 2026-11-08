@@ -39,9 +39,12 @@ int main (int argc, char* argv[])
 
     MediaFoundationJpegPreviewSettings preview;
     assert (preview.isValid());
+    assert (preview.maxFrameRate == 15);
     preview.maxFrameRate = 0;
     assert (! preview.isValid());
-    preview.maxFrameRate = 5;
+    preview.maxFrameRate = 16;
+    assert (! preview.isValid());
+    preview.maxFrameRate = 15;
     preview.maxJpegBytes = 4 * 1024 * 1024 + 1;
     assert (! preview.isValid());
     preview.maxJpegBytes = 1 * 1024 * 1024;

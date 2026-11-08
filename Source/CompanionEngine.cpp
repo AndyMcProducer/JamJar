@@ -545,6 +545,20 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("running", cameraStatus.running);
     videoObject.setProperty ("preflight", cameraPreflightActive);
     videoObject.setProperty ("captureStarted", cameraStatus.captureStarted);
+    // The requested values persist across a room-clock rebuild; the live
+    // values below remain zero until Media Foundation has negotiated a source
+    // type. That lets the WebView distinguish a chosen format from reality.
+    videoObject.setProperty ("requestedWidth", static_cast<int> (cameraCaptureSettings.width));
+    videoObject.setProperty ("requestedHeight", static_cast<int> (cameraCaptureSettings.height));
+    videoObject.setProperty ("requestedFrameRate", static_cast<int> (cameraCaptureSettings.frameRate));
+    videoObject.setProperty ("requestedBitrateBps",
+                             static_cast<juce::int64> (
+                                 cameraCaptureSettings.targetBitrateBitsPerSecond));
+    videoObject.setProperty ("width", static_cast<int> (cameraStatus.width));
+    videoObject.setProperty ("height", static_cast<int> (cameraStatus.height));
+    videoObject.setProperty ("frameRate", static_cast<int> (cameraStatus.frameRate));
+    videoObject.setProperty ("previewFrameRate",
+                             static_cast<int> (cameraStatus.previewFrameRate));
     videoObject.setProperty ("activeTimingRevision",
                              static_cast<juce::int64> (cameraStatus.activeTimingRevision));
     videoObject.setProperty ("capturedAccessUnits",

@@ -110,6 +110,10 @@ bool CameraIntervalBridge::start (CameraIntervalBridgeSettings requestedSettings
         configured.store (true, std::memory_order_release);
         running.store (false, std::memory_order_release);
         captureStarted.store (false, std::memory_order_release);
+        captureWidth.store (0, std::memory_order_release);
+        captureHeight.store (0, std::memory_order_release);
+        captureFrameRate.store (0, std::memory_order_release);
+        previewFrameRate.store (0, std::memory_order_release);
 
         {
             std::scoped_lock controlLock { controlMutex };
@@ -169,6 +173,10 @@ void CameraIntervalBridge::stop()
 
     running.store (false, std::memory_order_release);
     captureStarted.store (false, std::memory_order_release);
+    captureWidth.store (0, std::memory_order_release);
+    captureHeight.store (0, std::memory_order_release);
+    captureFrameRate.store (0, std::memory_order_release);
+    previewFrameRate.store (0, std::memory_order_release);
     nextBoundaryRoomMicros.store (0, std::memory_order_release);
 }
 
@@ -183,6 +191,10 @@ CameraIntervalBridgeStatus CameraIntervalBridge::getStatus() const
     status.configured = configured.load (std::memory_order_acquire);
     status.running = running.load (std::memory_order_acquire);
     status.captureStarted = captureStarted.load (std::memory_order_acquire);
+    status.width = captureWidth.load (std::memory_order_acquire);
+    status.height = captureHeight.load (std::memory_order_acquire);
+    status.frameRate = captureFrameRate.load (std::memory_order_acquire);
+    status.previewFrameRate = previewFrameRate.load (std::memory_order_acquire);
     status.activeTimingRevision = activeTimingRevision.load (std::memory_order_acquire);
     status.nextBoundaryRoomMicros = nextBoundaryRoomMicros.load (std::memory_order_acquire);
     status.capturedAccessUnits = capturedAccessUnits.load (std::memory_order_acquire);
@@ -254,6 +266,10 @@ void CameraIntervalBridge::captureLoop()
         // and never expose camera privileges to the embedded page.
         auto captureSettings = settings.capture;
         captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr;
+        // The preview is a bounded native JPEG convenience, not a second
+        // video pipeline. Never ask it to work faster than its camera source.
+        captureSettings.localPreview.maxFrameRate = std::min (
+            captureSettings.localPreview.maxFrameRate, captureSettings.frameRate);
         const auto startResult = capture.start (captureSettings);
         if (! startResult)
         {
@@ -269,13 +285,26 @@ void CameraIntervalBridge::captureLoop()
         // P-frames while waiting for that AU, so accepting an MFT that cannot
         // force keyframes would otherwise leave the user with an apparently
         // running camera that can never emit a valid take.
-        if (! capture.getStatus().keyframeRequestSupported)
+        const auto captureStatus = capture.getStatus();
+        if (! captureStatus.keyframeRequestSupported)
         {
             capture.stop();
             reportError (CameraIntervalBridgeError::captureStartFailed,
                          "The selected synchronous H.264 encoder cannot force boundary keyframes.");
             return;
         }
+
+        // Publish the source-reader format only after Media Foundation has
+        // successfully negotiated it. A device is allowed to return a valid
+        // actual type which differs from the requested selection.
+        captureWidth.store (captureStatus.width, std::memory_order_release);
+        captureHeight.store (captureStatus.height, std::memory_order_release);
+        captureFrameRate.store (captureStatus.frameRate, std::memory_order_release);
+        previewFrameRate.store (captureSettings.localPreview.enabled
+                                    ? std::min (captureSettings.localPreview.maxFrameRate,
+                                                captureStatus.frameRate)
+                                    : 0u,
+                                std::memory_order_release);
 
         captureStarted.store (true, std::memory_order_release);
         running.store (true, std::memory_order_release);
@@ -363,6 +392,10 @@ void CameraIntervalBridge::captureLoop()
 
     running.store (false, std::memory_order_release);
     captureStarted.store (false, std::memory_order_release);
+    captureWidth.store (0, std::memory_order_release);
+    captureHeight.store (0, std::memory_order_release);
+    captureFrameRate.store (0, std::memory_order_release);
+    previewFrameRate.store (0, std::memory_order_release);
     nextBoundaryRoomMicros.store (0, std::memory_order_release);
 }
 

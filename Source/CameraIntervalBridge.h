@@ -99,6 +99,15 @@ struct CameraIntervalBridgeStatus
     bool configured = false;
     bool running = false;
     bool captureStarted = false;
+    // The source reader's negotiated format. These are zero when capture is
+    // inactive, so callers cannot mistake a remembered user selection for a
+    // live camera format.
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t frameRate = 0;
+    // An upper bound for native JPEG feedback. It is kept at or below the
+    // negotiated source rate and does not affect interval H.264 capture.
+    std::uint32_t previewFrameRate = 0;
     std::uint64_t activeTimingRevision = 0;
     std::int64_t nextBoundaryRoomMicros = 0;
     std::uint64_t capturedAccessUnits = 0;
@@ -179,6 +188,10 @@ private:
     std::atomic<bool> configured { false };
     std::atomic<bool> running { false };
     std::atomic<bool> captureStarted { false };
+    std::atomic<std::uint32_t> captureWidth { 0 };
+    std::atomic<std::uint32_t> captureHeight { 0 };
+    std::atomic<std::uint32_t> captureFrameRate { 0 };
+    std::atomic<std::uint32_t> previewFrameRate { 0 };
 
     CameraIntervalBridgeSettings settings;
 
