@@ -316,6 +316,9 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
 
     if (method == "video.devices")
         return handleVideoDeviceList();
+
+    if (method == "video.capabilities")
+        return handleVideoCapabilities (payload);
 #endif
 
     return makeResponse (false, "Unknown companion command: " + method);
@@ -639,7 +642,7 @@ juce::var CompanionEngine::getState()
     juce::Array<juce::var> commands;
     for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send",
 #if NINJAM_HAS_OPUS_CODEC
-                                  "video.start", "video.stop", "video.devices",
+                                  "video.start", "video.stop", "video.devices", "video.capabilities",
 #endif
                                 })
         commands.add (command);
@@ -1181,6 +1184,50 @@ juce::var CompanionEngine::handleVideoDeviceList()
     auto payload = makeObject();
     objectFor (payload).setProperty ("devices", cameraHardwareCatalog);
     return makeResponse (true, {}, payload);
+}
+
+juce::var CompanionEngine::handleVideoCapabilities (const juce::var& payload)
+{
+    const auto selectedCamera = stringProperty (payload, "cameraSymbolicLink").trim();
+    if (selectedCamera.isEmpty())
+        return makeResponse (false, "Choose a camera before querying its supported video formats.");
+
+    // A capability probe briefly activates the selected Media Foundation
+    // source, so never race it against the interval capture worker. The UI
+    // mirrors this with an explicit Stop to change state.
+    if (cameraCaptureEnabled || (cameraBridge != nullptr && cameraBridge->isRunning()))
+        return makeResponse (false, "Stop camera capture before changing its resolution or frame rate.");
+
+    std::vector<video::MediaFoundationCameraMode> modes;
+    const auto result = video::CameraIntervalBridge::enumerateCameraModes (
+        std::wstring (selectedCamera.toWideCharPointer()), modes);
+    if (! result)
+    {
+        const auto failure = juce::String::fromUTF8 (
+            result.detail.empty() ? video::describeMediaFoundationVideoError (result.error)
+                                  : result.detail.c_str());
+        return makeResponse (false, failure);
+    }
+
+    juce::Array<juce::var> values;
+    values.ensureStorageAllocated (static_cast<int> (modes.size()));
+    for (const auto& mode : modes)
+    {
+        auto item = makeObject();
+        auto& object = objectFor (item);
+        object.setProperty ("width", static_cast<int> (mode.width));
+        object.setProperty ("height", static_cast<int> (mode.height));
+        object.setProperty ("frameRate", static_cast<int> (mode.frameRate));
+        values.add (item);
+    }
+
+    auto response = makeObject();
+    auto& responseObject = objectFor (response);
+    responseObject.setProperty ("cameraSymbolicLink", selectedCamera);
+    responseObject.setProperty ("modes", juce::var { values });
+    responseObject.setProperty ("detail",
+                                "Native Media Foundation modes verified against JamJar's NV12 capture path.");
+    return makeResponse (true, {}, response);
 }
 
 #endif // NINJAM_HAS_OPUS_CODEC

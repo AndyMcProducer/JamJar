@@ -100,6 +100,7 @@ private:
     juce::var handleVideoStart (const juce::var& payload);
     juce::var handleVideoStop();
     juce::var handleVideoDeviceList();
+    juce::var handleVideoCapabilities (const juce::var& payload);
 #endif
 
     juce::var makeResponse (bool ok,

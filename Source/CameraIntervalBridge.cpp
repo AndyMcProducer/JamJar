@@ -256,6 +256,13 @@ MediaFoundationVideoResult CameraIntervalBridge::enumerateCameraDevices (
     return MediaFoundationH264Capture::enumerateCameraDevices (devices);
 }
 
+MediaFoundationVideoResult CameraIntervalBridge::enumerateCameraModes (
+    const std::wstring& cameraSymbolicLink,
+    std::vector<MediaFoundationCameraMode>& modes)
+{
+    return MediaFoundationH264Capture::enumerateCameraModes (cameraSymbolicLink, modes);
+}
+
 void CameraIntervalBridge::captureLoop()
 {
     try

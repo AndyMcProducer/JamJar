@@ -152,6 +152,12 @@ public:
     [[nodiscard]] static MediaFoundationVideoResult enumerateCameraDevices (
         std::vector<MediaFoundationCameraDevice>& devices);
 
+    // Mode discovery is intentionally separate from permission-free device
+    // enumeration and requires an explicit user-selected camera.
+    [[nodiscard]] static MediaFoundationVideoResult enumerateCameraModes (
+        const std::wstring& cameraSymbolicLink,
+        std::vector<MediaFoundationCameraMode>& modes);
+
 private:
     struct BoundaryTarget
     {

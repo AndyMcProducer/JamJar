@@ -80,6 +80,26 @@ struct MediaFoundationCameraDevice
     std::wstring friendlyName;
 };
 
+// A mode verified against the selected camera's Media Foundation source-reader
+// path. It remains descriptive: final capture still asks the source reader to
+// negotiate NV12 and reports the actual result.
+struct MediaFoundationCameraMode
+{
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t frameRate = 0;
+
+    [[nodiscard]] bool isValid() const noexcept
+    {
+        // Retain only formats within the native interval capture and
+        // presentation pipeline's established bounds.
+        return width >= 16 && height >= 16
+            && width <= 7'680 && height <= 7'680
+            && (width % 2u) == 0 && (height % 2u) == 0
+            && frameRate >= 1 && frameRate <= 120;
+    }
+};
+
 // A small, native-only JPEG preview is deliberately produced from the NV12
 // source sample, before it enters the H.264 encoder.  This lets the companion
 // prove that Windows has opened the selected camera during an offline
@@ -175,6 +195,9 @@ struct MediaFoundationCaptureReadResult
 
 // Threading contract:
 // - enumerateCameraDevices() is independent and does not activate a camera.
+// - enumerateCameraModes() briefly activates a user-selected camera on an MTA
+//   worker to inspect/test its media types, then immediately shuts it down.
+//   It must only be called in response to an explicit UI request.
 // - start(), readNext(), and stop() run on one dedicated capture worker.
 // - requestKeyFrame() is thread-safe and may be called by the interval clock
 //   thread. The request applies to the next encoder input sample; callers must
@@ -200,6 +223,10 @@ public:
 
     [[nodiscard]] static MediaFoundationVideoResult enumerateCameraDevices (
         std::vector<MediaFoundationCameraDevice>& devices);
+
+    [[nodiscard]] static MediaFoundationVideoResult enumerateCameraModes (
+        const std::wstring& cameraSymbolicLink,
+        std::vector<MediaFoundationCameraMode>& modes);
 
     [[nodiscard]] MediaFoundationVideoResult start (
         const MediaFoundationVideoCaptureSettings& settings = {});

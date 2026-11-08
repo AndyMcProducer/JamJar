@@ -11,6 +11,7 @@ int main (int argc, char* argv[])
     using namespace ninjam::video;
 
     bool enumerateCameras = false;
+    bool enumerateCameraModes = false;
     for (int index = 1; index < argc; ++index)
     {
         const std::string_view argument { argv[index] };
@@ -20,12 +21,26 @@ int main (int argc, char* argv[])
             continue;
         }
 
-        std::cerr << "Usage: NINJAMMediaFoundationVideoTests [--enumerate-cameras]\n";
+        if (argument == "--enumerate-camera-modes")
+        {
+            enumerateCameraModes = true;
+            continue;
+        }
+
+        std::cerr << "Usage: NINJAMMediaFoundationVideoTests [--enumerate-cameras] [--enumerate-camera-modes]\n";
         return 2;
     }
 
     MediaFoundationVideoCaptureSettings capture;
     assert (capture.isValid());
+
+    MediaFoundationCameraMode cameraMode { 1'280, 720, 30 };
+    assert (cameraMode.isValid());
+    cameraMode.width = 1'279; // NV12/H.264 dimensions must be even.
+    assert (! cameraMode.isValid());
+    cameraMode.width = 1'280;
+    cameraMode.frameRate = 121;
+    assert (! cameraMode.isValid());
 
     capture.width = 1'279; // NV12/H.264 dimensions must be even.
     assert (! capture.isValid());
@@ -77,7 +92,7 @@ int main (int argc, char* argv[])
     // activate a camera, so it remains safe on development machines without
     // camera permission.  The explicit probe below exercises discovery only:
     // it does not call IMFActivate::ActivateObject or turn a camera on.
-    if (enumerateCameras)
+    if (enumerateCameras || enumerateCameraModes)
     {
         std::vector<MediaFoundationCameraDevice> cameras;
         const auto enumeration = MediaFoundationH264Capture::enumerateCameraDevices (cameras);
@@ -99,6 +114,38 @@ int main (int argc, char* argv[])
         {
             std::cerr << "No Media Foundation video-capture devices were found.\n";
             return 1;
+        }
+
+        // This is deliberately opt-in because querying modes activates the
+        // selected camera briefly to test the exact NV12 source-reader path
+        // used by JamJar. It reads no samples and shuts the source down before
+        // returning, but remains a hardware diagnostic rather than CTest.
+        if (enumerateCameraModes)
+        {
+            std::vector<MediaFoundationCameraMode> modes;
+            const auto modeEnumeration = MediaFoundationH264Capture::enumerateCameraModes (
+                cameras.front().symbolicLink, modes);
+            if (! modeEnumeration)
+            {
+                std::cerr << "Camera format query failed: "
+                          << (modeEnumeration.detail.empty()
+                                  ? describeMediaFoundationVideoError (modeEnumeration.error)
+                                  : modeEnumeration.detail)
+                          << " (HRESULT " << modeEnumeration.nativeError << ")\n";
+                return 1;
+            }
+
+            std::cout << "Media Foundation verified " << modes.size()
+                      << " JamJar camera mode(s)\n";
+            for (const auto& mode : modes)
+                std::cout << " - " << mode.width << "x" << mode.height
+                          << " @ " << mode.frameRate << " fps\n";
+
+            if (modes.empty())
+            {
+                std::cerr << "No compatible camera modes were found.\n";
+                return 1;
+            }
         }
     }
 

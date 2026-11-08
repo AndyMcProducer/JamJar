@@ -205,10 +205,13 @@ struct ActivationArray final
     return result;
 }
 
-[[nodiscard]] HRESULT readVideoFormat (IMFMediaType& type,
-                                        std::uint32_t& width,
-                                        std::uint32_t& height,
-                                        std::uint32_t& frameRate) noexcept
+// Read the format as advertised by Media Foundation without silently clamping
+// it. Capability discovery uses this to avoid turning (for example) an
+// unsupported 240 fps source mode into a fictional 120 fps choice.
+[[nodiscard]] HRESULT readNativeVideoFormat (IMFMediaType& type,
+                                              std::uint32_t& width,
+                                              std::uint32_t& height,
+                                              std::uint32_t& frameRate) noexcept
 {
     auto result = MFGetAttributeSize (&type, MF_MT_FRAME_SIZE, &width, &height);
     if (FAILED (result))
@@ -223,10 +226,32 @@ struct ActivationArray final
         return result;
     }
 
-    frameRate = static_cast<std::uint32_t> (
-        std::clamp<std::uint64_t> ((static_cast<std::uint64_t> (numerator)
-                                   + denominator / 2u) / denominator,
-                                  1u, kMaximumFrameRate));
+    const auto roundedFrameRate = (static_cast<std::uint64_t> (numerator)
+                                   + denominator / 2u) / denominator;
+    if (roundedFrameRate == 0
+        || roundedFrameRate > static_cast<std::uint64_t> (std::numeric_limits<std::uint32_t>::max()))
+    {
+        frameRate = 0;
+        return MF_E_INVALIDMEDIATYPE;
+    }
+
+    frameRate = static_cast<std::uint32_t> (roundedFrameRate);
+    return S_OK;
+}
+
+[[nodiscard]] HRESULT readVideoFormat (IMFMediaType& type,
+                                        std::uint32_t& width,
+                                        std::uint32_t& height,
+                                        std::uint32_t& frameRate) noexcept
+{
+    const auto result = readNativeVideoFormat (type, width, height, frameRate);
+    if (FAILED (result))
+        return result;
+
+    // Capture was already bounded to 120 fps by its requested settings. Keep
+    // the status representation bounded too should a camera report a higher
+    // actual source cadence after that request.
+    frameRate = std::min (frameRate, kMaximumFrameRate);
     return S_OK;
 }
 
@@ -1796,6 +1821,189 @@ namespace
     return makeSuccess();
 }
 
+// This probe deliberately mirrors the source-reader setup used by capture.
+// Reading only a camera's advertised media types is not sufficient: devices
+// may list a compressed or vendor-specific format which the actual NV12
+// source-reader path cannot negotiate.  No samples are read or streams
+// started here; the selected source is opened only long enough to test modes
+// after an explicit UI request.
+[[nodiscard]] MediaFoundationVideoResult enumerateCameraModesOnMtaWorker (
+    const std::wstring& cameraSymbolicLink,
+    std::vector<MediaFoundationCameraMode>& modes)
+{
+    modes.clear();
+    if (cameraSymbolicLink.empty())
+        return makeFailure (MediaFoundationVideoError::invalidSettings,
+                            E_INVALIDARG, "choose a camera before querying video formats");
+
+    MediaFoundationRuntime runtime;
+    const auto startupResult = runtime.start();
+    if (FAILED (startupResult))
+        return makeFailure (MediaFoundationVideoError::mediaFoundationStartupFailed,
+                            startupResult, "MFStartup failed while querying camera formats");
+
+    ActivationArray activations;
+    const auto enumerationResult = enumerateVideoCaptureActivations (activations);
+    if (FAILED (enumerationResult))
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            enumerationResult, "MFEnumDeviceSources failed while querying camera formats");
+
+    IMFActivate* selected = nullptr;
+    for (UINT32 index = 0; index < activations.count; ++index)
+    {
+        std::wstring symbolicLink;
+        if (activations.entries[index] != nullptr
+            && getActivationString (*activations.entries[index],
+                                    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                                    symbolicLink)
+            && symbolicLink == cameraSymbolicLink)
+        {
+            selected = activations.entries[index];
+            break;
+        }
+    }
+
+    if (selected == nullptr)
+        return makeFailure (MediaFoundationVideoError::requestedDeviceNotFound,
+                            MF_E_NOT_FOUND, "the selected camera is no longer available");
+
+    ComPtr<IMFMediaSource> mediaSource;
+    const auto activationResult = selected->ActivateObject (IID_PPV_ARGS (&mediaSource));
+    if (FAILED (activationResult))
+        return makeFailure (MediaFoundationVideoError::cameraActivationFailed,
+                            activationResult,
+                            "camera activation was rejected while querying its video formats");
+
+    ComPtr<IMFSourceReader> sourceReader;
+    const auto finish = [&mediaSource, &sourceReader] (MediaFoundationVideoResult result)
+    {
+        // SourceReader can retain the media source, so release it first. The
+        // source must be shut down before MFShutdown on this MTA worker.
+        sourceReader.Reset();
+        if (mediaSource != nullptr)
+            (void) mediaSource->Shutdown();
+        mediaSource.Reset();
+        return result;
+    };
+
+    ComPtr<IMFAttributes> readerAttributes;
+    auto result = MFCreateAttributes (&readerAttributes, 2);
+    if (SUCCEEDED (result))
+        result = readerAttributes->SetUINT32 (MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+    if (FAILED (result))
+        return finish (makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                                    result, "could not create source-reader attributes for camera formats"));
+
+    result = MFCreateSourceReaderFromMediaSource (mediaSource.Get(), readerAttributes.Get(),
+                                                   &sourceReader);
+    if (FAILED (result))
+        return finish (makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                                    result, "MFCreateSourceReaderFromMediaSource failed while querying formats"));
+
+    result = sourceReader->SetStreamSelection (
+        static_cast<DWORD> (MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    if (SUCCEEDED (result))
+        result = sourceReader->SetStreamSelection (
+            static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE);
+    if (FAILED (result))
+        return finish (makeFailure (MediaFoundationVideoError::sourceReaderCreationFailed,
+                                    result, "could not select the camera video stream while querying formats"));
+
+    // Bound the scan even if a broken driver does not terminate its native
+    // media-type list. A normal webcam exposes only a small handful of types.
+    constexpr DWORD maximumNativeMediaTypes = 256;
+    HRESULT lastFailure = S_OK;
+    bool sawNativeMediaType = false;
+
+    for (DWORD index = 0; index < maximumNativeMediaTypes; ++index)
+    {
+        ComPtr<IMFMediaType> nativeType;
+        result = sourceReader->GetNativeMediaType (
+            static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), index, &nativeType);
+        if (result == MF_E_NO_MORE_TYPES)
+            break;
+        if (FAILED (result) || nativeType == nullptr)
+        {
+            lastFailure = FAILED (result) ? result : E_FAIL;
+            continue;
+        }
+
+        sawNativeMediaType = true;
+        MediaFoundationCameraMode candidate;
+        if (FAILED (readNativeVideoFormat (*nativeType.Get(), candidate.width, candidate.height,
+                                           candidate.frameRate))
+            || ! candidate.isValid())
+        {
+            continue;
+        }
+
+        // Test the exact request that MediaFoundationH264Capture will make.
+        // If this fails, the UI must not offer the mode as a selectable
+        // JamJar capture format merely because the camera advertises it.
+        ComPtr<IMFMediaType> requestedType;
+        result = makeVideoType (MFVideoFormat_NV12, candidate.width, candidate.height,
+                                candidate.frameRate, requestedType);
+        if (SUCCEEDED (result))
+        {
+            result = sourceReader->SetCurrentMediaType (
+                static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr,
+                requestedType.Get());
+        }
+        if (FAILED (result))
+        {
+            lastFailure = result;
+            continue;
+        }
+
+        ComPtr<IMFMediaType> actualType;
+        result = sourceReader->GetCurrentMediaType (
+            static_cast<DWORD> (MF_SOURCE_READER_FIRST_VIDEO_STREAM), &actualType);
+        MediaFoundationCameraMode actual;
+        if (FAILED (result) || actualType == nullptr
+            || FAILED (readNativeVideoFormat (*actualType.Get(), actual.width, actual.height,
+                                               actual.frameRate))
+            || ! actual.isValid())
+        {
+            lastFailure = FAILED (result) ? result : MF_E_INVALIDMEDIATYPE;
+            continue;
+        }
+
+        modes.push_back (actual);
+    }
+
+    std::sort (modes.begin(), modes.end(), [] (const MediaFoundationCameraMode& left,
+                                                const MediaFoundationCameraMode& right)
+    {
+        const auto leftPixels = static_cast<std::uint64_t> (left.width) * left.height;
+        const auto rightPixels = static_cast<std::uint64_t> (right.width) * right.height;
+        if (leftPixels != rightPixels)
+            return leftPixels > rightPixels;
+        if (left.width != right.width)
+            return left.width > right.width;
+        if (left.height != right.height)
+            return left.height > right.height;
+        return left.frameRate > right.frameRate;
+    });
+    modes.erase (std::unique (modes.begin(), modes.end(), [] (const MediaFoundationCameraMode& left,
+                                                               const MediaFoundationCameraMode& right)
+    {
+        return left.width == right.width && left.height == right.height
+            && left.frameRate == right.frameRate;
+    }), modes.end());
+
+    if (modes.empty())
+    {
+        const auto nativeError = FAILED (lastFailure) ? lastFailure : MF_E_INVALIDMEDIATYPE;
+        const auto detail = sawNativeMediaType
+            ? "the selected camera exposed no NV12 formats compatible with JamJar interval capture"
+            : "the selected camera reported no native video media types";
+        return finish (makeFailure (MediaFoundationVideoError::sourceFormatFailed,
+                                    nativeError, detail));
+    }
+
+    return finish (makeSuccess());
+}
+
 } // namespace
 
 MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
@@ -1848,6 +2056,63 @@ MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
     }
 
     devices = std::move (enumerated);
+    return result;
+}
+
+MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraModes (
+    const std::wstring& cameraSymbolicLink,
+    std::vector<MediaFoundationCameraMode>& modes)
+{
+    modes.clear();
+    if (cameraSymbolicLink.empty())
+        return makeFailure (MediaFoundationVideoError::invalidSettings,
+                            E_INVALIDARG, "choose a camera before querying video formats");
+
+    // As with device discovery, run this synchronous, short-lived capability
+    // probe on its own MTA. It pairs COM/MF start-up and device shutdown on
+    // the same thread and never captures a sample.
+    std::vector<MediaFoundationCameraMode> enumerated;
+    MediaFoundationVideoResult result;
+    const auto selectedCamera = cameraSymbolicLink;
+
+    try
+    {
+        std::thread worker ([&]
+        {
+            try
+            {
+                result = enumerateCameraModesOnMtaWorker (selectedCamera, enumerated);
+            }
+            catch (const std::exception& exception)
+            {
+                result = makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                                      E_FAIL,
+                                      std::string { "camera format query worker threw: " }
+                                          + exception.what());
+            }
+            catch (...)
+            {
+                result = makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                                      E_FAIL,
+                                      "camera format query worker threw an unknown exception");
+            }
+        });
+        worker.join();
+    }
+    catch (const std::exception& exception)
+    {
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            E_FAIL,
+                            std::string { "could not start camera format query worker: " }
+                                + exception.what());
+    }
+    catch (...)
+    {
+        return makeFailure (MediaFoundationVideoError::deviceEnumerationFailed,
+                            E_FAIL, "could not start camera format query worker");
+    }
+
+    modes = std::move (enumerated);
     return result;
 }
 
@@ -2107,6 +2372,14 @@ MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraDevices (
     std::vector<MediaFoundationCameraDevice>& devices)
 {
     devices.clear();
+    return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
+}
+
+MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraModes (
+    const std::wstring&,
+    std::vector<MediaFoundationCameraMode>& modes)
+{
+    modes.clear();
     return { MediaFoundationVideoError::unsupportedPlatform, 0, "Windows Media Foundation is unavailable" };
 }
 

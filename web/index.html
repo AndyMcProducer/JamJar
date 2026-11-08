@@ -558,7 +558,7 @@
         overflow: hidden;
         color: var(--dim);
         font-family: var(--mono);
-        font-size: 8px;
+        font-size: 9px;
         font-weight: 800;
         letter-spacing: 0.1em;
         text-overflow: ellipsis;
@@ -586,7 +586,7 @@
         margin: 0;
         color: var(--muted);
         font-family: var(--mono);
-        font-size: 8px;
+        font-size: 9px;
         font-weight: 600;
         letter-spacing: 0.035em;
         line-height: 1.4;
@@ -2606,22 +2606,19 @@
                 </div>
                 <div class="camera-format-controls">
                   <div class="hardware-field">
-                    <label class="field-label" for="cameraResolution">Size</label>
+                    <label class="field-label" for="cameraResolution">Resolution</label>
                     <select class="device-select" id="cameraResolution" disabled>
-                      <option value="640x360">640 × 360</option>
-                      <option value="1280x720" selected>1280 × 720</option>
+                      <option value="">Choose camera first</option>
                     </select>
                   </div>
                   <div class="hardware-field">
                     <label class="field-label" for="cameraFrameRate">FPS</label>
                     <select class="device-select" id="cameraFrameRate" disabled>
-                      <option value="15" selected>15</option>
-                      <option value="24">24</option>
-                      <option value="30">30</option>
+                      <option value="">Choose resolution first</option>
                     </select>
                   </div>
                 </div>
-                <p class="camera-format-note" id="cameraFormatDetail" aria-live="polite">Choose a native format; it applies when capture starts.</p>
+                <p class="camera-format-note" id="cameraFormatDetail" aria-live="polite">Choose a camera to read its native capture modes.</p>
               </div>
 
               <p class="device-note" id="cameraHardwareDetail" aria-live="polite">Choose a native camera before starting capture.</p>
@@ -2854,6 +2851,11 @@
           cameraFormat: {
             selectedSize: "1280x720",
             selectedFrameRate: 15,
+            modes: [],
+            capabilitiesCameraSymbolicLink: "",
+            capabilitiesLoading: false,
+            capabilitiesError: "",
+            capabilitiesRequestSequence: 0,
             requestedWidth: 0,
             requestedHeight: 0,
             requestedFrameRate: 0,
@@ -3426,41 +3428,142 @@
           return nativeOptionList(appState.cameraDevices, ["cameraSymbolicLink", "symbolicLink", "id", "value", "name"]);
         }
 
-        // These presets deliberately stay within the interval-video payload
-        // budget. The native capture engine remains free to negotiate the
-        // closest supported source mode and reports that actual mode below.
-        var cameraResolutionPresets = {
-          "640x360": { width: 640, height: 360 },
-          "1280x720": { width: 1280, height: 720 }
-        };
-
         function positiveCameraFormatValue(value) {
           var number = Number(value);
           return Number.isSafeInteger(number) && number > 0 ? number : 0;
         }
 
         function cameraResolutionKey(width, height) {
-          var key = String(width) + "x" + String(height);
-          return Object.prototype.hasOwnProperty.call(cameraResolutionPresets, key) ? key : "";
+          width = positiveCameraFormatValue(width);
+          height = positiveCameraFormatValue(height);
+          return width && height ? String(width) + "x" + String(height) : "";
         }
 
-        function allowedCameraFrameRate(value) {
-          var rate = positiveCameraFormatValue(value);
-          return rate === 15 || rate === 24 || rate === 30 ? rate : 0;
+        function cameraModeKey(mode) {
+          return mode ? cameraResolutionKey(mode.width, mode.height) + "@" + String(mode.frameRate) : "";
+        }
+
+        function nativeCameraMode(value) {
+          value = value && typeof value === "object" ? value : {};
+          var width = positiveCameraFormatValue(value.width);
+          var height = positiveCameraFormatValue(value.height);
+          var frameRate = positiveCameraFormatValue(value.frameRate);
+          // These are the same broad format guards as the native interval
+          // capture path. Capability discovery is data from Windows, not a
+          // permission to hand arbitrary values back to the engine.
+          if (width < 16 || height < 16 || width > 7680 || height > 7680 ||
+              (width % 2) !== 0 || (height % 2) !== 0 || frameRate > 120) {
+            return null;
+          }
+          return {
+            width: width,
+            height: height,
+            frameRate: frameRate
+          };
+        }
+
+        function normaliseCameraModes(values) {
+          if (!Array.isArray(values)) { return []; }
+          var seen = Object.create(null);
+          var modes = [];
+          values.forEach(function (value) {
+            var mode = nativeCameraMode(value);
+            var key = cameraModeKey(mode);
+            if (!mode || !key || seen[key]) { return; }
+            seen[key] = true;
+            modes.push(mode);
+          });
+          return modes.sort(function (left, right) {
+            var leftPixels = left.width * left.height;
+            var rightPixels = right.width * right.height;
+            if (leftPixels !== rightPixels) { return rightPixels - leftPixels; }
+            if (left.width !== right.width) { return right.width - left.width; }
+            if (left.height !== right.height) { return right.height - left.height; }
+            return right.frameRate - left.frameRate;
+          });
+        }
+
+        function cameraModesForResolution(size, modes) {
+          return (Array.isArray(modes) ? modes : []).filter(function (mode) {
+            return cameraResolutionKey(mode.width, mode.height) === size;
+          });
+        }
+
+        function cameraModeForSelection(size, frameRate, modes) {
+          frameRate = positiveCameraFormatValue(frameRate);
+          return cameraModesForResolution(size, modes).find(function (mode) {
+            return mode.frameRate === frameRate;
+          }) || null;
+        }
+
+        function preferredCameraMode(modes, desiredRate) {
+          if (!Array.isArray(modes) || !modes.length) { return null; }
+          var requestedRate = positiveCameraFormatValue(desiredRate);
+          var exact = modes.find(function (mode) { return mode.frameRate === requestedRate; });
+          if (exact) { return exact; }
+          // Prefer familiar music-video rates without hiding any faster
+          // hardware mode from the selector. The user can deliberately pick
+          // 60/120 fps when its current BPI interval permits it.
+          var preferredRates = [30, 24, 15];
+          for (var index = 0; index < preferredRates.length; index += 1) {
+            var preferred = modes.find(function (mode) { return mode.frameRate === preferredRates[index]; });
+            if (preferred) { return preferred; }
+          }
+          return modes[modes.length - 1] || null;
+        }
+
+        function largestCameraResolution(modes) {
+          if (!Array.isArray(modes) || !modes.length) { return ""; }
+          var largest = modes[0];
+          return cameraResolutionKey(largest.width, largest.height);
+        }
+
+        function cameraResolutionOptions(modes) {
+          var unique = Object.create(null);
+          var maximum = largestCameraResolution(modes);
+          return (Array.isArray(modes) ? modes : []).reduce(function (options, mode) {
+            var key = cameraResolutionKey(mode.width, mode.height);
+            if (!key || unique[key]) { return options; }
+            unique[key] = true;
+            options.push({
+              id: key,
+              label: String(mode.width) + " × " + String(mode.height) +
+                (key === maximum ? "  /  MAX" : "")
+            });
+            return options;
+          }, []);
+        }
+
+        function cameraFrameRateOptions(size, modes) {
+          var seen = Object.create(null);
+          return cameraModesForResolution(size, modes).reduce(function (options, mode) {
+            var id = String(mode.frameRate);
+            if (seen[id]) { return options; }
+            seen[id] = true;
+            options.push({ id: id, label: id + " FPS" });
+            return options;
+          }, []);
+        }
+
+        function cameraBitrateForMode(mode) {
+          if (!mode) { return 0; }
+          // Start from the previously validated 720p/15 1.5 Mbps profile,
+          // scale for actual pixel and frame rate, then cap bursts to a
+          // sensible P2P interval-video budget.
+          var reference = 1280 * 720 * 15;
+          var scaled = Math.round(1500000 * ((mode.width * mode.height * mode.frameRate) / reference));
+          return Math.max(500000, Math.min(6000000, scaled));
         }
 
         function selectedCameraFormat() {
           var format = appState.cameraFormat;
-          var preset = cameraResolutionPresets[format.selectedSize] || cameraResolutionPresets["1280x720"];
-          var frameRate = allowedCameraFrameRate(format.selectedFrameRate) || 15;
-          var isLowResolution = preset.width === 640;
+          var mode = cameraModeForSelection(format.selectedSize, format.selectedFrameRate, format.modes);
+          if (!mode) { return null; }
           return {
-            width: preset.width,
-            height: preset.height,
-            frameRate: frameRate,
-            bitrateBps: isLowResolution
-              ? (frameRate === 30 ? 1000000 : 750000)
-              : (frameRate === 30 ? 2500000 : 1500000)
+            width: mode.width,
+            height: mode.height,
+            frameRate: mode.frameRate,
+            bitrateBps: cameraBitrateForMode(mode)
           };
         }
 
@@ -3469,10 +3572,119 @@
           return String(width) + " × " + String(height) + " / " + String(frameRate) + " FPS";
         }
 
+        function cameraIntervalRestriction(mode) {
+          if (!mode || !Number.isFinite(appState.intervalSeconds) || appState.intervalSeconds <= 0) {
+            return "";
+          }
+          var frameCount = Math.ceil(appState.intervalSeconds * mode.frameRate);
+          if (frameCount <= 240) { return ""; }
+          var maximumSeconds = 240 / mode.frameRate;
+          return String(mode.frameRate) + " FPS needs a " + maximumSeconds.toFixed(maximumSeconds % 1 ? 1 : 0) +
+            " sec or shorter interval; reduce BPI or choose another native FPS mode.";
+        }
+
         function setCameraFormatState(label, state) {
           elements.cameraFormatState.textContent = label;
           elements.cameraFormatState.classList.remove("is-ready", "is-pending", "is-error");
           if (state) { elements.cameraFormatState.classList.add("is-" + state); }
+        }
+
+        function chooseCameraFormat(mode) {
+          if (!mode) { return; }
+          appState.cameraFormat.selectedSize = cameraResolutionKey(mode.width, mode.height);
+          appState.cameraFormat.selectedFrameRate = mode.frameRate;
+        }
+
+        function chooseAvailableCameraFormat() {
+          var format = appState.cameraFormat;
+          var selected = selectedCameraFormat();
+          if (selected) { return selected; }
+
+          var requested = cameraModeForSelection(cameraResolutionKey(format.requestedWidth, format.requestedHeight),
+                                                  format.requestedFrameRate, format.modes);
+          if (requested) {
+            chooseCameraFormat(requested);
+            return requested;
+          }
+
+          var sameSize = cameraModesForResolution(format.selectedSize, format.modes);
+          var preferred = preferredCameraMode(sameSize, format.selectedFrameRate);
+          if (!preferred) {
+            var largestSize = largestCameraResolution(format.modes);
+            preferred = preferredCameraMode(cameraModesForResolution(largestSize, format.modes),
+                                            format.selectedFrameRate);
+          }
+          chooseCameraFormat(preferred);
+          return preferred;
+        }
+
+        function applyCameraCapabilities(payload, expectedCamera) {
+          payload = payload && typeof payload === "object" ? payload : {};
+          var format = appState.cameraFormat;
+          var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
+          var responseCamera = firstNativeText(payload, ["cameraSymbolicLink", "selectedCameraSymbolicLink", "cameraId"]);
+          if (expectedCamera && selectedCamera && expectedCamera !== selectedCamera) { return; }
+          if (responseCamera && selectedCamera && responseCamera !== selectedCamera) { return; }
+
+          format.capabilitiesLoading = false;
+          format.capabilitiesCameraSymbolicLink = selectedCamera;
+          format.capabilitiesError = nativeText(payload.error);
+          format.modes = normaliseCameraModes(payload.modes);
+          if (!format.modes.length && !format.capabilitiesError) {
+            format.capabilitiesError = "Windows did not report usable capture modes for this camera.";
+          }
+          chooseAvailableCameraFormat();
+          renderCameraHardware();
+        }
+
+        function clearCameraCapabilities() {
+          var format = appState.cameraFormat;
+          format.capabilitiesRequestSequence += 1;
+          format.capabilitiesCameraSymbolicLink = "";
+          format.capabilitiesLoading = false;
+          format.capabilitiesError = "";
+          format.modes = [];
+        }
+
+        function refreshCameraCapabilities(cameraSymbolicLink) {
+          var format = appState.cameraFormat;
+          var selectedCamera = nativeText(cameraSymbolicLink || appState.cameraSelectedSymbolicLink);
+          var sequence = ++format.capabilitiesRequestSequence;
+          if (!selectedCamera) {
+            clearCameraCapabilities();
+            renderCameraHardware();
+            return Promise.resolve(null);
+          }
+
+          format.capabilitiesCameraSymbolicLink = selectedCamera;
+          format.capabilitiesLoading = true;
+          format.capabilitiesError = "";
+          format.modes = [];
+          renderCameraHardware();
+          return bridge.request("video.capabilities", { cameraSymbolicLink: selectedCamera }).then(function (response) {
+            if (sequence !== format.capabilitiesRequestSequence ||
+                selectedCamera !== nativeText(appState.cameraSelectedSymbolicLink)) {
+              return response;
+            }
+            var payload = response && response.payload && typeof response.payload === "object" ? response.payload : {};
+            applyCameraCapabilities(payload, selectedCamera);
+            if (response.state && response.state.video) {
+              applyCameraCaptureStatus(response.state.video);
+            }
+            return response;
+          }).catch(function (error) {
+            if (sequence !== format.capabilitiesRequestSequence ||
+                selectedCamera !== nativeText(appState.cameraSelectedSymbolicLink)) {
+              return null;
+            }
+            format.capabilitiesLoading = false;
+            format.capabilitiesCameraSymbolicLink = selectedCamera;
+            format.modes = [];
+            format.capabilitiesError = error && error.message
+              ? error.message : "The native camera mode list is unavailable.";
+            renderCameraHardware();
+            return null;
+          });
         }
 
         function applyCameraFormatStatus(payload) {
@@ -3494,30 +3706,50 @@
           if (frameRate) { format.frameRate = frameRate; }
           if (previewFrameRate) { format.previewFrameRate = previewFrameRate; }
 
-          var requestedSize = cameraResolutionKey(format.requestedWidth, format.requestedHeight);
-          if (requestedSize) { format.selectedSize = requestedSize; }
-          var allowedRequestedRate = allowedCameraFrameRate(format.requestedFrameRate);
-          if (allowedRequestedRate) { format.selectedFrameRate = allowedRequestedRate; }
+          // Native state retains its last capture settings while stopped. Do
+          // not let that periodic telemetry overwrite a musician’s new
+          // offline choice before they press Start; adopt it only for an
+          // active/pending capture where it represents the real request.
+          var nativeCaptureIsUsingFormat = payload.requested === true || payload.running === true ||
+            appState.cameraPending;
+          if (nativeCaptureIsUsingFormat) {
+            var requestedSize = cameraResolutionKey(format.requestedWidth, format.requestedHeight);
+            if (requestedSize) { format.selectedSize = requestedSize; }
+            if (format.requestedFrameRate) { format.selectedFrameRate = format.requestedFrameRate; }
+          }
+          if (format.modes.length) { chooseAvailableCameraFormat(); }
         }
 
         function renderCameraFormat(captureActive) {
           var format = appState.cameraFormat;
           var selected = selectedCameraFormat();
-          var canChooseFormat = !appState.cameraPending && !captureActive;
+          var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
+          var modesMatchSelectedCamera = selectedCamera &&
+            format.capabilitiesCameraSymbolicLink === selectedCamera;
+          var availableModes = modesMatchSelectedCamera ? format.modes : [];
+          var resolutionOptions = cameraResolutionOptions(availableModes);
+          var frameRateOptions = cameraFrameRateOptions(format.selectedSize, availableModes);
+          var canChooseFormat = !appState.cameraPending && !captureActive &&
+            !format.capabilitiesLoading && !format.capabilitiesError;
           var actual = cameraFormatReadout(format.width, format.height, format.frameRate);
-          var selectedReadout = cameraFormatReadout(selected.width, selected.height, selected.frameRate);
-          var intervalTooLongFor30 = selected.frameRate === 30 &&
-            Number.isFinite(appState.intervalSeconds) && appState.intervalSeconds > 8;
+          var selectedReadout = selected
+            ? cameraFormatReadout(selected.width, selected.height, selected.frameRate) : "";
+          var intervalRestriction = cameraIntervalRestriction(selected);
+          var maximumSize = largestCameraResolution(availableModes);
+          var maxReadout = maximumSize ? maximumSize.replace("x", " × ") : "";
 
-          elements.cameraResolution.value = format.selectedSize;
-          elements.cameraFrameRate.value = String(selected.frameRate);
-          elements.cameraResolution.disabled = !canChooseFormat;
-          elements.cameraFrameRate.disabled = !canChooseFormat;
+          setNativeSelectOptions(elements.cameraResolution, resolutionOptions, format.selectedSize,
+                                 format.capabilitiesLoading ? "Reading native modes…" : "Choose a native resolution",
+                                 canChooseFormat);
+          setNativeSelectOptions(elements.cameraFrameRate, frameRateOptions,
+                                 selected ? String(selected.frameRate) : "",
+                                 resolutionOptions.length ? "Choose a native FPS" : "Choose resolution first",
+                                 canChooseFormat && !!selected);
 
           if (appState.cameraPending) {
             setCameraFormatState(appState.cameraPendingTarget ? "CONFIGURING" : "STOPPING", "pending");
             elements.cameraFormatDetail.textContent = appState.cameraPendingTarget
-              ? "Requesting native " + selectedReadout + "."
+              ? "Requesting native " + (selectedReadout || "camera mode") + "."
               : "Capture is stopping; format controls will unlock shortly.";
           } else if (appState.cameraRunning && actual) {
             setCameraFormatState("NEGOTIATED", "ready");
@@ -3526,16 +3758,31 @@
               " Stop capture to change it.";
           } else if (captureActive) {
             setCameraFormatState("FORMAT LOCKED", "pending");
-            elements.cameraFormatDetail.textContent = "Native capture requested " + selectedReadout + "; waiting for its negotiated mode.";
+            elements.cameraFormatDetail.textContent = "Native capture requested " + (selectedReadout || "a camera mode") +
+              "; stop capture to change it.";
+          } else if (!selectedCamera) {
+            setCameraFormatState("SELECT CAMERA", "pending");
+            elements.cameraFormatDetail.textContent = "Choose a camera to read its real native resolution and FPS modes.";
+          } else if (format.capabilitiesLoading) {
+            setCameraFormatState("READING MODES", "pending");
+            elements.cameraFormatDetail.textContent = "Reading this camera’s native resolutions and frame rates.";
+          } else if (format.capabilitiesError) {
+            setCameraFormatState("MODES UNAVAILABLE", "error");
+            elements.cameraFormatDetail.textContent = format.capabilitiesError;
+          } else if (!selected) {
+            setCameraFormatState("CHOOSE MODE", "pending");
+            elements.cameraFormatDetail.textContent = "Choose one of this camera’s reported native modes before starting.";
           } else if (appState.cameraCaptureError) {
             setCameraFormatState("FORMAT REJECTED", "error");
             elements.cameraFormatDetail.textContent = appState.cameraCaptureError;
-          } else if (intervalTooLongFor30) {
-            setCameraFormatState("30 FPS LIMIT", "error");
-            elements.cameraFormatDetail.textContent = "30 FPS needs an 8 sec or shorter interval; reduce BPI or choose 24 FPS.";
+          } else if (intervalRestriction) {
+            setCameraFormatState("INTERVAL LIMIT", "error");
+            elements.cameraFormatDetail.textContent = intervalRestriction;
           } else {
-            setCameraFormatState("NEXT START", "ready");
-            elements.cameraFormatDetail.textContent = "Selected native " + selectedReadout + "; applies when capture starts.";
+            setCameraFormatState("MODE READY", "ready");
+            elements.cameraFormatDetail.textContent = "Selected native " + selectedReadout +
+              (maxReadout ? "; maximum reported size " + maxReadout + "." : ".") +
+              " Applies when capture starts.";
           }
         }
 
@@ -3754,7 +4001,11 @@
           elements.cameraToggle.setAttribute("aria-label", appState.cameraRunning
             ? "Stop synchronized camera capture" : "Start synchronized camera capture");
           var canStopCamera = appState.cameraRunning || appState.cameraRequested;
-          var canStartCamera = !!selected;
+          var selectedFormat = selectedCameraFormat();
+          var canStartCamera = !!selected && !!selectedFormat &&
+            !appState.cameraFormat.capabilitiesLoading &&
+            !appState.cameraFormat.capabilitiesError &&
+            !cameraIntervalRestriction(selectedFormat);
           elements.cameraToggle.disabled = appState.cameraPending
             || (!canStopCamera && !canStartCamera);
           elements.cameraToggle.textContent = appState.cameraPending
@@ -3840,6 +4091,11 @@
             appState.cameraDevices = payload.cameraDevices;
             appState.cameraHardwareError = nativeText(payload.cameraError);
             renderCameraHardware();
+            var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
+            if (selectedCamera &&
+                appState.cameraFormat.capabilitiesCameraSymbolicLink !== selectedCamera) {
+              refreshCameraCapabilities(selectedCamera);
+            }
           }
         }
 
@@ -3856,6 +4112,8 @@
             } else {
               renderCameraHardware();
             }
+            var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
+            if (selectedCamera) { refreshCameraCapabilities(selectedCamera); }
             return response;
           }).catch(function (error) {
             appState.cameraDevices = [];
@@ -3866,14 +4124,20 @@
           });
         }
 
-        function selectCameraFormat() {
+        function selectCameraFormat(changedField) {
           if (appState.cameraPending || appState.cameraRunning || appState.cameraRequested) { return; }
+          var format = appState.cameraFormat;
           var requestedSize = nativeText(elements.cameraResolution.value);
-          var requestedFrameRate = allowedCameraFrameRate(elements.cameraFrameRate.value);
-          if (Object.prototype.hasOwnProperty.call(cameraResolutionPresets, requestedSize)) {
-            appState.cameraFormat.selectedSize = requestedSize;
+          var requestedFrameRate = positiveCameraFormatValue(elements.cameraFrameRate.value);
+          var modesForRequestedSize = cameraModesForResolution(requestedSize, format.modes);
+          if (modesForRequestedSize.length) {
+            format.selectedSize = requestedSize;
+            if (changedField === "resolution") {
+              chooseCameraFormat(preferredCameraMode(modesForRequestedSize, format.selectedFrameRate));
+            }
           }
-          if (requestedFrameRate) { appState.cameraFormat.selectedFrameRate = requestedFrameRate; }
+          var exactMode = cameraModeForSelection(format.selectedSize, requestedFrameRate, format.modes);
+          if (exactMode) { chooseCameraFormat(exactMode); }
           // A new stopped-state choice deserves a fresh native attempt. The
           // capture result remains the authority once Start is pressed.
           appState.cameraHardwareError = "";
@@ -3891,6 +4155,23 @@
             return;
           }
 
+          var captureFormat = shouldStart ? selectedCameraFormat() : null;
+          if (shouldStart && !captureFormat) {
+            appState.cameraCaptureError = appState.cameraFormat.capabilitiesLoading
+              ? "Wait for JamJar to read this camera’s native modes before starting."
+              : (appState.cameraFormat.capabilitiesError ||
+                 "Choose one of this camera’s native resolution and FPS modes before starting.");
+            renderCameraHardware();
+            return;
+          }
+
+          var intervalRestriction = shouldStart ? cameraIntervalRestriction(captureFormat) : "";
+          if (intervalRestriction) {
+            appState.cameraCaptureError = intervalRestriction;
+            renderCameraHardware();
+            return;
+          }
+
           var sequence = ++appState.cameraRequestSequence;
           appState.cameraPending = true;
           appState.cameraPendingTarget = shouldStart;
@@ -3905,7 +4186,6 @@
           renderCameraHardware();
           var startPayload = {};
           if (shouldStart) {
-            var captureFormat = selectedCameraFormat();
             startPayload = {
               cameraSymbolicLink: selected,
               width: captureFormat.width,
@@ -4660,6 +4940,8 @@
               if (payload.detail && (payload.requested || payload.running)) {
                 elements.videoSourceHint.textContent = payload.detail;
               }
+            } else if (type === "videoCapabilities") {
+              applyCameraCapabilities(payload);
             } else if (type === "hardware") {
               applyNativeHardwareState(payload);
             } else if (type === "audio") {
@@ -4738,20 +5020,24 @@
           appState.cameraSelectedSymbolicLink = nativeText(elements.cameraDevice.value);
           appState.cameraHardwareError = "";
           appState.cameraCaptureError = "";
+          clearCameraCapabilities();
           appState.cameraDetail = appState.cameraSelectedSymbolicLink
             ? (appState.joined
               ? "Selected for the next native capture request."
               : "Ready for native camera preflight; it will synchronize to BPM/BPI when you join.")
             : "Choose a native camera before starting synchronized capture.";
           renderCameraHardware();
+          if (appState.cameraSelectedSymbolicLink) {
+            refreshCameraCapabilities(appState.cameraSelectedSymbolicLink);
+          }
         });
 
         elements.cameraResolution.addEventListener("change", function () {
-          selectCameraFormat();
+          selectCameraFormat("resolution");
         });
 
         elements.cameraFrameRate.addEventListener("change", function () {
-          selectCameraFormat();
+          selectCameraFormat("frameRate");
         });
 
         elements.audioDriver.addEventListener("change", function () {
