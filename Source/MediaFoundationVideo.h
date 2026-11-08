@@ -110,10 +110,11 @@ struct MediaFoundationJpegPreviewSettings
     bool enabled = false;
     std::uint32_t maxWidth = 640;
     std::uint32_t maxHeight = 360;
-    // This is deliberately capped below the capture rate so the native JPEG
-    // feedback route stays observational, but 15 fps is responsive enough to
-    // judge framing and movement rather than looking like a diagnostic feed.
-    std::uint32_t maxFrameRate = 15;
+    // This is deliberately capped below a 30 fps capture rate so the native
+    // JPEG feedback route stays observational. 20 fps is noticeably smoother
+    // for framing and movement without turning preview encoding into a second
+    // full-rate video pipeline.
+    std::uint32_t maxFrameRate = 20;
     std::uint32_t jpegQuality = 78; // Windows Imaging Component scale: 1..100.
     std::size_t maxJpegBytes = 1 * 1024 * 1024;
 

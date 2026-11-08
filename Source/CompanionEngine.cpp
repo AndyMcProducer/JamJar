@@ -14,6 +14,11 @@ namespace ninjam
 namespace
 {
 
+// At the 20 fps native preview cap this preserves up to 400 ms of resources,
+// giving WebView2 time to decode a JPEG without turning preview history into
+// unbounded media storage.
+constexpr std::size_t maximumLocalCameraPreviewSnapshots = 8;
+
 juce::var makeObject()
 {
     return juce::var { new juce::DynamicObject() };
@@ -2134,7 +2139,7 @@ void CompanionEngine::publishLocalCameraPreview (video::MediaFoundationJpegPrevi
     std::shared_ptr<const LocalCameraPreviewSnapshot> immutableSnapshot = std::move (snapshot);
     const std::lock_guard lock { localCameraPreviewMutex };
     localCameraPreviewSnapshots.push_back (std::move (immutableSnapshot));
-    while (localCameraPreviewSnapshots.size() > 3)
+    while (localCameraPreviewSnapshots.size() > maximumLocalCameraPreviewSnapshots)
         localCameraPreviewSnapshots.pop_front();
 }
 

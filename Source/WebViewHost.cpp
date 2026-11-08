@@ -190,7 +190,9 @@ WebViewHost::WebViewHost (CompanionEngine& engineIn,
       engine (engineIn),
       resourceProviderState (std::move (resourceProviderStateIn))
 {
-    startTimerHz (20);
+    // Native camera preview is capped at 20 fps. Poll a little faster so a
+    // newly published JPEG generation is not held back by this UI timer.
+    startTimerHz (30);
     goToURL (juce::WebBrowserComponent::getResourceProviderRoot());
 }
 

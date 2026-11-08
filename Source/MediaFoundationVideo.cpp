@@ -40,7 +40,10 @@ constexpr std::uint32_t kMinimumBitrate = 64'000;
 constexpr std::uint32_t kMaximumBitrate = 50'000'000;
 constexpr std::size_t kMinimumEncodedAccessUnitBytes = 4 * 1024;
 constexpr std::uint32_t kMinimumPreviewFrameRate = 1;
-constexpr std::uint32_t kMaximumPreviewFrameRate = 15;
+// Preview JPEG conversion happens synchronously on the source/H.264 worker.
+// Keep this below 30 fps: a 20 fps preview is smoother than the old 15 fps
+// feedback without asking the capture path to encode a second full-rate feed.
+constexpr std::uint32_t kMaximumPreviewFrameRate = 20;
 constexpr std::uint32_t kMinimumPreviewDimension = 16;
 constexpr std::uint32_t kMaximumPreviewDimension = 1'920;
 constexpr std::uint32_t kMinimumPreviewJpegQuality = 1;
@@ -1352,6 +1355,12 @@ struct MediaFoundationH264Capture::Impl final
     std::atomic<std::uint64_t> emittedPreviewFrames { 0 };
     std::atomic<std::uint64_t> droppedPreviewFrames { 0 };
     std::atomic<std::int32_t> lastNativeError { 0 };
+    // Owned exclusively by the capture worker. This Bresenham-style state
+    // selects an evenly distributed subset of source samples for JPEG
+    // preview, including rates such as 20 out of a 30 fps camera.
+    std::uint32_t previewCadenceSourceRate = 0;
+    std::uint32_t previewCadenceTargetRate = 0;
+    std::uint32_t previewCadenceAccumulator = 0;
 
     [[nodiscard]] bool isOwnerThread() const noexcept
     {
@@ -1383,6 +1392,9 @@ struct MediaFoundationH264Capture::Impl final
         width.store (0, std::memory_order_relaxed);
         height.store (0, std::memory_order_relaxed);
         frameRate.store (0, std::memory_order_relaxed);
+        previewCadenceSourceRate = 0;
+        previewCadenceTargetRate = 0;
+        previewCadenceAccumulator = 0;
         ownerThread = {};
     }
 };
@@ -2227,7 +2239,7 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
     if (sourceSample == nullptr)
         return result;
 
-    const auto sourceSampleIndex = impl->capturedSourceSamples.fetch_add (1, std::memory_order_relaxed) + 1;
+    impl->capturedSourceSamples.fetch_add (1, std::memory_order_relaxed);
     LONGLONG sourceTimestamp = timestamp;
     (void) sourceSample->GetSampleTime (&sourceTimestamp);
     LONGLONG sourceDuration = 0;
@@ -2239,11 +2251,39 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
     // fail or disturb the encoded interval stream.
     const auto& previewSettings = impl->settings.localPreview;
     const auto sourceFrameRate = impl->frameRate.load (std::memory_order_relaxed);
-    const auto previewEverySamples = previewSettings.enabled && sourceFrameRate != 0
-        ? std::max<std::uint32_t> (1u, (sourceFrameRate + previewSettings.maxFrameRate - 1u)
-                                          / previewSettings.maxFrameRate)
+    const auto previewTargetRate = previewSettings.enabled && sourceFrameRate != 0
+        ? std::min (previewSettings.maxFrameRate, sourceFrameRate)
         : 0u;
-    if (previewEverySamples != 0 && ((sourceSampleIndex - 1u) % previewEverySamples) == 0u)
+    bool shouldEncodePreview = false;
+    if (previewTargetRate != 0)
+    {
+        // A simple "every Nth sample" divider cannot represent 20 fps from
+        // a 30 fps source: ceil (30 / 20) would still only make 15 fps.
+        // Maintain an integer phase instead. Starting one unit below the
+        // source rate makes the first preview immediate, then produces
+        // ceil (N * target / source) previews after N source frames.
+        if (impl->previewCadenceSourceRate != sourceFrameRate
+            || impl->previewCadenceTargetRate != previewTargetRate)
+        {
+            impl->previewCadenceSourceRate = sourceFrameRate;
+            impl->previewCadenceTargetRate = previewTargetRate;
+            impl->previewCadenceAccumulator = sourceFrameRate - 1u;
+        }
+
+        const auto nextPhase = static_cast<std::uint64_t> (impl->previewCadenceAccumulator)
+                             + previewTargetRate;
+        if (nextPhase >= sourceFrameRate)
+        {
+            shouldEncodePreview = true;
+            impl->previewCadenceAccumulator = static_cast<std::uint32_t> (
+                nextPhase - sourceFrameRate);
+        }
+        else
+        {
+            impl->previewCadenceAccumulator = static_cast<std::uint32_t> (nextPhase);
+        }
+    }
+    if (shouldEncodePreview)
     {
         try
         {

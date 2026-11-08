@@ -202,9 +202,9 @@ private:
         std::vector<std::uint8_t> jpeg;
     };
     mutable std::mutex localCameraPreviewMutex;
-    // Retain a tiny history so an image request for generation N can finish
-    // if N+1 arrives on the 5 fps camera worker just before WebView2 asks for
-    // the resource. This stays bounded and never stores a MediaStream.
+    // Retain a bounded preview history so an image request for generation N
+    // can finish while newer frames arrive from the 20 fps native JPEG
+    // feedback worker. This stays bounded and never stores a MediaStream.
     std::deque<std::shared_ptr<const LocalCameraPreviewSnapshot>> localCameraPreviewSnapshots;
     std::atomic<std::uint64_t> nextLocalCameraPreviewGeneration { 0 };
     video::MediaFoundationVideoCaptureSettings cameraCaptureSettings;
