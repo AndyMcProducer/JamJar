@@ -126,6 +126,8 @@ juce_add_gui_app(NINJAMCompanion
 target_sources(NINJAMCompanion
     PRIVATE
         Source/Main.cpp
+        Source/NativeGpuCameraPreview.h
+        Source/NativeGpuCameraPreview.cpp
         Source/AudioEngine.h
         Source/AudioEngine.cpp
         Source/CompanionEngine.h
@@ -202,7 +204,9 @@ endif()
 if (WIN32)
     # Native camera/H.264 capture and decode use the in-box Media Foundation
     # APIs. No FFmpeg binary is bundled or loaded by the companion.
-    target_link_libraries(NINJAMCompanion PRIVATE mf mfplat mfreadwrite mfuuid ole32 windowscodecs)
+    target_link_libraries(NINJAMCompanion PRIVATE
+        mf mfplat mfreadwrite mfuuid ole32 windowscodecs
+        d3d11 dxgi d3dcompiler)
 endif()
 
 # The UI is deliberately a separately-built web bundle. If it exists at

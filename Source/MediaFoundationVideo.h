@@ -132,6 +132,35 @@ struct MediaFoundationJpegPreviewFrame
     std::vector<std::uint8_t> jpegBytes;
 };
 
+// A native-only packed NV12 snapshot for the optional Direct3D preview
+// surface. Unlike MediaFoundationJpegPreviewFrame, these bytes are never
+// exposed to WebView2 or a browser resource route. `nv12Bytes` is tightly
+// packed: the Y plane is width * height bytes followed by the interleaved UV
+// plane, with a row pitch of exactly width for both planes.
+struct MediaFoundationNv12PreviewFrame
+{
+    std::uint64_t generation = 0;
+    std::int64_t captureTimestamp100ns = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> nv12Bytes;
+};
+
+// The D3D11 renderer owns the presentation work. The capture worker only
+// makes a bounded, best-effort packed copy into the latest-frame mailbox.
+// This avoids an unbounded producer queue or a graphics call on the camera
+// worker. The default admits up to 1440p (about 5.3 MiB) but intentionally
+// leaves 4K on the JPEG fallback path until a zero-copy source-reader route
+// is implemented.
+struct MediaFoundationNv12PreviewSettings
+{
+    bool enabled = false;
+    std::uint32_t maxFrameRate = 30;
+    std::size_t maxFrameBytes = 8 * 1024 * 1024;
+
+    [[nodiscard]] bool isValid() const noexcept;
+};
+
 struct MediaFoundationVideoCaptureSettings
 {
     // Empty chooses the system's first enumerated video-capture device only
@@ -143,6 +172,7 @@ struct MediaFoundationVideoCaptureSettings
     std::uint32_t targetBitrateBitsPerSecond = 1'500'000;
     std::size_t maxEncodedAccessUnitBytes = 4 * 1024 * 1024;
     MediaFoundationJpegPreviewSettings localPreview;
+    MediaFoundationNv12PreviewSettings nativePreview;
 
     [[nodiscard]] bool isValid() const noexcept;
 };
@@ -162,6 +192,8 @@ struct MediaFoundationVideoCaptureStatus
     std::uint64_t rejectedKeyframeRequests = 0;
     std::uint64_t emittedPreviewFrames = 0;
     std::uint64_t droppedPreviewFrames = 0;
+    std::uint64_t emittedNativePreviewFrames = 0;
+    std::uint64_t droppedNativePreviewFrames = 0;
     std::int32_t lastNativeError = 0;
 };
 
@@ -192,6 +224,10 @@ struct MediaFoundationCaptureReadResult
     // failure must never stop native capture or interval encoding.
     bool hasPreviewFrame = false;
     MediaFoundationJpegPreviewFrame previewFrame;
+    // The native D3D preview has a separate, bounded raw-NV12 handoff. It is
+    // never sent to the WebView and can coexist with a delayed encoder AU.
+    bool hasNativePreviewFrame = false;
+    MediaFoundationNv12PreviewFrame nativePreviewFrame;
 };
 
 // Threading contract:

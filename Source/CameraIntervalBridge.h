@@ -64,6 +64,11 @@ struct CameraIntervalBridgeCallbacks
     // not block interval capture, audio, or WebView. The companion normally
     // atomically swaps this into a native-only resource handoff.
     std::function<void(MediaFoundationJpegPreviewFrame&& preview)> submitPreview;
+    // Runs on the dedicated camera worker with a bounded packed NV12 frame
+    // intended only for the native Direct3D preview overlay. The callback
+    // must atomically replace a latest-frame mailbox and return immediately;
+    // it must never render or block the interval encoder.
+    std::function<void(MediaFoundationNv12PreviewFrame&& preview)> submitGpuPreview;
     std::function<void(std::string_view detail)> onDiagnostic;
 };
 
@@ -108,6 +113,14 @@ struct CameraIntervalBridgeStatus
     // An upper bound for native JPEG feedback. It is kept at or below the
     // negotiated source rate and does not affect interval H.264 capture.
     std::uint32_t previewFrameRate = 0;
+    // The native overlay has registered a raw-frame mailbox. It may still
+    // fall back to JPEG when the selected source format exceeds the bounded
+    // raw handoff budget.
+    bool gpuPreviewAvailable = false;
+    // True only when the bridge is currently using the raw-NV12 handoff for
+    // a native GPU preview. JPEG feedback remains the fallback when false.
+    bool gpuPreviewActive = false;
+    std::uint32_t gpuPreviewFrameRate = 0;
     std::uint64_t activeTimingRevision = 0;
     std::int64_t nextBoundaryRoomMicros = 0;
     std::uint64_t capturedAccessUnits = 0;
@@ -198,6 +211,9 @@ private:
     std::atomic<std::uint32_t> captureHeight { 0 };
     std::atomic<std::uint32_t> captureFrameRate { 0 };
     std::atomic<std::uint32_t> previewFrameRate { 0 };
+    std::atomic<bool> gpuPreviewAvailable { false };
+    std::atomic<bool> gpuPreviewActive { false };
+    std::atomic<std::uint32_t> gpuPreviewFrameRate { 0 };
 
     CameraIntervalBridgeSettings settings;
 

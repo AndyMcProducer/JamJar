@@ -2,6 +2,7 @@
 
 #include "AudioEngine.h"
 #include "IntervalProtocol.h"
+#include "MediaFoundationVideo.h"
 #include "NativeSignalingTransport.h"
 
 #if NINJAM_HAS_OPUS_CODEC
@@ -21,6 +22,21 @@
 
 namespace ninjam
 {
+
+// Geometry reported by the trusted bundled page for the native Direct3D
+// camera preview child window. Values are device-independent page pixels;
+// Main converts them to the JUCE/native coordinate system using deviceScale.
+// This contains no camera data and is deliberately narrow enough to validate
+// at the bridge boundary.
+struct NativeGpuPreviewOverlayBounds
+{
+    bool visible = false;
+    double x = 0.0;
+    double y = 0.0;
+    double width = 0.0;
+    double height = 0.0;
+    double deviceScale = 1.0;
+};
 
 // The only stateful surface made available to the web UI. It intentionally
 // accepts a small command vocabulary and never exposes audio buffers, sockets,
@@ -86,6 +102,16 @@ public:
         std::uint64_t generation,
         std::uint32_t frameIndex) const;
 
+    // Native-only Direct3D preview handoff. The renderer reads a shared,
+    // latest-frame snapshot; no raw camera bytes ever pass through WebView2.
+    // Main sets availability before a camera starts so the capture bridge can
+    // choose the raw 30 fps route or retain its JPEG fallback.
+    void setNativeGpuPreviewAvailable (bool available);
+    [[nodiscard]] std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>
+        getLatestNativeGpuPreviewFrame() const;
+    [[nodiscard]] NativeGpuPreviewOverlayBounds getNativeGpuPreviewOverlayBounds() const;
+    [[nodiscard]] bool setNativeGpuPreviewOverlayBounds (NativeGpuPreviewOverlayBounds bounds);
+
 private:
     juce::var handleRoomJoin (const juce::var& payload);
     juce::var handleRoomLeave();
@@ -96,6 +122,7 @@ private:
     juce::var handleMixSet (const juce::var& payload);
     juce::var handleMetronomeSet (const juce::var& payload);
     juce::var handleChatSend (const juce::var& payload);
+    juce::var handlePreviewOverlayBounds (const juce::var& payload);
 #if NINJAM_HAS_OPUS_CODEC
     juce::var handleVideoStart (const juce::var& payload);
     juce::var handleVideoStop();
@@ -128,6 +155,8 @@ private:
     bool applyTimingMessage (const juce::DynamicObject& message,
                              bool includesPendingTiming);
     std::optional<RoomIntervalClock> parseRoomClock (const juce::DynamicObject& timing) const;
+    void publishNativeGpuPreview (video::MediaFoundationNv12PreviewFrame&& preview);
+    void clearNativeGpuPreview();
 
 #if NINJAM_HAS_OPUS_CODEC
     bool startMediaWorker();
@@ -185,6 +214,16 @@ private:
     std::int64_t serverClockOffsetMicros = 0;
     bool hasServerClockOffset = false;
     bool roomJoinRequested = false;
+
+    // A single owned snapshot prevents the native renderer from retaining a
+    // Media Foundation buffer, queuing camera work, or synchronizing with the
+    // WebView. The capture worker swaps this quickly; Main reads it on its UI
+    // timer and performs all D3D11 work there.
+    std::atomic<bool> nativeGpuPreviewAvailable { false };
+    mutable std::mutex nativeGpuPreviewMutex;
+    std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> latestNativeGpuPreviewFrame;
+    mutable std::mutex nativeGpuPreviewOverlayMutex;
+    NativeGpuPreviewOverlayBounds nativeGpuPreviewOverlayBounds;
 
 #if NINJAM_HAS_OPUS_CODEC
     // This worker owns all codec/reassembly work and is stopped before the

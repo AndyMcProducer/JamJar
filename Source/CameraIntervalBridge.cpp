@@ -21,6 +21,23 @@ constexpr std::int64_t kMaximumKeyframeWindowMicros = 10 * kMicrosPerSecond;
 constexpr std::int64_t kMaximumEarlyKeyframeRetimingMicros = 250'000;
 constexpr auto kFailureBackoff = std::chrono::milliseconds { 25 };
 
+[[nodiscard]] bool fitsNativePreviewBound (
+    const MediaFoundationNv12PreviewSettings& settings,
+    const std::uint32_t width,
+    const std::uint32_t height) noexcept
+{
+    // Capture settings already require even dimensions. Keep this check here
+    // so a malformed caller cannot accidentally enable a fractional NV12
+    // frame size before the Media Foundation worker validates it.
+    if (width == 0 || height == 0 || (width & 1u) != 0 || (height & 1u) != 0)
+        return false;
+
+    const auto lumaBytes = static_cast<std::uint64_t> (width) * height;
+    const auto packedBytes = lumaBytes + lumaBytes / 2u;
+    return packedBytes != 0
+        && packedBytes <= static_cast<std::uint64_t> (settings.maxFrameBytes);
+}
+
 [[nodiscard]] bool isFinitePositiveMicros (std::int64_t value) noexcept
 {
     return value > 0 && value <= kMaximumKeyframeWindowMicros;
@@ -114,6 +131,10 @@ bool CameraIntervalBridge::start (CameraIntervalBridgeSettings requestedSettings
         captureHeight.store (0, std::memory_order_release);
         captureFrameRate.store (0, std::memory_order_release);
         previewFrameRate.store (0, std::memory_order_release);
+        gpuPreviewAvailable.store (settings.callbacks.submitGpuPreview != nullptr,
+                                   std::memory_order_release);
+        gpuPreviewActive.store (false, std::memory_order_release);
+        gpuPreviewFrameRate.store (0, std::memory_order_release);
 
         {
             std::scoped_lock controlLock { controlMutex };
@@ -177,6 +198,9 @@ void CameraIntervalBridge::stop()
     captureHeight.store (0, std::memory_order_release);
     captureFrameRate.store (0, std::memory_order_release);
     previewFrameRate.store (0, std::memory_order_release);
+    gpuPreviewAvailable.store (false, std::memory_order_release);
+    gpuPreviewActive.store (false, std::memory_order_release);
+    gpuPreviewFrameRate.store (0, std::memory_order_release);
     nextBoundaryRoomMicros.store (0, std::memory_order_release);
 }
 
@@ -195,6 +219,9 @@ CameraIntervalBridgeStatus CameraIntervalBridge::getStatus() const
     status.height = captureHeight.load (std::memory_order_acquire);
     status.frameRate = captureFrameRate.load (std::memory_order_acquire);
     status.previewFrameRate = previewFrameRate.load (std::memory_order_acquire);
+    status.gpuPreviewAvailable = gpuPreviewAvailable.load (std::memory_order_acquire);
+    status.gpuPreviewActive = gpuPreviewActive.load (std::memory_order_acquire);
+    status.gpuPreviewFrameRate = gpuPreviewFrameRate.load (std::memory_order_acquire);
     status.activeTimingRevision = activeTimingRevision.load (std::memory_order_acquire);
     status.nextBoundaryRoomMicros = nextBoundaryRoomMicros.load (std::memory_order_acquire);
     status.capturedAccessUnits = capturedAccessUnits.load (std::memory_order_acquire);
@@ -268,16 +295,25 @@ void CameraIntervalBridge::captureLoop()
     try
     {
         MediaFoundationH264Capture capture;
-        // Source-frame JPEG previews are enabled only when a native consumer
-        // is installed. They are generated inside Media Foundation from NV12
-        // and never expose camera privileges to the embedded page.
+        // A Direct3D overlay registers a raw-NV12 mailbox. Its synchronous
+        // capture copy is bounded before the source opens; if the selected
+        // format is too large, retain the existing 20 fps JPEG WebView route
+        // instead. The two paths never run together: JPEG conversion would
+        // only duplicate expensive CPU work while the overlay is live.
         auto captureSettings = settings.capture;
-        captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr;
+        const auto requestedGpuPreview = settings.callbacks.submitGpuPreview != nullptr
+            && fitsNativePreviewBound (captureSettings.nativePreview,
+                                       captureSettings.width, captureSettings.height);
+        captureSettings.nativePreview.enabled = requestedGpuPreview;
+        captureSettings.nativePreview.maxFrameRate = std::min (
+            captureSettings.nativePreview.maxFrameRate, captureSettings.frameRate);
+        captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr
+            && ! requestedGpuPreview;
         // The preview is a bounded native JPEG convenience, not a second
         // video pipeline. Never ask it to work faster than its camera source.
         captureSettings.localPreview.maxFrameRate = std::min (
             captureSettings.localPreview.maxFrameRate, captureSettings.frameRate);
-        const auto startResult = capture.start (captureSettings);
+        auto startResult = capture.start (captureSettings);
         if (! startResult)
         {
             reportError (CameraIntervalBridgeError::captureStartFailed,
@@ -292,7 +328,29 @@ void CameraIntervalBridge::captureLoop()
         // P-frames while waiting for that AU, so accepting an MFT that cannot
         // force keyframes would otherwise leave the user with an apparently
         // running camera that can never emit a valid take.
-        const auto captureStatus = capture.getStatus();
+        auto captureStatus = capture.getStatus();
+        if (captureSettings.nativePreview.enabled
+            && ! fitsNativePreviewBound (captureSettings.nativePreview,
+                                         captureStatus.width, captureStatus.height))
+        {
+            // A source is allowed to negotiate a different actual type than
+            // requested. Reopen before reading any samples so an oversized
+            // raw copy cannot leave the camera without either preview route.
+            // JPEG applies its independent downscale/bound after this restart.
+            capture.stop();
+            captureSettings.nativePreview.enabled = false;
+            captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr;
+            startResult = capture.start (captureSettings);
+            if (! startResult)
+            {
+                reportError (CameraIntervalBridgeError::captureStartFailed,
+                             startResult.detail.empty()
+                                 ? describeMediaFoundationVideoError (startResult.error)
+                                 : startResult.detail);
+                return;
+            }
+            captureStatus = capture.getStatus();
+        }
         if (! captureStatus.keyframeRequestSupported)
         {
             capture.stop();
@@ -312,6 +370,15 @@ void CameraIntervalBridge::captureLoop()
                                                 captureStatus.frameRate)
                                     : 0u,
                                 std::memory_order_release);
+        gpuPreviewAvailable.store (settings.callbacks.submitGpuPreview != nullptr,
+                                   std::memory_order_release);
+        gpuPreviewActive.store (captureSettings.nativePreview.enabled,
+                                std::memory_order_release);
+        gpuPreviewFrameRate.store (captureSettings.nativePreview.enabled
+                                        ? std::min (captureSettings.nativePreview.maxFrameRate,
+                                                    captureStatus.frameRate)
+                                        : 0u,
+                                   std::memory_order_release);
 
         captureStarted.store (true, std::memory_order_release);
         running.store (true, std::memory_order_release);
@@ -364,6 +431,20 @@ void CameraIntervalBridge::captureLoop()
             applyPendingTimingChanges (nowAfterRead);
             updateBoundaryTarget (capture, nowAfterRead);
 
+            if (read.hasNativePreviewFrame && settings.callbacks.submitGpuPreview)
+            {
+                try
+                {
+                    settings.callbacks.submitGpuPreview (std::move (read.nativePreviewFrame));
+                }
+                catch (...)
+                {
+                    // The raw overlay mailbox is observational. A renderer
+                    // fault must never affect H.264 interval capture.
+                    reportDiagnostic ("Dropped a native GPU camera preview after its consumer threw.");
+                }
+            }
+
             if (read.hasPreviewFrame && settings.callbacks.submitPreview)
             {
                 try
@@ -403,6 +484,8 @@ void CameraIntervalBridge::captureLoop()
     captureHeight.store (0, std::memory_order_release);
     captureFrameRate.store (0, std::memory_order_release);
     previewFrameRate.store (0, std::memory_order_release);
+    gpuPreviewActive.store (false, std::memory_order_release);
+    gpuPreviewFrameRate.store (0, std::memory_order_release);
     nextBoundaryRoomMicros.store (0, std::memory_order_release);
 }
 

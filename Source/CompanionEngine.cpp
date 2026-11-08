@@ -18,6 +18,34 @@ namespace
 // giving WebView2 time to decode a JPEG without turning preview history into
 // unbounded media storage.
 constexpr std::size_t maximumLocalCameraPreviewSnapshots = 8;
+constexpr std::size_t maximumNativeGpuPreviewBytes = 8U * 1024U * 1024U;
+constexpr double maximumNativeOverlayCoordinate = 32'768.0;
+constexpr double maximumNativeOverlayExtent = 16'384.0;
+constexpr double minimumNativeOverlayScale = 0.25;
+constexpr double maximumNativeOverlayScale = 8.0;
+
+[[nodiscard]] bool isValidNativeGpuPreviewOverlayBounds (
+    const NativeGpuPreviewOverlayBounds& bounds) noexcept
+{
+    if (! bounds.visible)
+        return true;
+
+    return std::isfinite (bounds.x)
+        && std::isfinite (bounds.y)
+        && std::isfinite (bounds.width)
+        && std::isfinite (bounds.height)
+        && std::isfinite (bounds.deviceScale)
+        && bounds.x >= -maximumNativeOverlayCoordinate
+        && bounds.x <= maximumNativeOverlayCoordinate
+        && bounds.y >= -maximumNativeOverlayCoordinate
+        && bounds.y <= maximumNativeOverlayCoordinate
+        && bounds.width > 0.0
+        && bounds.width <= maximumNativeOverlayExtent
+        && bounds.height > 0.0
+        && bounds.height <= maximumNativeOverlayExtent
+        && bounds.deviceScale >= minimumNativeOverlayScale
+        && bounds.deviceScale <= maximumNativeOverlayScale;
+}
 
 juce::var makeObject()
 {
@@ -273,6 +301,93 @@ CompanionEngine::getLocalCameraPreviewFrame (const std::uint64_t generation,
 #endif
 }
 
+void CompanionEngine::setNativeGpuPreviewAvailable (const bool available)
+{
+    const auto previouslyAvailable = nativeGpuPreviewAvailable.exchange (
+        available, std::memory_order_acq_rel);
+
+    // Availability is established by Main before the user starts a camera.
+    // If a D3D device is later torn down, immediately discard the raw frame
+    // rather than leaving a stale image visible over the WebView fallback.
+    if (! available && previouslyAvailable)
+        clearNativeGpuPreview();
+}
+
+std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>
+CompanionEngine::getLatestNativeGpuPreviewFrame() const
+{
+    const std::lock_guard lock { nativeGpuPreviewMutex };
+    return latestNativeGpuPreviewFrame;
+}
+
+NativeGpuPreviewOverlayBounds CompanionEngine::getNativeGpuPreviewOverlayBounds() const
+{
+    const std::lock_guard lock { nativeGpuPreviewOverlayMutex };
+    return nativeGpuPreviewOverlayBounds;
+}
+
+bool CompanionEngine::setNativeGpuPreviewOverlayBounds (NativeGpuPreviewOverlayBounds bounds)
+{
+    if (! isValidNativeGpuPreviewOverlayBounds (bounds))
+        return false;
+
+    if (! bounds.visible)
+    {
+        // A hidden panel does not need stale geometry. Normalizing it avoids
+        // an accidental resurrection if a page reload reports visibility
+        // before its next layout measurement.
+        bounds.x = 0.0;
+        bounds.y = 0.0;
+        bounds.width = 0.0;
+        bounds.height = 0.0;
+        bounds.deviceScale = 1.0;
+    }
+
+    const std::lock_guard lock { nativeGpuPreviewOverlayMutex };
+    nativeGpuPreviewOverlayBounds = bounds;
+    return true;
+}
+
+void CompanionEngine::publishNativeGpuPreview (
+    video::MediaFoundationNv12PreviewFrame&& preview)
+{
+    // Defence in depth for the UI-thread handoff: Media Foundation already
+    // bounds the source copy, but the renderer must never receive malformed
+    // dimensions or an arbitrary byte vector from a camera callback.
+    if (! nativeGpuPreviewAvailable.load (std::memory_order_acquire)
+        || preview.generation == 0
+        || preview.width < 16 || preview.height < 16
+        || (preview.width & 1u) != 0 || (preview.height & 1u) != 0)
+        return;
+
+    const auto lumaBytes = static_cast<std::uint64_t> (preview.width) * preview.height;
+    const auto packedBytes = lumaBytes + lumaBytes / 2u;
+    if (packedBytes == 0
+        || packedBytes > maximumNativeGpuPreviewBytes
+        || packedBytes != preview.nv12Bytes.size())
+        return;
+
+    std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> snapshot =
+        std::make_shared<video::MediaFoundationNv12PreviewFrame> (std::move (preview));
+    std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> replaced;
+    {
+        const std::lock_guard lock { nativeGpuPreviewMutex };
+        replaced = std::move (latestNativeGpuPreviewFrame);
+        latestNativeGpuPreviewFrame = std::move (snapshot);
+    }
+    // `replaced` is released outside the mailbox lock. A renderer holding it
+    // remains safe, while the camera worker never waits for GPU presentation.
+}
+
+void CompanionEngine::clearNativeGpuPreview()
+{
+    std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> replaced;
+    {
+        const std::lock_guard lock { nativeGpuPreviewMutex };
+        replaced = std::move (latestNativeGpuPreviewFrame);
+    }
+}
+
 juce::var CompanionEngine::dispatch (const juce::var& request)
 {
     const auto* object = request.getDynamicObject();
@@ -311,6 +426,9 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
 
     if (method == "chat.send")
         return handleChatSend (payload);
+
+    if (method == "preview.overlayBounds")
+        return handlePreviewOverlayBounds (payload);
 
 #if NINJAM_HAS_OPUS_CODEC
     if (method == "video.start")
@@ -542,6 +660,9 @@ juce::var CompanionEngine::getState()
     const auto cameraStatus = cameraBridge != nullptr ? cameraBridge->getStatus()
                                                        : video::CameraIntervalBridgeStatus {};
     const auto remoteVideoStatus = remoteVideoPresenter.getStatus();
+    const auto gpuPreview = getLatestNativeGpuPreviewFrame();
+    const auto gpuPreviewAvailable = nativeGpuPreviewAvailable.load (std::memory_order_acquire);
+    const auto gpuPreviewActive = gpuPreviewAvailable && cameraStatus.gpuPreviewActive;
     std::shared_ptr<const LocalCameraPreviewSnapshot> localPreview;
     {
         const std::lock_guard lock { localCameraPreviewMutex };
@@ -567,6 +688,48 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("frameRate", static_cast<int> (cameraStatus.frameRate));
     videoObject.setProperty ("previewFrameRate",
                              static_cast<int> (cameraStatus.previewFrameRate));
+    // The page receives only mode/metadata. The raw NV12 bytes are consumed
+    // by Main's native Direct3D child window and never become a WebView
+    // resource, even while the bundled page controls the overlay geometry.
+    videoObject.setProperty ("gpuPreviewAvailable", gpuPreviewAvailable);
+    videoObject.setProperty ("gpuPreviewActive", gpuPreviewActive);
+    videoObject.setProperty ("gpuPreviewFrameRate",
+                             static_cast<int> (gpuPreviewActive
+                                                    ? cameraStatus.gpuPreviewFrameRate
+                                                    : 0));
+    if (gpuPreviewActive)
+    {
+        videoObject.setProperty (
+            "gpuPreviewDetail",
+            "Native Direct3D preview is receiving bounded NV12 frames; camera interval H.264 remains separate.");
+    }
+    else if (gpuPreviewAvailable && cameraStatus.running && cameraStatus.previewFrameRate != 0)
+    {
+        videoObject.setProperty (
+            "gpuPreviewDetail",
+            "The selected camera format exceeds the raw preview bound, so the 20 fps JPEG WebView fallback is active.");
+    }
+    else if (gpuPreviewAvailable)
+    {
+        videoObject.setProperty (
+            "gpuPreviewDetail",
+            "Native Direct3D preview is available and will activate when the camera starts.");
+    }
+    else
+    {
+        videoObject.setProperty (
+            "gpuPreviewDetail",
+            "Native Direct3D preview is unavailable; the bounded JPEG WebView fallback remains enabled.");
+    }
+    if (gpuPreview != nullptr)
+    {
+        videoObject.setProperty ("gpuPreviewGeneration",
+                                 static_cast<juce::int64> (gpuPreview->generation));
+        videoObject.setProperty ("gpuPreviewWidth", static_cast<int> (gpuPreview->width));
+        videoObject.setProperty ("gpuPreviewHeight", static_cast<int> (gpuPreview->height));
+        videoObject.setProperty ("gpuPreviewCaptureTimestamp100ns",
+                                 static_cast<juce::int64> (gpuPreview->captureTimestamp100ns));
+    }
     videoObject.setProperty ("activeTimingRevision",
                              static_cast<juce::int64> (cameraStatus.activeTimingRevision));
     videoObject.setProperty ("capturedAccessUnits",
@@ -635,6 +798,11 @@ juce::var CompanionEngine::getState()
     }
 #else
     videoObject.setProperty ("available", false);
+    videoObject.setProperty ("gpuPreviewAvailable", false);
+    videoObject.setProperty ("gpuPreviewActive", false);
+    videoObject.setProperty ("gpuPreviewFrameRate", 0);
+    videoObject.setProperty ("gpuPreviewDetail",
+                             "This build has no native Direct3D camera preview.");
     videoObject.setProperty ("detail", "This build has no native video capture bridge.");
 #endif
     rootObject.setProperty ("video", videoState);
@@ -645,7 +813,7 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("chat", chatState);
 
     juce::Array<juce::var> commands;
-    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send",
+    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
 #if NINJAM_HAS_OPUS_CODEC
                                   "video.start", "video.stop", "video.devices", "video.capabilities",
 #endif
@@ -1041,12 +1209,49 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
     return makeResponse (true, {}, result);
 }
 
+juce::var CompanionEngine::handlePreviewOverlayBounds (const juce::var& payload)
+{
+    const auto* object = payload.getDynamicObject();
+    if (object == nullptr || ! object->getProperty ("visible").isBool())
+        return makeResponse (false, "preview.overlayBounds requires a boolean visible value.");
+
+    NativeGpuPreviewOverlayBounds bounds;
+    bounds.visible = static_cast<bool> (object->getProperty ("visible"));
+    if (bounds.visible)
+    {
+        const auto x = finiteNumberProperty (*object, "x");
+        const auto y = finiteNumberProperty (*object, "y");
+        const auto width = finiteNumberProperty (*object, "width");
+        const auto height = finiteNumberProperty (*object, "height");
+        const auto deviceScale = finiteNumberProperty (*object, "deviceScale");
+        if (! x.has_value() || ! y.has_value() || ! width.has_value() || ! height.has_value()
+            || ! deviceScale.has_value())
+        {
+            return makeResponse (
+                false,
+                "preview.overlayBounds requires finite x, y, width, height, and deviceScale values when visible.");
+        }
+
+        bounds.x = *x;
+        bounds.y = *y;
+        bounds.width = *width;
+        bounds.height = *height;
+        bounds.deviceScale = *deviceScale;
+    }
+
+    if (! setNativeGpuPreviewOverlayBounds (bounds))
+        return makeResponse (false, "preview.overlayBounds geometry is outside the native preview limits.");
+
+    return makeResponse (true);
+}
+
 #if NINJAM_HAS_OPUS_CODEC
 
 juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
 {
     clearCameraCaptureFailure();
     clearLocalCameraPreview();
+    clearNativeGpuPreview();
 
     if (! roomClock.isValid())
     {
@@ -2034,6 +2239,13 @@ bool CompanionEngine::startCameraPreflight (
     {
         publishLocalCameraPreview (std::move (preview));
     };
+    if (nativeGpuPreviewAvailable.load (std::memory_order_acquire))
+    {
+        settings.callbacks.submitGpuPreview = [this] (video::MediaFoundationNv12PreviewFrame&& preview)
+        {
+            publishNativeGpuPreview (std::move (preview));
+        };
+    }
     settings.callbacks.onDiagnostic = [] (std::string_view) {};
 
     std::string reason;
@@ -2082,6 +2294,13 @@ bool CompanionEngine::startCameraBridge (
     {
         publishLocalCameraPreview (std::move (preview));
     };
+    if (nativeGpuPreviewAvailable.load (std::memory_order_acquire))
+    {
+        settings.callbacks.submitGpuPreview = [this] (video::MediaFoundationNv12PreviewFrame&& preview)
+        {
+            publishNativeGpuPreview (std::move (preview));
+        };
+    }
     settings.callbacks.onDiagnostic = [] (std::string_view) {};
 
     std::string reason;
@@ -2106,6 +2325,7 @@ void CompanionEngine::stopCameraBridge()
 
     cameraBridge.reset();
     clearLocalCameraPreview();
+    clearNativeGpuPreview();
     cameraCaptureEnabled = false;
     cameraPreflightActive = false;
     cameraBridgeScheduledRevision = 0;

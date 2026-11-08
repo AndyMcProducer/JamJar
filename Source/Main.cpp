@@ -1,15 +1,18 @@
 #include "CompanionEngine.h"
+#include "NativeGpuCameraPreview.h"
 #include "WebViewHost.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <cmath>
 #include <cstdint>
 #include <utility>
 
 namespace ninjam
 {
 
-class MainComponent final : public juce::Component
+class MainComponent final : public juce::Component,
+                            private juce::Timer
 {
 public:
     MainComponent()
@@ -43,17 +46,137 @@ public:
         });
         setOpaque (true);
         addAndMakeVisible (browser);
+
+        // This is deliberately a sibling placed after the windowed WebView2
+        // component. On Windows it owns a transparent, non-activating child
+        // HWND, so D3D11 can present directly above the camera viewport
+        // without allowing the WebView to see raw camera frames or losing
+        // pointer input to the overlay.
+        addChildComponent (gpuPreview);
+        gpuPreview.setAlwaysOnTop (true);
+        (void) gpuPreview.initialise();
+        publishGpuPreviewAvailability();
+
         setSize (1220, 780);
+        startTimerHz (30);
+    }
+
+    ~MainComponent() override
+    {
+        stopTimer();
+        hideNativeGpuPreview();
+
+        // The engine owns capture and must return to the bounded JPEG
+        // feedback route if the renderer goes away before it does.
+        if (gpuPreviewAvailabilityPublished)
+            engine.setNativeGpuPreviewAvailable (false);
     }
 
     void resized() override
     {
         browser.setBounds (getLocalBounds());
+
+        // The DOM's ResizeObserver will shortly publish the new CSS
+        // viewport. Do not keep a stale native child over a different part
+        // of the responsive page while that happens.
+        hideNativeGpuPreview();
     }
 
 private:
+    static double sanitiseOverlayCoordinate (const double value) noexcept
+    {
+        return std::isfinite (value) ? juce::jlimit (-32768.0, 32768.0, value) : 0.0;
+    }
+
+    static double sanitiseOverlayExtent (const double value) noexcept
+    {
+        return std::isfinite (value) ? juce::jlimit (0.0, 32768.0, value) : 0.0;
+    }
+
+    [[nodiscard]] double currentPeerScale() const noexcept
+    {
+        if (auto* const topLevel = getTopLevelComponent())
+            if (auto* const peer = topLevel->getPeer())
+                return juce::jlimit (0.25, 8.0,
+                                     static_cast<double> (peer->getPlatformScaleFactor()));
+
+        return 1.0;
+    }
+
+    void publishGpuPreviewAvailability()
+    {
+        const auto available = gpuPreview.isHardwareAvailable();
+        if (! gpuPreviewAvailabilityPublished || available != gpuPreviewAvailable)
+        {
+            engine.setNativeGpuPreviewAvailable (available);
+            gpuPreviewAvailable = available;
+            gpuPreviewAvailabilityPublished = true;
+        }
+    }
+
+    void hideNativeGpuPreview()
+    {
+        if (! gpuPreviewShowing)
+            return;
+
+        gpuPreview.setPreviewVisible (false);
+        gpuPreview.clearFrame();
+        gpuPreviewShowing = false;
+    }
+
+    void timerCallback() override
+    {
+        publishGpuPreviewAvailability();
+
+        if (! gpuPreviewAvailable)
+        {
+            hideNativeGpuPreview();
+            return;
+        }
+
+        const auto overlay = engine.getNativeGpuPreviewOverlayBounds();
+        const auto frame = engine.getLatestNativeGpuPreviewFrame();
+        if (! overlay.visible || frame == nullptr)
+        {
+            hideNativeGpuPreview();
+            return;
+        }
+
+        // `getBoundingClientRect()` is in WebView CSS pixels. A CSS pixel is
+        // deviceScale physical pixels, while JUCE component bounds are logical
+        // pixels and its child HWND is positioned using the peer's scale.
+        // Converting through physical pixels keeps the D3D child aligned when
+        // either the browser or the JUCE window moves between DPI monitors.
+        const auto browserScale = juce::jlimit (0.25, 8.0,
+                                                sanitiseOverlayExtent (overlay.deviceScale));
+        const auto logicalScale = browserScale / currentPeerScale();
+        const auto x = sanitiseOverlayCoordinate (overlay.x) * logicalScale;
+        const auto y = sanitiseOverlayCoordinate (overlay.y) * logicalScale;
+        const auto width = sanitiseOverlayExtent (overlay.width) * logicalScale;
+        const auto height = sanitiseOverlayExtent (overlay.height) * logicalScale;
+        const auto bounds = juce::Rectangle<double> (x, y, width, height)
+                                .getSmallestIntegerContainer()
+                                .getIntersection (getLocalBounds());
+
+        if (bounds.getWidth() < 1 || bounds.getHeight() < 1)
+        {
+            hideNativeGpuPreview();
+            return;
+        }
+
+        gpuPreview.setBounds (bounds);
+        gpuPreview.toFront (false);
+        gpuPreview.setPreviewVisible (true);
+        gpuPreviewShowing = true;
+        gpuPreview.submitFrame (frame);
+    }
+
     CompanionEngine engine;
     WebViewHost browser;
+    NativeGpuCameraPreview gpuPreview;
+    bool gpuPreviewAvailable = false;
+    bool gpuPreviewAvailabilityPublished = false;
+    bool gpuPreviewShowing = false;
 };
 
 class MainWindow final : public juce::DocumentWindow

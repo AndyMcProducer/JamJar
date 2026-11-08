@@ -715,6 +715,17 @@ void WebViewHost::publishState()
         capture.setProperty ("height", nativeVideo->getProperty ("height"));
         capture.setProperty ("frameRate", nativeVideo->getProperty ("frameRate"));
         capture.setProperty ("previewFrameRate", nativeVideo->getProperty ("previewFrameRate"));
+        // Raw NV12 frames stay exclusively in Main's native D3D overlay.
+        // The bundled page receives only the active/fallback mode so it can
+        // hide its JPEG element and report the correct camera status.
+        capture.setProperty ("gpuPreviewAvailable",
+                             nativeVideo->getProperty ("gpuPreviewAvailable"));
+        capture.setProperty ("gpuPreviewActive",
+                             nativeVideo->getProperty ("gpuPreviewActive"));
+        capture.setProperty ("gpuPreviewFrameRate",
+                             nativeVideo->getProperty ("gpuPreviewFrameRate"));
+        capture.setProperty ("gpuPreviewDetail",
+                             nativeVideo->getProperty ("gpuPreviewDetail"));
         capture.setProperty ("error", nativeVideo->getProperty ("error"));
         capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));

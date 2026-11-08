@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <string_view>
@@ -51,6 +52,9 @@ constexpr std::uint32_t kMaximumPreviewJpegQuality = 100;
 constexpr std::size_t kMinimumPreviewJpegBytes = 1 * 1024;
 constexpr std::size_t kMaximumPreviewJpegBytes = 4 * 1024 * 1024;
 constexpr std::size_t kMaximumPreviewRgbBytes = 16 * 1024 * 1024;
+constexpr std::uint32_t kMaximumNativePreviewFrameRate = 30;
+constexpr std::size_t kMinimumNativePreviewFrameBytes = 4 * 1024;
+constexpr std::size_t kMaximumNativePreviewFrameBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaximumEncoderOutputBuffersPerInput = 32;
 constexpr std::size_t kMaximumDecoderOutputBuffersPerInput = 32;
 
@@ -556,6 +560,106 @@ struct ActivationArray final
     preview.height = outputHeight;
     preview.jpegBytes = std::move (jpeg);
     return S_OK;
+}
+
+// Copy the source-reader NV12 sample into tight rows for the Direct3D preview
+// mailbox. The renderer owns the later GPU upload/colour conversion; keeping
+// this copy bounded and self-contained means it never retains an IMF sample
+// across the capture thread or touches the WebView.
+[[nodiscard]] HRESULT makeNativeNv12PreviewFromSourceSample (
+    IMFSample& sample,
+    const std::int32_t sourceStride,
+    const std::uint32_t sourceWidth,
+    const std::uint32_t sourceHeight,
+    const MediaFoundationNv12PreviewSettings& settings,
+    const std::int64_t captureTimestamp100ns,
+    const std::uint64_t generation,
+    MediaFoundationNv12PreviewFrame& preview)
+{
+    if (! validDimensions (sourceWidth, sourceHeight))
+        return E_INVALIDARG;
+
+    std::size_t lumaBytes = 0;
+    std::size_t packedBytes = 0;
+    if (! checkedMultiply (sourceWidth, sourceHeight, lumaBytes)
+        || lumaBytes > std::numeric_limits<std::size_t>::max() - lumaBytes / 2u)
+        return E_INVALIDARG;
+    packedBytes = lumaBytes + lumaBytes / 2u;
+    if (packedBytes == 0 || packedBytes > settings.maxFrameBytes)
+        return MF_E_BUFFERTOOSMALL;
+
+    const auto stride64 = sourceStride == 0 ? static_cast<std::int64_t> (sourceWidth)
+                                             : static_cast<std::int64_t> (sourceStride);
+    if (stride64 == std::numeric_limits<std::int32_t>::min())
+        return E_INVALIDARG;
+    const auto absoluteStride = static_cast<std::size_t> (stride64 < 0 ? -stride64 : stride64);
+    if (absoluteStride < sourceWidth)
+        return E_INVALIDARG;
+
+    std::size_t sourceLumaBytes = 0;
+    std::size_t sourceChromaBytes = 0;
+    if (! checkedMultiply (absoluteStride, sourceHeight, sourceLumaBytes)
+        || ! checkedMultiply (absoluteStride, sourceHeight / 2u, sourceChromaBytes)
+        || sourceLumaBytes > std::numeric_limits<std::size_t>::max() - sourceChromaBytes)
+        return E_INVALIDARG;
+    const auto requiredSourceBytes = sourceLumaBytes + sourceChromaBytes;
+
+    ComPtr<IMFMediaBuffer> buffer;
+    auto result = sample.ConvertToContiguousBuffer (&buffer);
+    if (FAILED (result) || buffer == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    BYTE* data = nullptr;
+    DWORD maximumLength = 0;
+    DWORD currentLength = 0;
+    result = buffer->Lock (&data, &maximumLength, &currentLength);
+    if (FAILED (result))
+        return result;
+
+    const auto unlock = [&buffer] { buffer->Unlock(); };
+    if (data == nullptr || static_cast<std::size_t> (currentLength) < requiredSourceBytes)
+    {
+        unlock();
+        return MF_E_BUFFERTOOSMALL;
+    }
+
+    try
+    {
+        std::vector<std::uint8_t> packed (packedBytes);
+        const auto* const lumaPlane = data;
+        const auto* const chromaPlane = data + sourceLumaBytes;
+        const bool negativeStride = sourceStride < 0;
+        for (std::uint32_t y = 0; y < sourceHeight; ++y)
+        {
+            const auto physicalY = negativeStride ? sourceHeight - 1u - y : y;
+            std::memcpy (packed.data() + static_cast<std::size_t> (y) * sourceWidth,
+                         lumaPlane + static_cast<std::size_t> (physicalY) * absoluteStride,
+                         sourceWidth);
+        }
+
+        const auto chromaHeight = sourceHeight / 2u;
+        auto* const packedChroma = packed.data() + lumaBytes;
+        for (std::uint32_t y = 0; y < chromaHeight; ++y)
+        {
+            const auto physicalY = negativeStride ? chromaHeight - 1u - y : y;
+            std::memcpy (packedChroma + static_cast<std::size_t> (y) * sourceWidth,
+                         chromaPlane + static_cast<std::size_t> (physicalY) * absoluteStride,
+                         sourceWidth);
+        }
+
+        unlock();
+        preview.generation = generation;
+        preview.captureTimestamp100ns = captureTimestamp100ns;
+        preview.width = sourceWidth;
+        preview.height = sourceHeight;
+        preview.nv12Bytes = std::move (packed);
+        return S_OK;
+    }
+    catch (...)
+    {
+        unlock();
+        throw;
+    }
 }
 
 [[nodiscard]] bool startsWithStartCode (std::span<const std::uint8_t> bytes,
@@ -1300,7 +1404,8 @@ bool MediaFoundationVideoCaptureSettings::isValid() const noexcept
         && targetBitrateBitsPerSecond <= kMaximumBitrate
         && maxEncodedAccessUnitBytes >= kMinimumEncodedAccessUnitBytes
         && maxEncodedAccessUnitBytes <= transport::kMaxVideoEncodedBytes
-        && localPreview.isValid();
+        && localPreview.isValid()
+        && nativePreview.isValid();
 }
 
 bool MediaFoundationJpegPreviewSettings::isValid() const noexcept
@@ -1315,6 +1420,14 @@ bool MediaFoundationJpegPreviewSettings::isValid() const noexcept
         && jpegQuality <= kMaximumPreviewJpegQuality
         && maxJpegBytes >= kMinimumPreviewJpegBytes
         && maxJpegBytes <= kMaximumPreviewJpegBytes;
+}
+
+bool MediaFoundationNv12PreviewSettings::isValid() const noexcept
+{
+    return maxFrameRate >= kMinimumPreviewFrameRate
+        && maxFrameRate <= kMaximumNativePreviewFrameRate
+        && maxFrameBytes >= kMinimumNativePreviewFrameBytes
+        && maxFrameBytes <= kMaximumNativePreviewFrameBytes;
 }
 
 bool MediaFoundationH264DecoderSettings::isValid() const noexcept
@@ -1354,6 +1467,8 @@ struct MediaFoundationH264Capture::Impl final
     std::atomic<std::uint64_t> rejectedKeyframeRequests { 0 };
     std::atomic<std::uint64_t> emittedPreviewFrames { 0 };
     std::atomic<std::uint64_t> droppedPreviewFrames { 0 };
+    std::atomic<std::uint64_t> emittedNativePreviewFrames { 0 };
+    std::atomic<std::uint64_t> droppedNativePreviewFrames { 0 };
     std::atomic<std::int32_t> lastNativeError { 0 };
     // Owned exclusively by the capture worker. This Bresenham-style state
     // selects an evenly distributed subset of source samples for JPEG
@@ -1361,6 +1476,10 @@ struct MediaFoundationH264Capture::Impl final
     std::uint32_t previewCadenceSourceRate = 0;
     std::uint32_t previewCadenceTargetRate = 0;
     std::uint32_t previewCadenceAccumulator = 0;
+    std::uint32_t nativePreviewCadenceSourceRate = 0;
+    std::uint32_t nativePreviewCadenceTargetRate = 0;
+    std::uint32_t nativePreviewCadenceAccumulator = 0;
+    std::uint64_t nextNativePreviewGeneration = 0;
 
     [[nodiscard]] bool isOwnerThread() const noexcept
     {
@@ -1395,6 +1514,10 @@ struct MediaFoundationH264Capture::Impl final
         previewCadenceSourceRate = 0;
         previewCadenceTargetRate = 0;
         previewCadenceAccumulator = 0;
+        nativePreviewCadenceSourceRate = 0;
+        nativePreviewCadenceTargetRate = 0;
+        nativePreviewCadenceAccumulator = 0;
+        nextNativePreviewGeneration = 0;
         ownerThread = {};
     }
 };
@@ -2171,6 +2294,8 @@ MediaFoundationVideoResult MediaFoundationH264Capture::start (
     impl->rejectedKeyframeRequests.store (0, std::memory_order_relaxed);
     impl->emittedPreviewFrames.store (0, std::memory_order_relaxed);
     impl->droppedPreviewFrames.store (0, std::memory_order_relaxed);
+    impl->emittedNativePreviewFrames.store (0, std::memory_order_relaxed);
+    impl->droppedNativePreviewFrames.store (0, std::memory_order_relaxed);
     impl->lastNativeError.store (S_OK, std::memory_order_relaxed);
     impl->running.store (true, std::memory_order_release);
     return makeSuccess();
@@ -2245,45 +2370,83 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
     LONGLONG sourceDuration = 0;
     (void) sourceSample->GetSampleDuration (&sourceDuration);
 
-    // Preview conversion is intentionally best-effort and happens before the
+    // Preview handoffs are intentionally best-effort and happen before the
     // sample enters the H.264 MFT. A bad source layout, WIC failure, or memory
     // pressure may omit a preview, but must never make the real capture read
     // fail or disturb the encoded interval stream.
-    const auto& previewSettings = impl->settings.localPreview;
     const auto sourceFrameRate = impl->frameRate.load (std::memory_order_relaxed);
+    const auto shouldAdvancePreviewCadence = [&] (const std::uint32_t targetRate,
+                                                   std::uint32_t& storedSourceRate,
+                                                   std::uint32_t& storedTargetRate,
+                                                   std::uint32_t& accumulator) noexcept
+    {
+        if (targetRate == 0 || sourceFrameRate == 0)
+            return false;
+
+        // A simple "every Nth sample" divider cannot represent 20 fps from
+        // a 30 fps source. Maintain an integer phase instead. Starting one
+        // unit below the source rate makes the first preview immediate, then
+        // produces ceil (N * target / source) previews after N source frames.
+        if (storedSourceRate != sourceFrameRate || storedTargetRate != targetRate)
+        {
+            storedSourceRate = sourceFrameRate;
+            storedTargetRate = targetRate;
+            accumulator = sourceFrameRate - 1u;
+        }
+
+        const auto nextPhase = static_cast<std::uint64_t> (accumulator) + targetRate;
+        if (nextPhase < sourceFrameRate)
+        {
+            accumulator = static_cast<std::uint32_t> (nextPhase);
+            return false;
+        }
+
+        accumulator = static_cast<std::uint32_t> (nextPhase - sourceFrameRate);
+        return true;
+    };
+
+    const auto& nativePreviewSettings = impl->settings.nativePreview;
+    const auto nativePreviewTargetRate = nativePreviewSettings.enabled && sourceFrameRate != 0
+        ? std::min (nativePreviewSettings.maxFrameRate, sourceFrameRate)
+        : 0u;
+    if (shouldAdvancePreviewCadence (nativePreviewTargetRate,
+                                     impl->nativePreviewCadenceSourceRate,
+                                     impl->nativePreviewCadenceTargetRate,
+                                     impl->nativePreviewCadenceAccumulator))
+    {
+        try
+        {
+            MediaFoundationNv12PreviewFrame preview;
+            const auto previewResult = makeNativeNv12PreviewFromSourceSample (
+                *sourceSample.Get(), impl->sourceStride,
+                impl->width.load (std::memory_order_relaxed),
+                impl->height.load (std::memory_order_relaxed), nativePreviewSettings,
+                sourceTimestamp, ++impl->nextNativePreviewGeneration, preview);
+            if (previewResult == S_OK && ! preview.nv12Bytes.empty())
+            {
+                result.hasNativePreviewFrame = true;
+                result.nativePreviewFrame = std::move (preview);
+                impl->emittedNativePreviewFrames.fetch_add (1, std::memory_order_relaxed);
+            }
+            else
+            {
+                impl->droppedNativePreviewFrames.fetch_add (1, std::memory_order_relaxed);
+            }
+        }
+        catch (...)
+        {
+            impl->droppedNativePreviewFrames.fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+
+    const auto& previewSettings = impl->settings.localPreview;
     const auto previewTargetRate = previewSettings.enabled && sourceFrameRate != 0
         ? std::min (previewSettings.maxFrameRate, sourceFrameRate)
         : 0u;
-    bool shouldEncodePreview = false;
-    if (previewTargetRate != 0)
-    {
-        // A simple "every Nth sample" divider cannot represent 20 fps from
-        // a 30 fps source: ceil (30 / 20) would still only make 15 fps.
-        // Maintain an integer phase instead. Starting one unit below the
-        // source rate makes the first preview immediate, then produces
-        // ceil (N * target / source) previews after N source frames.
-        if (impl->previewCadenceSourceRate != sourceFrameRate
-            || impl->previewCadenceTargetRate != previewTargetRate)
-        {
-            impl->previewCadenceSourceRate = sourceFrameRate;
-            impl->previewCadenceTargetRate = previewTargetRate;
-            impl->previewCadenceAccumulator = sourceFrameRate - 1u;
-        }
-
-        const auto nextPhase = static_cast<std::uint64_t> (impl->previewCadenceAccumulator)
-                             + previewTargetRate;
-        if (nextPhase >= sourceFrameRate)
-        {
-            shouldEncodePreview = true;
-            impl->previewCadenceAccumulator = static_cast<std::uint32_t> (
-                nextPhase - sourceFrameRate);
-        }
-        else
-        {
-            impl->previewCadenceAccumulator = static_cast<std::uint32_t> (nextPhase);
-        }
-    }
-    if (shouldEncodePreview)
+    if (shouldAdvancePreviewCadence (previewTargetRate,
+                                     impl->previewCadenceSourceRate,
+                                     impl->previewCadenceTargetRate,
+                                     impl->previewCadenceAccumulator))
     {
         try
         {
@@ -2385,6 +2548,8 @@ MediaFoundationVideoCaptureStatus MediaFoundationH264Capture::getStatus() const 
     status.rejectedKeyframeRequests = impl->rejectedKeyframeRequests.load (std::memory_order_relaxed);
     status.emittedPreviewFrames = impl->emittedPreviewFrames.load (std::memory_order_relaxed);
     status.droppedPreviewFrames = impl->droppedPreviewFrames.load (std::memory_order_relaxed);
+    status.emittedNativePreviewFrames = impl->emittedNativePreviewFrames.load (std::memory_order_relaxed);
+    status.droppedNativePreviewFrames = impl->droppedNativePreviewFrames.load (std::memory_order_relaxed);
     status.lastNativeError = impl->lastNativeError.load (std::memory_order_relaxed);
     return status;
 }

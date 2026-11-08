@@ -67,6 +67,19 @@ int main (int argc, char* argv[])
     capture.localPreview = preview;
     assert (capture.isValid());
 
+    MediaFoundationNv12PreviewSettings nativePreview;
+    assert (nativePreview.isValid());
+    assert (nativePreview.maxFrameRate == 30);
+    nativePreview.maxFrameRate = 31;
+    assert (! nativePreview.isValid());
+    nativePreview.maxFrameRate = 30;
+    nativePreview.maxFrameBytes = 4 * 1024 - 1;
+    assert (! nativePreview.isValid());
+    nativePreview.maxFrameBytes = 8 * 1024 * 1024;
+    assert (nativePreview.isValid());
+    capture.nativePreview = nativePreview;
+    assert (capture.isValid());
+
     MediaFoundationH264DecoderSettings decoder;
     assert (decoder.isValid());
     decoder.maxDecodedFrameBytes = 1;

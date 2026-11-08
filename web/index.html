@@ -1683,8 +1683,9 @@
 
       .local-channel-slate small { color: var(--cyan); }
 
-      /* The WebView never opens a camera itself.  This is a compact surface
-         for the JPEG preview published by the native capture engine. */
+      /* The WebView never opens a camera itself. This remains a display-only
+         surface: Windows may place a native D3D preview HWND over this exact
+         viewport, otherwise the bounded JPEG fallback remains visible. */
       .local-preview {
         display: grid;
         gap: 8px;
@@ -1748,6 +1749,14 @@
       }
 
       .local-preview.has-image .local-preview-image { opacity: 1; }
+
+      /* A native child HWND sits above this viewport in GPU mode. Hiding the
+         WebView bitmap prevents a stale JPEG from flashing below it while the
+         native renderer is presenting raw NV12 frames. */
+      .local-preview[data-native-preview="gpu"] .local-preview-image,
+      .local-preview[data-native-preview="gpu"] .local-preview-empty {
+        opacity: 0;
+      }
 
       .local-preview-empty {
         position: absolute;
@@ -2629,7 +2638,7 @@
                 <span class="field-label" id="localPreviewLabel">Your camera</span>
                 <strong class="local-preview-state" id="localPreviewState">CAMERA OFF</strong>
               </div>
-              <div class="local-preview-viewport">
+              <div class="local-preview-viewport" id="localPreviewViewport">
                 <img class="local-preview-image" id="localPreviewImage" alt="" aria-hidden="true" draggable="false" decoding="async">
                 <div class="local-preview-empty" id="localPreviewEmpty" role="status" aria-live="polite">
                   <span>Native camera preview</span>
@@ -2879,6 +2888,12 @@
             imageLoaded: false,
             imageError: false
           },
+          nativeGpuPreview: {
+            available: false,
+            active: false,
+            frameRate: 0,
+            detail: ""
+          },
           toastTimer: 0
         };
 
@@ -2909,6 +2924,7 @@
           cameraFormatState: document.getElementById("cameraFormatState"),
           cameraFormatDetail: document.getElementById("cameraFormatDetail"),
           localPreview: document.getElementById("localPreview"),
+          localPreviewViewport: document.getElementById("localPreviewViewport"),
           localPreviewState: document.getElementById("localPreviewState"),
           localPreviewImage: document.getElementById("localPreviewImage"),
           localPreviewEmpty: document.getElementById("localPreviewEmpty"),
@@ -3690,6 +3706,7 @@
         function applyCameraFormatStatus(payload) {
           payload = payload && typeof payload === "object" ? payload : {};
           var format = appState.cameraFormat;
+          var gpuPreview = appState.nativeGpuPreview;
           var requestedWidth = positiveCameraFormatValue(payload.requestedWidth);
           var requestedHeight = positiveCameraFormatValue(payload.requestedHeight);
           var requestedFrameRate = positiveCameraFormatValue(payload.requestedFrameRate);
@@ -3705,6 +3722,18 @@
           if (height) { format.height = height; }
           if (frameRate) { format.frameRate = frameRate; }
           if (previewFrameRate) { format.previewFrameRate = previewFrameRate; }
+
+          if (typeof payload.gpuPreviewAvailable === "boolean") {
+            gpuPreview.available = payload.gpuPreviewAvailable;
+          }
+          if (typeof payload.gpuPreviewActive === "boolean") {
+            gpuPreview.active = payload.gpuPreviewActive;
+          }
+          var gpuPreviewFrameRate = positiveCameraFormatValue(payload.gpuPreviewFrameRate);
+          if (gpuPreviewFrameRate) { gpuPreview.frameRate = gpuPreviewFrameRate; }
+          if (Object.prototype.hasOwnProperty.call(payload, "gpuPreviewDetail")) {
+            gpuPreview.detail = nativeText(payload.gpuPreviewDetail);
+          }
 
           // Native state retains its last capture settings while stopped. Do
           // not let that periodic telemetry overwrite a musician’s new
@@ -3823,6 +3852,71 @@
         */
         var nativeLocalPreviewFrameRoute = "local-video/frame.jpg";
 
+        // The native D3D preview is an HWND over the viewport, not a browser
+        // MediaStream. Report only bounded geometry when that layout changes;
+        // the native side owns all camera frames and input remains with the
+        // WebView outside the transparent preview child window.
+        var nativePreviewOverlayReporter = {
+          scheduled: false,
+          pending: false,
+          lastKey: "",
+          pendingKey: ""
+        };
+
+        function nativeOverlayCoordinate(value) {
+          value = Number(value);
+          return Number.isFinite(value) && value >= -32768 && value <= 32768 ? value : 0;
+        }
+
+        function nativeOverlayExtent(value) {
+          value = Number(value);
+          return Number.isFinite(value) && value >= 0 && value <= 32768 ? value : 0;
+        }
+
+        function scheduleNativePreviewOverlayBounds() {
+          if (nativePreviewOverlayReporter.scheduled) { return; }
+          nativePreviewOverlayReporter.scheduled = true;
+          var schedule = window.requestAnimationFrame || function (callback) {
+            return window.setTimeout(callback, 16);
+          };
+          schedule(function () {
+            nativePreviewOverlayReporter.scheduled = false;
+            reportNativePreviewOverlayBounds();
+          });
+        }
+
+        function reportNativePreviewOverlayBounds() {
+          if (!elements.localPreviewViewport) { return; }
+          var rect = elements.localPreviewViewport.getBoundingClientRect();
+          var gpu = appState.nativeGpuPreview;
+          var captureVisible = appState.cameraRunning || appState.cameraRequested || appState.cameraPending;
+          var payload = {
+            x: nativeOverlayCoordinate(rect.left),
+            y: nativeOverlayCoordinate(rect.top),
+            width: nativeOverlayExtent(rect.width),
+            height: nativeOverlayExtent(rect.height),
+            deviceScale: Math.max(0.25, Math.min(8, Number(window.devicePixelRatio) || 1)),
+            visible: gpu.available === true && gpu.active === true && captureVisible &&
+              rect.width >= 8 && rect.height >= 8
+          };
+          var key = [payload.x.toFixed(2), payload.y.toFixed(2), payload.width.toFixed(2),
+            payload.height.toFixed(2), payload.deviceScale.toFixed(3), payload.visible ? "1" : "0"].join(":");
+
+          nativePreviewOverlayReporter.pendingKey = key;
+          if (nativePreviewOverlayReporter.pending || key === nativePreviewOverlayReporter.lastKey) { return; }
+          nativePreviewOverlayReporter.pending = true;
+          nativePreviewOverlayReporter.lastKey = key;
+          bridge.request("preview.overlayBounds", payload).catch(function () {
+            // The JPEG path remains valid on builds without the native GPU
+            // overlay command, so this diagnostic geometry request is quiet.
+          }).then(function () {
+            nativePreviewOverlayReporter.pending = false;
+            if (nativePreviewOverlayReporter.pendingKey !== nativePreviewOverlayReporter.lastKey) {
+              scheduleNativePreviewOverlayBounds();
+            }
+          });
+        }
+
         function nativeLocalPreviewUrl(payload) {
           payload = payload && typeof payload === "object" ? payload : {};
           var resource = nativeText(payload.resource);
@@ -3864,6 +3958,8 @@
         function renderLocalPreview() {
           var preview = appState.localPreview;
           var capturePending = appState.cameraPending || appState.cameraRequested || appState.cameraRunning || preview.running;
+          var gpuPreview = appState.nativeGpuPreview;
+          var gpuActive = gpuPreview.available === true && gpuPreview.active === true && capturePending;
           var hasImage = preview.imageLoaded && !!preview.resource &&
             (preview.running || appState.cameraRunning || appState.cameraRequested);
           var nativeError = nativeText(preview.error) || nativeText(appState.cameraCaptureError);
@@ -3872,7 +3968,13 @@
           var emptyText = "START CAMERA TO PREVIEW";
           var hint = "Native preview appears here after capture starts.";
 
-          if (nativeError) {
+          if (gpuActive) {
+            state = "live";
+            label = "NATIVE GPU";
+            emptyText = "NATIVE GPU PREVIEW";
+            hint = nativeText(gpuPreview.detail)
+              || "Native Direct3D preview from the local capture engine.";
+          } else if (nativeError) {
             state = "error";
             label = "PREVIEW UNAVAILABLE";
             emptyText = "NATIVE PREVIEW UNAVAILABLE";
@@ -3903,12 +4005,24 @@
           }
 
           elements.localPreview.dataset.previewState = state;
-          elements.localPreview.classList.toggle("has-image", hasImage);
+          elements.localPreview.dataset.nativePreview = gpuActive ? "gpu" : "jpeg";
+          elements.localPreview.classList.toggle("has-image", hasImage || gpuActive);
           elements.localPreviewState.textContent = label;
           elements.localPreviewEmptyText.textContent = emptyText;
           elements.localPreviewHint.textContent = hint;
 
-          if (hasImage) {
+          if (gpuActive) {
+            elements.localPreviewImage.setAttribute("aria-hidden", "true");
+            elements.localPreviewImage.alt = "";
+            elements.localPreviewEmpty.setAttribute("aria-hidden", "true");
+            var gpuDimensions = appState.cameraFormat.width && appState.cameraFormat.height
+              ? String(appState.cameraFormat.width) + " × " + String(appState.cameraFormat.height)
+              : "NATIVE";
+            var gpuRate = positiveCameraFormatValue(gpuPreview.frameRate)
+              || appState.cameraFormat.frameRate;
+            elements.localPreviewMeta.textContent = gpuDimensions + " / NATIVE GPU" +
+              (gpuRate ? " / " + String(gpuRate) + " FPS" : "");
+          } else if (hasImage) {
             elements.localPreviewImage.setAttribute("aria-hidden", "false");
             elements.localPreviewImage.alt = "Your live native camera preview";
             elements.localPreviewEmpty.setAttribute("aria-hidden", "true");
@@ -3924,6 +4038,7 @@
             elements.localPreviewEmpty.removeAttribute("aria-hidden");
             elements.localPreviewMeta.textContent = "";
           }
+          scheduleNativePreviewOverlayBounds();
         }
 
         function setLocalCameraPreview(payload) {
@@ -4065,6 +4180,8 @@
             appState.cameraFormat.height = 0;
             appState.cameraFormat.frameRate = 0;
             appState.cameraFormat.previewFrameRate = 0;
+            appState.nativeGpuPreview.active = false;
+            appState.nativeGpuPreview.frameRate = 0;
           }
           var selected = firstNativeText(payload, ["cameraSymbolicLink", "selectedCameraSymbolicLink", "cameraId"]);
           if (selected) { appState.cameraSelectedSymbolicLink = selected; }
@@ -4977,6 +5094,19 @@
         renderAudioHardware();
         renderCameraHardware();
         renderLocalPreview();
+
+        // The WebView owns responsive layout while the optional GPU preview
+        // owns its native pixels. Keep their shared viewport in step on actual
+        // layout changes, not on a presentation-rate polling loop.
+        if (typeof window.ResizeObserver === "function" && elements.localPreviewViewport) {
+          var nativePreviewResizeObserver = new window.ResizeObserver(function () {
+            scheduleNativePreviewOverlayBounds();
+          });
+          nativePreviewResizeObserver.observe(elements.localPreviewViewport);
+        }
+        window.addEventListener("resize", scheduleNativePreviewOverlayBounds);
+        window.addEventListener("scroll", scheduleNativePreviewOverlayBounds, true);
+        window.setTimeout(scheduleNativePreviewOverlayBounds, 250);
 
         elements.joinButton.addEventListener("click", function () {
           if (appState.joined || appState.joinRequested) {
