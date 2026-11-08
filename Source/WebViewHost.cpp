@@ -599,6 +599,7 @@ void WebViewHost::publishState()
         auto& capture = objectFor (capturePayload);
         capture.setProperty ("requested", nativeVideo->getProperty ("requested"));
         capture.setProperty ("running", nativeVideo->getProperty ("running"));
+        capture.setProperty ("preflight", nativeVideo->getProperty ("preflight"));
         capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));
     }

@@ -462,6 +462,7 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("available", true);
     videoObject.setProperty ("requested", cameraCaptureEnabled);
     videoObject.setProperty ("running", cameraStatus.running);
+    videoObject.setProperty ("preflight", cameraPreflightActive);
     videoObject.setProperty ("captureStarted", cameraStatus.captureStarted);
     videoObject.setProperty ("activeTimingRevision",
                              static_cast<juce::int64> (cameraStatus.activeTimingRevision));
@@ -632,7 +633,14 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 #if NINJAM_HAS_OPUS_CODEC
     // A joining operation starts a new room-clock generation. Stop the old
     // codec worker before replacing its clock or transport underneath it.
+    // Preserve an explicit offline camera preflight request: the worker is
+    // rebuilt only after the authoritative room clock arrives, where the
+    // camera bridge is reopened against that shared epoch.
+    const auto resumeCameraAfterJoin = cameraCaptureEnabled;
+    const auto preservedCameraSettings = cameraCaptureSettings;
     stopMediaWorker();
+    cameraCaptureEnabled = resumeCameraAfterJoin;
+    cameraCaptureSettings = preservedCameraSettings;
 #endif
 
     roomId = requestedRoom;
@@ -899,8 +907,8 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
 
 juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
 {
-    if (! transport.getStatus().joined || ! roomClock.isValid())
-        return makeResponse (false, "Join a room with an authoritative BPM/BPI clock before starting camera capture.");
+    if (! roomClock.isValid())
+        return makeResponse (false, "The local BPM/BPI clock is invalid, so camera capture cannot start.");
 
     if (cameraBridge != nullptr && cameraBridge->isRunning())
         return makeResponse (true);
@@ -949,6 +957,29 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     stopMediaWorker();
     cameraCaptureEnabled = true;
     cameraCaptureSettings = requested;
+
+    if (! transport.getStatus().joined)
+    {
+        juce::String error;
+        if (! startCameraPreflight (requested, &error))
+        {
+            cameraCaptureEnabled = false;
+            return makeResponse (false, error.isNotEmpty()
+                                           ? error
+                                           : "The Media Foundation camera worker could not start.");
+        }
+
+        auto result = makeObject();
+        auto& object = objectFor (result);
+        object.setProperty ("requested", true);
+        object.setProperty ("width", static_cast<int> (requested.width));
+        object.setProperty ("height", static_cast<int> (requested.height));
+        object.setProperty ("frameRate", static_cast<int> (requested.frameRate));
+        object.setProperty (
+            "detail",
+            "Opening the selected camera for native preflight. It is independent of the audio route and will be rebuilt on the room's authoritative BPM/BPI clock when you join.");
+        return makeResponse (true, {}, result);
+    }
 
     if (! startMediaWorker())
     {
@@ -1293,7 +1324,50 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             if (mediaWorker == nullptr)
             {
                 if (! startMediaWorker())
+                {
+                    // The room can be connected before its native audio route
+                    // is ready (for example a non-48 kHz device). Keep an
+                    // explicit camera preflight alive in that case; it sends
+                    // nothing until a room media worker can be configured.
+                    if (cameraCaptureEnabled && cameraBridge == nullptr)
+                    {
+                        juce::String cameraError;
+                        if (! startCameraPreflight (cameraCaptureSettings, &cameraError))
+                        {
+                            cameraCaptureEnabled = false;
+                            if (cameraError.isNotEmpty())
+                                lastNetworkError = cameraError;
+                        }
+                    }
                     return;
+                }
+
+                // A user may have started camera preflight before joining.
+                // Reopen that exact device only after the authoritative room
+                // epoch is installed, never reusing pre-room access units.
+                if (cameraCaptureEnabled && (cameraBridge == nullptr || cameraPreflightActive))
+                {
+                    const auto resumeCameraSettings = cameraCaptureSettings;
+                    if (cameraPreflightActive)
+                    {
+                        stopCameraBridge();
+                        cameraCaptureEnabled = true;
+                        cameraCaptureSettings = resumeCameraSettings;
+                    }
+
+                    juce::String cameraError;
+                    if (! startCameraBridge (resumeCameraSettings, &cameraError))
+                    {
+                        stopMediaWorker();
+                        cameraCaptureEnabled = false;
+                        (void) startMediaWorker();
+                        lastNetworkError = cameraError.isNotEmpty()
+                            ? cameraError
+                            : "The native camera worker could not resume on the room clock.";
+                        lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
+                        return;
+                    }
+                }
             }
             else
             {
@@ -1342,11 +1416,79 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             // independent codec state on the current clock rather than
             // continuing to encode against stale BPM/BPI.
             if (mediaWorker == nullptr)
-                (void) startMediaWorker();
+            {
+                if (! startMediaWorker())
+                    return;
+
+                // A timing revision may be the first event after a selected
+                // audio route became usable. Replace any local-only camera
+                // preflight with the real room-clock bridge before this new
+                // worker can publish interval media.
+                if (cameraCaptureEnabled && (cameraBridge == nullptr || cameraPreflightActive))
+                {
+                    const auto resumeCameraSettings = cameraCaptureSettings;
+                    if (cameraPreflightActive)
+                    {
+                        stopCameraBridge();
+                        cameraCaptureEnabled = true;
+                        cameraCaptureSettings = resumeCameraSettings;
+                    }
+
+                    juce::String cameraError;
+                    if (! startCameraBridge (resumeCameraSettings, &cameraError))
+                    {
+                        stopMediaWorker();
+                        cameraCaptureEnabled = false;
+                        (void) startMediaWorker();
+                        lastNetworkError = cameraError.isNotEmpty()
+                            ? cameraError
+                            : "The native camera worker could not resume on the room clock.";
+                        lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
+                        return;
+                    }
+                }
+            }
             else if (mediaWorker->getStatus().activeTimingRevision != roomClock.revision)
             {
+                const auto resumeCamera = cameraCaptureEnabled;
+                const auto resumeCameraSettings = cameraCaptureSettings;
                 stopMediaWorker();
-                (void) startMediaWorker();
+                cameraCaptureEnabled = resumeCamera;
+                cameraCaptureSettings = resumeCameraSettings;
+
+                if (! startMediaWorker())
+                {
+                    // Keep the explicitly selected camera available as local
+                    // preflight if the new room media configuration cannot
+                    // start (for example while an audio route is reconfiguring).
+                    if (resumeCamera)
+                    {
+                        juce::String cameraError;
+                        if (! startCameraPreflight (resumeCameraSettings, &cameraError))
+                        {
+                            cameraCaptureEnabled = false;
+                            if (cameraError.isNotEmpty())
+                                lastNetworkError = cameraError;
+                        }
+                    }
+                    return;
+                }
+
+                if (resumeCamera)
+                {
+                    juce::String cameraError;
+                    if (! startCameraBridge (resumeCameraSettings, &cameraError))
+                    {
+                        stopMediaWorker();
+                        cameraCaptureEnabled = false;
+                        (void) startMediaWorker();
+                        lastNetworkError = cameraError.isNotEmpty()
+                            ? cameraError
+                            : "The native camera worker could not resume after the BPM/BPI change.";
+                        lastNetworkDetail = "Camera capture stopped; audio-only room media was restored.";
+                        return;
+                    }
+                }
             }
 #endif
             lastNetworkError.clear();
@@ -1600,6 +1742,49 @@ void CompanionEngine::stopMediaWorker()
     audio.clearRemotePlayout();
 }
 
+bool CompanionEngine::startCameraPreflight (
+    const video::MediaFoundationVideoCaptureSettings& requestedSettings,
+    juce::String* error)
+{
+    // This is a genuine native capture/encode path, not a WebView preview.
+    // Before a room exists its complete H.264 access units are deliberately
+    // discarded, allowing the musician to grant Windows access and validate
+    // the selected device without an audio route or peer transport.
+    // Use an independent, bounded local interval clock here. A previously
+    // visited room may have a deliberately long BPM/BPI interval, which must
+    // never make a hardware preflight unavailable before the next room joins.
+    RoomIntervalClock preflightClock;
+    preflightClock.roomEpochMicros = roomNowMicros();
+    preflightClock.bpm = 120.0;
+    preflightClock.beatsPerInterval = 16;
+    preflightClock.revision = 1;
+
+    auto bridge = std::make_unique<video::CameraIntervalBridge>();
+    video::CameraIntervalBridgeSettings settings;
+    settings.capture = requestedSettings;
+    settings.initialClock = preflightClock;
+    settings.roomNowMicros = [] { return roomNowMicros(); };
+    settings.callbacks.submitAccessUnit = [] (media::H264CaptureAccessUnit&&,
+                                              std::string*)
+    {
+        return true;
+    };
+    settings.callbacks.onDiagnostic = [] (std::string_view) {};
+
+    std::string reason;
+    if (! bridge->start (std::move (settings), &reason))
+    {
+        if (error != nullptr)
+            *error = juce::String::fromUTF8 (reason.c_str());
+        return false;
+    }
+
+    cameraBridge = std::move (bridge);
+    cameraPreflightActive = true;
+    cameraBridgeScheduledRevision = preflightClock.revision;
+    return true;
+}
+
 bool CompanionEngine::startCameraBridge (
     const video::MediaFoundationVideoCaptureSettings& requestedSettings,
     juce::String* error)
@@ -1639,6 +1824,7 @@ bool CompanionEngine::startCameraBridge (
     }
 
     cameraBridge = std::move (bridge);
+    cameraPreflightActive = false;
     cameraBridgeScheduledRevision = roomClock.revision;
     schedulePendingMediaTiming();
     return true;
@@ -1651,6 +1837,7 @@ void CompanionEngine::stopCameraBridge()
 
     cameraBridge.reset();
     cameraCaptureEnabled = false;
+    cameraPreflightActive = false;
     cameraBridgeScheduledRevision = 0;
 }
 

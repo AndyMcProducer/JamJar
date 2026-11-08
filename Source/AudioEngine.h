@@ -248,6 +248,7 @@ private:
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
     void audioDeviceError (const juce::String& message) override;
+    void ensureAutomaticStereoOutputPair();
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                            int totalNumInputChannels,
                                            float* const* outputChannelData,

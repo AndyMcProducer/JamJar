@@ -2585,6 +2585,7 @@
           cameraSelectedSymbolicLink: "",
           cameraRequested: false,
           cameraRunning: false,
+          cameraPreflight: false,
           cameraPending: false,
           cameraPendingTarget: false,
           cameraHardwareError: "",
@@ -3088,8 +3089,14 @@
             type: type,
             input: changedControl === "driver" ? "" : nativeText(elements.audioInputDevice.value),
             output: changedControl === "driver" ? "" : nativeText(elements.audioOutputDevice.value),
-            inputChannels: changedControl === "driver" ? "" : nativeText(elements.audioInputChannels.value),
-            outputChannels: changedControl === "driver" ? "" : nativeText(elements.audioOutputChannels.value)
+            inputChannels: changedControl === "driver" || changedControl === "input"
+              ? "" : nativeText(elements.audioInputChannels.value),
+            // Switching driver/output endpoint must not carry a stale mono
+            // channel mask into the new device. Native routing will choose
+            // its automatic CH 1 + CH 2 pair; a direct channel-menu choice
+            // still sends and preserves the musician's exact selection.
+            outputChannels: changedControl === "driver" || changedControl === "output"
+              ? "" : nativeText(elements.audioOutputChannels.value)
           };
           var sequence = ++appState.audioRequestSequence;
           appState.audioConfigPending = true;
@@ -3123,9 +3130,12 @@
 
         function updateLocalCameraSlate() {
           if (appState.cameraRunning) {
-            elements.localChannelState.textContent = "CAMERA CAPTURE ACTIVE";
+            elements.localChannelState.textContent = appState.cameraPreflight
+              ? "CAMERA PREFLIGHT ACTIVE" : "CAMERA CAPTURE ACTIVE";
             elements.localChannelHint.textContent = appState.cameraDetail
-              || "Frames are entering the native interval capture pipeline.";
+              || (appState.cameraPreflight
+                ? "The native camera is validated locally and will join the BPM/BPI pipeline when room media is ready."
+                : "Frames are entering the native interval capture pipeline.");
           } else if (appState.cameraRequested) {
             elements.localChannelState.textContent = "CAMERA START REQUESTED";
             elements.localChannelHint.textContent = appState.cameraDetail
@@ -3148,7 +3158,7 @@
           elements.cameraToggle.setAttribute("aria-label", appState.cameraRunning
             ? "Stop synchronized camera capture" : "Start synchronized camera capture");
           var canStopCamera = appState.cameraRunning || appState.cameraRequested;
-          var canStartCamera = appState.joined && !!selected;
+          var canStartCamera = !!selected;
           elements.cameraToggle.disabled = appState.cameraPending
             || (!canStopCamera && !canStartCamera);
           elements.cameraToggle.textContent = appState.cameraPending
@@ -3163,9 +3173,13 @@
             setHardwareState(elements.cameraHardwareState, "NOT STARTED", "error");
             elements.cameraHardwareDetail.textContent = appState.cameraHardwareError;
           } else if (appState.cameraRunning) {
-            setHardwareState(elements.cameraHardwareState, "CAPTURE ACTIVE", "ready");
+            setHardwareState(elements.cameraHardwareState,
+                             appState.cameraPreflight ? "PREFLIGHT ACTIVE" : "CAPTURE ACTIVE",
+                             "ready");
             elements.cameraHardwareDetail.textContent = appState.cameraDetail
-              || "The selected camera is active in the native interval pipeline.";
+              || (appState.cameraPreflight
+                ? "The selected camera is active locally and will synchronize to BPM/BPI when room media is ready."
+                : "The selected camera is active in the native interval pipeline.");
           } else if (appState.cameraRequested) {
             setHardwareState(elements.cameraHardwareState, "REQUESTED", "pending");
             elements.cameraHardwareDetail.textContent = appState.cameraDetail
@@ -3174,14 +3188,12 @@
             setHardwareState(elements.cameraHardwareState, "NO CAMERA", "error");
             elements.cameraHardwareDetail.textContent = appState.cameraDetail
               || "Windows did not report a camera to the native capture engine.";
-          } else if (!appState.joined) {
-            setHardwareState(elements.cameraHardwareState, "JOIN ROOM", "pending");
-            elements.cameraHardwareDetail.textContent = appState.cameraDetail
-              || "Choose a camera now; join a room before synchronized interval capture can start.";
           } else if (selected) {
             setHardwareState(elements.cameraHardwareState, "READY", "ready");
             elements.cameraHardwareDetail.textContent = appState.cameraDetail
-              || "Selected for the next native capture request.";
+              || (appState.joined
+                ? "Selected for the next native capture request."
+                : "Ready for native camera preflight; it will synchronize to BPM/BPI when you join.");
           } else {
             setHardwareState(elements.cameraHardwareState, "SELECT CAMERA", "pending");
             elements.cameraHardwareDetail.textContent = appState.cameraDetail
@@ -3195,6 +3207,7 @@
           var hasNativeState = typeof payload.requested === "boolean" || typeof payload.running === "boolean";
           if (typeof payload.requested === "boolean") { appState.cameraRequested = payload.requested; }
           if (typeof payload.running === "boolean") { appState.cameraRunning = payload.running; }
+          if (typeof payload.preflight === "boolean") { appState.cameraPreflight = payload.preflight; }
           var selected = firstNativeText(payload, ["cameraSymbolicLink", "selectedCameraSymbolicLink", "cameraId"]);
           if (selected) { appState.cameraSelectedSymbolicLink = selected; }
           if (nativeText(payload.detail)) { appState.cameraDetail = nativeText(payload.detail); }
@@ -3245,11 +3258,6 @@
           if (appState.cameraPending) { return; }
           var shouldStart = !(appState.cameraRunning || appState.cameraRequested);
           var selected = nativeText(appState.cameraSelectedSymbolicLink);
-          if (shouldStart && !appState.joined) {
-            setHardwareState(elements.cameraHardwareState, "JOIN ROOM", "error");
-            elements.cameraHardwareDetail.textContent = "Join a room before synchronized interval capture can start.";
-            return;
-          }
           if (shouldStart && !selected) {
             setHardwareState(elements.cameraHardwareState, "SELECT CAMERA", "error");
             elements.cameraHardwareDetail.textContent = "Choose a native camera before starting capture.";
@@ -4024,7 +4032,9 @@
           appState.cameraSelectedSymbolicLink = nativeText(elements.cameraDevice.value);
           appState.cameraHardwareError = "";
           appState.cameraDetail = appState.cameraSelectedSymbolicLink
-            ? "Selected for the next native capture request."
+            ? (appState.joined
+              ? "Selected for the next native capture request."
+              : "Ready for native camera preflight; it will synchronize to BPM/BPI when you join.")
             : "Choose a native camera before starting synchronized capture.";
           renderCameraHardware();
         });

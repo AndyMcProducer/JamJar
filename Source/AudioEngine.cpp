@@ -81,7 +81,7 @@ juce::String channelLabel (const juce::StringArray& names, const int first, cons
     if (second < 0)
         return "CH " + juce::String (first + 1) + " / " + displayName (first);
 
-    return "CH " + juce::String (first + 1) + "–" + juce::String (second + 1)
+    return "STEREO PAIR / CH " + juce::String (first + 1) + " + CH " + juce::String (second + 1)
          + " / " + displayName (first) + " + " + displayName (second);
 }
 
@@ -108,8 +108,15 @@ void appendChannelOptions (juce::Array<juce::var>& destination,
     // unusual non-consecutive ASIO map. It is then possible to show exactly
     // what the driver opened rather than silently replacing it in the UI.
     if (activeChannels.getHighestBit() >= 0 && activeChannels.getHighestBit() < count)
-        appendChannelOption (destination, activeChannels, "CURRENT / "
-                              + maskToHex (activeChannels));
+    {
+        const auto first = nthEnabledChannel (activeChannels, 0);
+        const auto second = nthEnabledChannel (activeChannels, 1);
+        const auto third = nthEnabledChannel (activeChannels, 2);
+        const auto currentLabel = first >= 0 && second >= 0 && third < 0
+            ? "CURRENT / " + channelLabel (names, first, second)
+            : "CURRENT / " + maskToHex (activeChannels);
+        appendChannelOption (destination, activeChannels, currentLabel);
+    }
 
     for (int channel = 0; channel < count; ++channel)
     {
@@ -608,6 +615,11 @@ juce::Result AudioEngine::start()
         juce::ignoreUnused (deviceManager.setAudioDeviceSetup (preferredSetup, true));
     }
 
+    // Some Windows endpoint defaults expose only channel 1 despite a stereo
+    // endpoint being available. Automatic routes should begin with a real
+    // CH 1 + CH 2 pair; an explicit channel choice remains untouched.
+    ensureAutomaticStereoOutputPair();
+
     deviceManager.addAudioCallback (this);
     running.store (true, std::memory_order_release);
     return juce::Result::ok();
@@ -779,6 +791,14 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
         setup.outputChannels = outputChannelMask;
         setup.useDefaultOutputChannels = false;
     }
+    else if (requestedType.isNotEmpty() || requestedOutput.isNotEmpty())
+    {
+        // A driver/device change must not carry a stale mono bitmask from the
+        // previous endpoint. Let the new endpoint open its normal route, then
+        // normalize that automatic route to CH 1 + CH 2 below when available.
+        setup.outputChannels.clear();
+        setup.useDefaultOutputChannels = true;
+    }
 
     // Opus operates natively at 48 kHz. Ask for it first, then fall back to
     // the selected device's previous setup if it does not support that rate.
@@ -791,6 +811,9 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
     if (const auto preferredError = deviceManager.setAudioDeviceSetup (preferredSetup, true);
         preferredError.isEmpty())
     {
+        if (! hasOutputChannelMask)
+            ensureAutomaticStereoOutputPair();
+
         // start() normally attaches this callback after opening the default
         // device. An explicit selection can instead be the first successful
         // route, so attach it here only once a real device is open. JUCE calls
@@ -808,6 +831,9 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
     const auto fallbackError = deviceManager.setAudioDeviceSetup (fallbackSetup, true);
     if (fallbackError.isNotEmpty())
         return juce::Result::fail (fallbackError);
+
+    if (! hasOutputChannelMask)
+        ensureAutomaticStereoOutputPair();
 
     if (! running.load (std::memory_order_acquire)
         && deviceManager.getCurrentAudioDevice() != nullptr)
@@ -882,6 +908,31 @@ void AudioEngine::clearRemotePlayout() noexcept
 std::uint64_t AudioEngine::getOutputSampleSequence() const noexcept
 {
     return outputSampleSequence.load (std::memory_order_acquire);
+}
+
+void AudioEngine::ensureAutomaticStereoOutputPair()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr || device->getOutputChannelNames().size() < 2)
+        return;
+
+    const auto activeOutputs = device->getActiveOutputChannels();
+    if (nthEnabledChannel (activeOutputs, 1) >= 0)
+        return;
+
+    juce::BigInteger stereoPair;
+    stereoPair.setBit (0);
+    stereoPair.setBit (1);
+
+    const auto automaticSetup = deviceManager.getAudioDeviceSetup();
+    auto stereoSetup = automaticSetup;
+    stereoSetup.outputChannels = stereoPair;
+    stereoSetup.useDefaultOutputChannels = false;
+
+    // A device can legitimately expose only one usable output even if it
+    // advertises more names. In that case restore its working automatic route.
+    if (deviceManager.setAudioDeviceSetup (stereoSetup, true).isNotEmpty())
+        juce::ignoreUnused (deviceManager.setAudioDeviceSetup (automaticSetup, true));
 }
 
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)

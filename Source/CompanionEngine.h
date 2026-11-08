@@ -113,6 +113,8 @@ private:
     void stopMediaWorker();
     bool startCameraBridge (const video::MediaFoundationVideoCaptureSettings& settings,
                             juce::String* error = nullptr);
+    bool startCameraPreflight (const video::MediaFoundationVideoCaptureSettings& settings,
+                               juce::String* error = nullptr);
     void stopCameraBridge();
     void schedulePendingMediaTiming();
     void queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan);
@@ -158,6 +160,9 @@ private:
     video::RemoteVideoPresenter remoteVideoPresenter;
     video::MediaFoundationVideoCaptureSettings cameraCaptureSettings;
     bool cameraCaptureEnabled = false;
+    // True only while the standalone hardware preflight bridge is consuming
+    // access units locally. It must be replaced before room media is sent.
+    bool cameraPreflightActive = false;
     std::uint64_t mediaWorkerScheduledRevision = 0;
     std::uint64_t cameraBridgeScheduledRevision = 0;
     std::int64_t lastQueuedRemoteAudioBoundaryMicros = 0;
