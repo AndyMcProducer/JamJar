@@ -59,6 +59,11 @@ struct CameraIntervalBridgeCallbacks
 {
     std::function<bool(media::H264CaptureAccessUnit&& accessUnit, std::string* reason)>
         submitAccessUnit;
+    // Runs on the dedicated camera worker with an owned, bounded native JPEG
+    // snapshot. It is best-effort: a slow or failing preview consumer must
+    // not block interval capture, audio, or WebView. The companion normally
+    // atomically swaps this into a native-only resource handoff.
+    std::function<void(MediaFoundationJpegPreviewFrame&& preview)> submitPreview;
     std::function<void(std::string_view detail)> onDiagnostic;
 };
 

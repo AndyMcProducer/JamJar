@@ -28,6 +28,19 @@ public:
             result.jpeg = frame->jpeg;
             return std::optional<WebViewHost::IntervalVideoFrame> { std::move (result) };
         });
+        browser.setLocalCameraPreviewFrameProvider ([this] (const std::uint64_t generation,
+                                                             const std::uint32_t frameIndex)
+        {
+            const auto frame = engine.getLocalCameraPreviewFrame (generation, frameIndex);
+            if (! frame.has_value())
+                return std::optional<WebViewHost::LocalCameraPreviewFrame> {};
+
+            WebViewHost::LocalCameraPreviewFrame result;
+            result.generation = frame->generation;
+            result.frameIndex = frame->frameIndex;
+            result.jpeg = frame->jpeg;
+            return std::optional<WebViewHost::LocalCameraPreviewFrame> { std::move (result) };
+        });
         setOpaque (true);
         addAndMakeVisible (browser);
         setSize (1220, 780);

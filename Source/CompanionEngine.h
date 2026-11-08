@@ -10,8 +10,11 @@
  #include "RemoteVideoPresenter.h"
 #endif
 
+#include <atomic>
+#include <deque>
 #include <memory>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -55,6 +58,17 @@ public:
         std::vector<std::uint8_t> jpeg;
     };
 
+    // A current local-camera snapshot is deliberately separate from delayed
+    // interval presentation. It proves that the native camera opened during
+    // offline preflight, while still exposing only a bounded JPEG through the
+    // WebView custom resource provider.
+    struct LocalCameraPreviewFrame
+    {
+        std::uint64_t generation = 0;
+        std::uint32_t frameIndex = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+
     CompanionEngine();
     ~CompanionEngine();
 
@@ -66,6 +80,9 @@ public:
     [[nodiscard]] std::optional<IntervalVideoPresentation> getIntervalVideoPresentation (
         std::uint64_t generation = 0) const;
     [[nodiscard]] std::optional<IntervalVideoFrame> getIntervalVideoFrame (
+        std::uint64_t generation,
+        std::uint32_t frameIndex) const;
+    [[nodiscard]] std::optional<LocalCameraPreviewFrame> getLocalCameraPreviewFrame (
         std::uint64_t generation,
         std::uint32_t frameIndex) const;
 
@@ -119,6 +136,11 @@ private:
     bool startCameraPreflight (const video::MediaFoundationVideoCaptureSettings& settings,
                                juce::String* error = nullptr);
     void stopCameraBridge();
+    void publishLocalCameraPreview (video::MediaFoundationJpegPreviewFrame&& preview);
+    void clearLocalCameraPreview();
+    void clearCameraCaptureFailure();
+    void setCameraCaptureFailure (const juce::String& error,
+                                  const juce::String& detail = {});
     void schedulePendingMediaTiming();
     void queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan);
 #endif
@@ -170,8 +192,27 @@ private:
     std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
     std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
     video::RemoteVideoPresenter remoteVideoPresenter;
+    struct LocalCameraPreviewSnapshot
+    {
+        std::uint64_t generation = 0;
+        std::int64_t captureTimestamp100ns = 0;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+    mutable std::mutex localCameraPreviewMutex;
+    // Retain a tiny history so an image request for generation N can finish
+    // if N+1 arrives on the 5 fps camera worker just before WebView2 asks for
+    // the resource. This stays bounded and never stores a MediaStream.
+    std::deque<std::shared_ptr<const LocalCameraPreviewSnapshot>> localCameraPreviewSnapshots;
+    std::atomic<std::uint64_t> nextLocalCameraPreviewGeneration { 0 };
     video::MediaFoundationVideoCaptureSettings cameraCaptureSettings;
     bool cameraCaptureEnabled = false;
+    // A Media Foundation worker can fail after video.start has returned.
+    // Keep that terminal state after the bridge is torn down so the WebView
+    // can show the actual reason instead of falling back to "camera off".
+    juce::String cameraCaptureError;
+    juce::String cameraCaptureDetail;
     // True only while the standalone hardware preflight bridge is consuming
     // access units locally. It must be replaced before room media is sent.
     bool cameraPreflightActive = false;

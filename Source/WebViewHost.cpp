@@ -19,6 +19,7 @@ struct WebViewHost::ResourceProviderState
 {
     std::mutex mutex;
     IntervalVideoFrameProvider intervalVideoFrameProvider;
+    LocalCameraPreviewFrameProvider localCameraPreviewFrameProvider;
 };
 
 namespace
@@ -27,7 +28,9 @@ namespace
 constexpr auto commandEventId = "ninjam-command";
 constexpr auto nativeEventId = "ninjam-event";
 constexpr auto intervalVideoResourcePath = "interval-video/frame.jpg";
+constexpr auto localCameraPreviewResourcePath = "local-video/frame.jpg";
 constexpr std::size_t maxIntervalVideoBytes = 4U * 1024U * 1024U;
+constexpr std::size_t maxLocalCameraPreviewBytes = 1U * 1024U * 1024U;
 
 juce::var makeObject()
 {
@@ -199,6 +202,7 @@ WebViewHost::~WebViewHost()
     {
         const std::lock_guard lock (resourceProviderState->mutex);
         resourceProviderState->intervalVideoFrameProvider = {};
+        resourceProviderState->localCameraPreviewFrameProvider = {};
     }
 }
 
@@ -209,6 +213,15 @@ void WebViewHost::setIntervalVideoFrameProvider (IntervalVideoFrameProvider prov
 
     const std::lock_guard lock (resourceProviderState->mutex);
     resourceProviderState->intervalVideoFrameProvider = std::move (provider);
+}
+
+void WebViewHost::setLocalCameraPreviewFrameProvider (LocalCameraPreviewFrameProvider provider)
+{
+    if (resourceProviderState == nullptr)
+        return;
+
+    const std::lock_guard lock (resourceProviderState->mutex);
+    resourceProviderState->localCameraPreviewFrameProvider = std::move (provider);
 }
 
 juce::WebBrowserComponent::Options WebViewHost::makeOptions (
@@ -332,15 +345,18 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::resourceForPath 
         path = path.substring (1);
 
     // The resource provider is an application privilege boundary. Only files
-    // from our own bundle are permitted, plus the single validated native
-    // interval-image route. No local traversal, network URL, or arbitrary
-    // extension can reach this provider.
+    // from our own bundle are permitted, plus two validated native JPEG
+    // routes. No local traversal, network URL, or arbitrary extension can
+    // reach this provider.
     if (path.isEmpty() || path.contains ("..") || path.containsChar (':')
         || path.containsChar ('\\') || path.containsChar ('#'))
         return std::nullopt;
 
     if (path == intervalVideoResourcePath)
         return intervalVideoResourceForPath (query, resourceProviderState);
+
+    if (path == localCameraPreviewResourcePath)
+        return localCameraPreviewResourceForPath (query, resourceProviderState);
 
     // Web assets in this bundle do not need query parameters. Rejecting them
     // makes the dynamic image route the only cache-busting URL surface.
@@ -410,6 +426,49 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::intervalVideoRes
         || frame->generation != request->generation
         || frame->frameIndex != request->frameIndex
         || frame->jpeg.size() > maxIntervalVideoBytes
+        || ! looksLikeCompleteJpeg (frame->jpeg))
+        return std::nullopt;
+
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (frame->jpeg.size());
+    std::memcpy (resource.data.data(), frame->jpeg.data(), frame->jpeg.size());
+    resource.mimeType = "image/jpeg";
+    return resource;
+}
+
+std::optional<juce::WebBrowserComponent::Resource> WebViewHost::localCameraPreviewResourceForPath (
+    const juce::String& query,
+    const std::shared_ptr<ResourceProviderState>& resourceProviderState)
+{
+    const auto request = parseIntervalVideoFrameRequest (query);
+    if (! request.has_value() || request->frameIndex != 0 || resourceProviderState == nullptr)
+        return std::nullopt;
+
+    LocalCameraPreviewFrameProvider provider;
+    {
+        const std::lock_guard lock (resourceProviderState->mutex);
+        provider = resourceProviderState->localCameraPreviewFrameProvider;
+    }
+
+    if (! provider)
+        return std::nullopt;
+
+    std::optional<LocalCameraPreviewFrame> frame;
+    try
+    {
+        frame = provider (request->generation, request->frameIndex);
+    }
+    catch (...)
+    {
+        // A preview fault must remain a missing image rather than propagating
+        // into WebView2. Camera capture continues independently.
+        return std::nullopt;
+    }
+
+    if (! frame.has_value()
+        || frame->generation != request->generation
+        || frame->frameIndex != 0
+        || frame->jpeg.size() > maxLocalCameraPreviewBytes
         || ! looksLikeCompleteJpeg (frame->jpeg))
         return std::nullopt;
 
@@ -593,6 +652,49 @@ void WebViewHost::publishState()
         }
     }
 
+    // Local camera feedback is intentionally independent of room membership:
+    // it proves that an offline preflight really opened the native device.
+    // Unlike `intervalVideo`, this single JPEG is current-state feedback and
+    // carries no musical playout timing.
+    if (nativeVideo != nullptr)
+    {
+        const auto localPreviewAvailable = static_cast<bool> (
+            nativeVideo->getProperty ("localPreviewAvailable"));
+        const auto localPreviewGeneration = static_cast<juce::int64> (
+            nativeVideo->getProperty ("localPreviewGeneration"));
+
+        if (localPreviewAvailable && localPreviewGeneration > 0
+            && static_cast<std::uint64_t> (localPreviewGeneration)
+                   != lastPublishedLocalCameraPreviewGeneration)
+        {
+            auto previewPayload = makeObject();
+            auto& preview = objectFor (previewPayload);
+            preview.setProperty ("available", true);
+            preview.setProperty ("running", nativeVideo->getProperty ("running"));
+            preview.setProperty ("resource", localCameraPreviewResourcePath);
+            preview.setProperty ("generation", localPreviewGeneration);
+            preview.setProperty ("frameIndex", 0);
+            preview.setProperty ("width", nativeVideo->getProperty ("localPreviewWidth"));
+            preview.setProperty ("height", nativeVideo->getProperty ("localPreviewHeight"));
+            preview.setProperty ("detail", "NATIVE JPEG PREVIEW — CURRENT CAMERA SOURCE");
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("localCameraPreview", previewPayload));
+            lastPublishedLocalCameraPreviewGeneration = static_cast<std::uint64_t> (
+                localPreviewGeneration);
+        }
+        else if (lastPublishedLocalCameraPreviewGeneration != 0
+                 && (! localPreviewAvailable || localPreviewGeneration <= 0))
+        {
+            auto previewPayload = makeObject();
+            auto& preview = objectFor (previewPayload);
+            preview.setProperty ("available", false);
+            preview.setProperty ("running", false);
+            preview.setProperty ("clear", true);
+            preview.setProperty ("detail", "Native camera preview stopped.");
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("localCameraPreview", previewPayload));
+            lastPublishedLocalCameraPreviewGeneration = 0;
+        }
+    }
+
     if (nativeVideo != nullptr)
     {
         auto capturePayload = makeObject();
@@ -600,6 +702,7 @@ void WebViewHost::publishState()
         capture.setProperty ("requested", nativeVideo->getProperty ("requested"));
         capture.setProperty ("running", nativeVideo->getProperty ("running"));
         capture.setProperty ("preflight", nativeVideo->getProperty ("preflight"));
+        capture.setProperty ("error", nativeVideo->getProperty ("error"));
         capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));
     }
@@ -703,6 +806,7 @@ void WebViewHost::pageFinishedLoading (const juce::String& url)
     // A navigation creates a fresh JS scheduler, so resend the current
     // prepared interval even if this host announced it before the reload.
     lastPublishedIntervalVideoGeneration = 0;
+    lastPublishedLocalCameraPreviewGeneration = 0;
     lastPublishedHardwareRevision = 0;
     lastHardwareCatalogPublishMilliseconds = 0;
     publishState();

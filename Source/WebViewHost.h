@@ -32,6 +32,20 @@ public:
         std::uint64_t generation,
         std::uint32_t frameIndex)>;
 
+    // Current local-camera feedback has the same immutable JPEG handoff
+    // shape, but a distinct route. It is intentionally never a WebView
+    // MediaStream and is not timed as delayed interval playout.
+    struct LocalCameraPreviewFrame
+    {
+        std::uint64_t generation = 0;
+        std::uint32_t frameIndex = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+
+    using LocalCameraPreviewFrameProvider = std::function<std::optional<LocalCameraPreviewFrame>(
+        std::uint64_t generation,
+        std::uint32_t frameIndex)>;
+
     explicit WebViewHost (CompanionEngine& engine);
     ~WebViewHost() override;
 
@@ -39,6 +53,8 @@ public:
     // so it must return promptly and synchronize with its native producer.
     // The sole route exposed to it is interval-video/frame.jpg?g=<generation>&f=<index>.
     void setIntervalVideoFrameProvider (IntervalVideoFrameProvider provider);
+    // The sole route exposed to this provider is local-video/frame.jpg?g=<generation>&f=0.
+    void setLocalCameraPreviewFrameProvider (LocalCameraPreviewFrameProvider provider);
 
 private:
     struct ResourceProviderState;
@@ -55,6 +71,9 @@ private:
     static std::optional<juce::WebBrowserComponent::Resource> intervalVideoResourceForPath (
         const juce::String& query,
         const std::shared_ptr<ResourceProviderState>& resourceProviderState);
+    static std::optional<juce::WebBrowserComponent::Resource> localCameraPreviewResourceForPath (
+        const juce::String& query,
+        const std::shared_ptr<ResourceProviderState>& resourceProviderState);
     static juce::String mimeTypeFor (const juce::String& path);
 
     void timerCallback() override;
@@ -66,6 +85,7 @@ private:
     CompanionEngine& engine;
     std::shared_ptr<ResourceProviderState> resourceProviderState;
     std::uint64_t lastPublishedIntervalVideoGeneration = 0;
+    std::uint64_t lastPublishedLocalCameraPreviewGeneration = 0;
     std::uint64_t lastPublishedHardwareRevision = 0;
     std::int64_t lastHardwareCatalogPublishMilliseconds = 0;
 };

@@ -1625,6 +1625,125 @@
 
       .local-channel-slate small { color: var(--cyan); }
 
+      /* The WebView never opens a camera itself.  This is a compact surface
+         for the JPEG preview published by the native capture engine. */
+      .local-preview {
+        display: grid;
+        gap: 8px;
+        min-width: 0;
+        padding: 12px;
+        border: 1px solid rgba(136, 231, 220, 0.25);
+        background: #071112;
+      }
+
+      .local-preview-heading {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .local-preview-heading .field-label {
+        min-width: 0;
+        margin: 0;
+      }
+
+      .local-preview-state {
+        overflow: hidden;
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 800;
+        letter-spacing: 0.09em;
+        text-align: right;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .local-preview[data-preview-state="live"] .local-preview-state { color: var(--lime); }
+      .local-preview[data-preview-state="waiting"] .local-preview-state { color: var(--amber); }
+      .local-preview[data-preview-state="error"] .local-preview-state { color: var(--coral); }
+
+      .local-preview-viewport {
+        position: relative;
+        min-height: 126px;
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        border: 1px solid rgba(136, 231, 220, 0.25);
+        background:
+          linear-gradient(0deg, transparent 49.6%, rgba(136, 231, 220, 0.08) 50%, transparent 50.4%),
+          repeating-linear-gradient(90deg, transparent 0 25px, rgba(136, 231, 220, 0.05) 26px),
+          #061011;
+      }
+
+      .local-preview-image {
+        position: absolute;
+        z-index: 1;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0;
+        transition: opacity 180ms ease;
+      }
+
+      .local-preview.has-image .local-preview-image { opacity: 1; }
+
+      .local-preview-empty {
+        position: absolute;
+        z-index: 2;
+        inset: 0;
+        display: grid;
+        align-content: center;
+        justify-items: center;
+        gap: 7px;
+        padding: 16px;
+        color: var(--muted);
+        background: linear-gradient(135deg, rgba(7, 17, 18, 0.12), rgba(7, 17, 18, 0.64));
+        text-align: center;
+        transition: opacity 180ms ease;
+      }
+
+      .local-preview.has-image .local-preview-empty {
+        pointer-events: none;
+        opacity: 0;
+      }
+
+      .local-preview-empty span,
+      .local-preview-empty strong,
+      .local-preview-meta {
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.11em;
+        text-transform: uppercase;
+      }
+
+      .local-preview-empty strong { color: var(--cyan); }
+      .local-preview[data-preview-state="error"] .local-preview-empty strong { color: var(--coral); }
+
+      .local-preview-meta {
+        position: absolute;
+        z-index: 3;
+        right: 7px;
+        bottom: 6px;
+        max-width: calc(100% - 14px);
+        overflow: hidden;
+        padding: 4px 5px;
+        color: var(--lime);
+        background: rgba(2, 9, 9, 0.72);
+        opacity: 0;
+        text-overflow: ellipsis;
+        transition: opacity 180ms ease;
+        white-space: nowrap;
+      }
+
+      .local-preview.has-image .local-preview-meta { opacity: 1; }
+
+      .local-preview .device-note { min-height: 0; }
+
       .transport-panel {
         min-height: 0;
       }
@@ -2075,6 +2194,13 @@
         .local-channel-slate strong { font-size: 12px; }
         .local-channel-slate small { line-height: 1.3; }
 
+        .local-preview { gap: 6px; padding: 9px; }
+        .local-preview-viewport { min-height: 92px; }
+        .local-preview-empty { gap: 4px; padding: 10px; }
+        .local-preview-empty span,
+        .local-preview-empty strong,
+        .local-preview-meta { font-size: 7px; }
+
         .remote-focus-stage {
           grid-template-columns: minmax(0, 1fr) minmax(132px, 0.58fr);
           gap: 10px;
@@ -2416,6 +2542,22 @@
               <p class="device-note" id="cameraHardwareDetail" aria-live="polite">Choose a native camera before starting capture.</p>
             </section>
 
+            <section class="local-preview" id="localPreview" aria-labelledby="localPreviewLabel" data-preview-state="off">
+              <div class="local-preview-heading">
+                <span class="field-label" id="localPreviewLabel">Your camera</span>
+                <strong class="local-preview-state" id="localPreviewState">CAMERA OFF</strong>
+              </div>
+              <div class="local-preview-viewport">
+                <img class="local-preview-image" id="localPreviewImage" alt="" aria-hidden="true" draggable="false" decoding="async">
+                <div class="local-preview-empty" id="localPreviewEmpty" role="status" aria-live="polite">
+                  <span>Native camera preview</span>
+                  <strong id="localPreviewEmptyText">START CAMERA TO PREVIEW</strong>
+                </div>
+                <span class="local-preview-meta" id="localPreviewMeta" aria-hidden="true"></span>
+              </div>
+              <p class="device-note" id="localPreviewHint" aria-live="polite">Native preview appears here after capture starts.</p>
+            </section>
+
             <div class="local-channel-slate" id="localChannelSlate" aria-live="polite">
               <span>Local A/V channel</span>
               <strong id="localChannelState">CAMERA CAPTURE OFF</strong>
@@ -2622,8 +2764,23 @@
           cameraPending: false,
           cameraPendingTarget: false,
           cameraHardwareError: "",
+          cameraCaptureError: "",
           cameraDetail: "",
           cameraRequestSequence: 0,
+          localPreview: {
+            received: false,
+            available: false,
+            running: false,
+            resource: "",
+            generation: 0,
+            frameIndex: 0,
+            width: 0,
+            height: 0,
+            detail: "",
+            error: "",
+            imageLoaded: false,
+            imageError: false
+          },
           toastTimer: 0
         };
 
@@ -2649,6 +2806,13 @@
           cameraHardwareState: document.getElementById("cameraHardwareState"),
           cameraHardwareDetail: document.getElementById("cameraHardwareDetail"),
           cameraDevice: document.getElementById("cameraDevice"),
+          localPreview: document.getElementById("localPreview"),
+          localPreviewState: document.getElementById("localPreviewState"),
+          localPreviewImage: document.getElementById("localPreviewImage"),
+          localPreviewEmpty: document.getElementById("localPreviewEmpty"),
+          localPreviewEmptyText: document.getElementById("localPreviewEmptyText"),
+          localPreviewMeta: document.getElementById("localPreviewMeta"),
+          localPreviewHint: document.getElementById("localPreviewHint"),
           localChannelState: document.getElementById("localChannelState"),
           localChannelHint: document.getElementById("localChannelHint"),
           deviceState: document.getElementById("deviceState"),
@@ -3174,6 +3338,9 @@
             elements.localChannelState.textContent = "CAMERA START REQUESTED";
             elements.localChannelHint.textContent = appState.cameraDetail
               || "The native capture worker is preparing the selected camera.";
+          } else if (appState.cameraCaptureError) {
+            elements.localChannelState.textContent = "CAMERA NOT STARTED";
+            elements.localChannelHint.textContent = appState.cameraCaptureError;
           } else {
             elements.localChannelState.textContent = "CAMERA CAPTURE OFF";
             elements.localChannelHint.textContent = appState.cameraDetail
@@ -3181,9 +3348,188 @@
           }
         }
 
+        /*
+          Local camera preview contract:
+          NinjamCompanion.receive("localCameraPreview", {
+            available: true, running: true,
+            resource: "local-video/frame.jpg?g=42&f=0",
+            generation: 42, frameIndex: 0, width: 1280, height: 720
+          })
+
+          The image is intentionally restricted to the companion's bounded
+          JPEG resource route. This display-only WebView never requests media
+          devices and never accepts camera paths, blobs, handles, or arbitrary
+          network URLs from an event payload.
+        */
+        var nativeLocalPreviewFrameRoute = "local-video/frame.jpg";
+
+        function nativeLocalPreviewUrl(payload) {
+          payload = payload && typeof payload === "object" ? payload : {};
+          var resource = nativeText(payload.resource);
+          if (resource) {
+            while (resource.indexOf("./") === 0) { resource = resource.slice(2); }
+            var queryIndex = resource.indexOf("?");
+            var route = queryIndex < 0 ? resource : resource.slice(0, queryIndex);
+            var query = queryIndex < 0 ? "" : resource.slice(queryIndex + 1);
+            if (route !== nativeLocalPreviewFrameRoute || resource.indexOf("#") >= 0 ||
+                !/^[A-Za-z0-9._~!$&'()*+,;=:%-]*$/.test(query)) {
+              return "";
+            }
+            if (queryIndex >= 0) { return resource; }
+          }
+
+          var generation = Number(payload.generation);
+          var frameIndex = Number(payload.frameIndex);
+          if (Number.isSafeInteger(generation) && generation > 0 &&
+              Number.isSafeInteger(frameIndex) && frameIndex >= 0 && frameIndex <= 239) {
+            return nativeLocalPreviewFrameRoute + "?g=" + String(generation) + "&f=" + String(frameIndex);
+          }
+          return resource === nativeLocalPreviewFrameRoute ? resource : "";
+        }
+
+        function clearNativeLocalPreviewImage() {
+          elements.localPreviewImage.onload = null;
+          elements.localPreviewImage.onerror = null;
+          elements.localPreviewImage.removeAttribute("src");
+          delete elements.localPreviewImage.dataset.nativeResource;
+          elements.localPreviewImage.setAttribute("aria-hidden", "true");
+          elements.localPreviewImage.alt = "";
+        }
+
+        function localPreviewDimension(value) {
+          value = Number(value);
+          return Number.isSafeInteger(value) && value > 0 && value <= 16384 ? value : 0;
+        }
+
+        function renderLocalPreview() {
+          var preview = appState.localPreview;
+          var capturePending = appState.cameraPending || appState.cameraRequested || appState.cameraRunning || preview.running;
+          var hasImage = preview.imageLoaded && !!preview.resource &&
+            (preview.running || appState.cameraRunning || appState.cameraRequested);
+          var nativeError = nativeText(preview.error) || nativeText(appState.cameraCaptureError);
+          var state = "off";
+          var label = "CAMERA OFF";
+          var emptyText = "START CAMERA TO PREVIEW";
+          var hint = "Native preview appears here after capture starts.";
+
+          if (nativeError) {
+            state = "error";
+            label = "PREVIEW UNAVAILABLE";
+            emptyText = "NATIVE PREVIEW UNAVAILABLE";
+            hint = nativeError;
+          } else if (hasImage) {
+            state = "live";
+            label = appState.cameraPreflight ? "PREFLIGHT PREVIEW" : "LIVE PREVIEW";
+            emptyText = "NATIVE CAMERA PREVIEW";
+            hint = nativeText(preview.detail)
+              || "Native JPEG preview from the local capture engine.";
+          } else if (preview.received && preview.available === false && capturePending) {
+            state = "error";
+            label = "PREVIEW UNAVAILABLE";
+            emptyText = "NATIVE PREVIEW UNAVAILABLE";
+            hint = nativeText(preview.detail)
+              || "The native camera is active, but has not made a preview frame available.";
+          } else if (capturePending) {
+            state = "waiting";
+            label = "PREVIEW WAITING";
+            emptyText = preview.imageError ? "NATIVE FRAME WAITING" : "WAITING FOR FIRST FRAME";
+            hint = nativeText(preview.detail) || appState.cameraDetail
+              || "Waiting for the native capture engine to publish a JPEG preview frame.";
+          } else if (preview.received && preview.available === false) {
+            state = "off";
+            label = "PREVIEW OFF";
+            emptyText = "CAMERA PREVIEW OFF";
+            hint = nativeText(preview.detail) || "Start a native camera capture to show your local preview.";
+          }
+
+          elements.localPreview.dataset.previewState = state;
+          elements.localPreview.classList.toggle("has-image", hasImage);
+          elements.localPreviewState.textContent = label;
+          elements.localPreviewEmptyText.textContent = emptyText;
+          elements.localPreviewHint.textContent = hint;
+
+          if (hasImage) {
+            elements.localPreviewImage.setAttribute("aria-hidden", "false");
+            elements.localPreviewImage.alt = "Your live native camera preview";
+            elements.localPreviewEmpty.setAttribute("aria-hidden", "true");
+            var dimensions = preview.width && preview.height
+              ? String(preview.width) + " × " + String(preview.height) : "NATIVE";
+            elements.localPreviewMeta.textContent = dimensions + " / LIVE";
+          } else {
+            elements.localPreviewImage.setAttribute("aria-hidden", "true");
+            elements.localPreviewImage.alt = "";
+            elements.localPreviewEmpty.removeAttribute("aria-hidden");
+            elements.localPreviewMeta.textContent = "";
+          }
+        }
+
+        function setLocalCameraPreview(payload) {
+          payload = payload && typeof payload === "object" ? payload : {};
+          var preview = appState.localPreview;
+          var incomingGeneration = Number(payload.generation);
+          var isClear = payload.clear === true ||
+            (payload.available === false && payload.running === false);
+          // A late JPEG event from a superseded capture must not replace the
+          // current frame. A clear is always honoured so a stopped camera can
+          // release its preview even if its final event arrives late.
+          if (!isClear && Number.isSafeInteger(incomingGeneration) && incomingGeneration > 0 &&
+              preview.generation > incomingGeneration) {
+            return;
+          }
+          preview.received = true;
+          if (typeof payload.available === "boolean") { preview.available = payload.available; }
+          if (typeof payload.running === "boolean") { preview.running = payload.running; }
+          if (Object.prototype.hasOwnProperty.call(payload, "detail")) {
+            preview.detail = nativeText(payload.detail);
+          }
+          if (Object.prototype.hasOwnProperty.call(payload, "error")) {
+            preview.error = nativeText(payload.error);
+          }
+
+          var generation = incomingGeneration;
+          var frameIndex = Number(payload.frameIndex);
+          if (Number.isSafeInteger(generation) && generation >= 0) { preview.generation = generation; }
+          if (Number.isSafeInteger(frameIndex) && frameIndex >= 0) { preview.frameIndex = frameIndex; }
+          preview.width = localPreviewDimension(payload.width) || preview.width;
+          preview.height = localPreviewDimension(payload.height) || preview.height;
+
+          var resource = nativeLocalPreviewUrl(payload);
+          var clear = isClear;
+          if (clear) {
+            preview.resource = "";
+            preview.generation = 0;
+            preview.frameIndex = 0;
+            preview.width = 0;
+            preview.height = 0;
+            preview.imageLoaded = false;
+            preview.imageError = false;
+            clearNativeLocalPreviewImage();
+          } else if (resource && resource !== preview.resource) {
+            preview.resource = resource;
+            preview.imageLoaded = false;
+            preview.imageError = false;
+            elements.localPreviewImage.dataset.nativeResource = resource;
+            elements.localPreviewImage.onload = function () {
+              if (elements.localPreviewImage.dataset.nativeResource !== resource) { return; }
+              preview.imageLoaded = true;
+              preview.imageError = false;
+              renderLocalPreview();
+            };
+            elements.localPreviewImage.onerror = function () {
+              if (elements.localPreviewImage.dataset.nativeResource !== resource) { return; }
+              preview.imageLoaded = false;
+              preview.imageError = true;
+              renderLocalPreview();
+            };
+            elements.localPreviewImage.src = resource;
+          }
+          renderLocalPreview();
+        }
+
         function renderCameraHardware() {
           var options = cameraOptions();
           var selected = appState.cameraSelectedSymbolicLink;
+          var cameraError = appState.cameraCaptureError || appState.cameraHardwareError;
           var captureActive = appState.cameraRunning || appState.cameraRequested;
           var canChooseCamera = !appState.cameraPending && !captureActive && options.length > 0;
           setNativeSelectOptions(elements.cameraDevice, options, selected,
@@ -3203,9 +3549,9 @@
             setHardwareState(elements.cameraHardwareState,
                              appState.cameraPendingTarget ? "STARTING" : "STOPPING", "pending");
             elements.cameraHardwareDetail.textContent = "Waiting for the native camera worker to confirm the request.";
-          } else if (appState.cameraHardwareError) {
+          } else if (cameraError) {
             setHardwareState(elements.cameraHardwareState, "NOT STARTED", "error");
-            elements.cameraHardwareDetail.textContent = appState.cameraHardwareError;
+            elements.cameraHardwareDetail.textContent = cameraError;
           } else if (appState.cameraRunning) {
             setHardwareState(elements.cameraHardwareState,
                              appState.cameraPreflight ? "PREFLIGHT ACTIVE" : "CAPTURE ACTIVE",
@@ -3234,6 +3580,7 @@
               || "Choose a native camera before starting synchronized capture.";
           }
           updateLocalCameraSlate();
+          renderLocalPreview();
         }
 
         function applyCameraCaptureStatus(payload) {
@@ -3244,7 +3591,12 @@
           if (typeof payload.preflight === "boolean") { appState.cameraPreflight = payload.preflight; }
           var selected = firstNativeText(payload, ["cameraSymbolicLink", "selectedCameraSymbolicLink", "cameraId"]);
           if (selected) { appState.cameraSelectedSymbolicLink = selected; }
-          if (nativeText(payload.detail)) { appState.cameraDetail = nativeText(payload.detail); }
+          if (Object.prototype.hasOwnProperty.call(payload, "error")) {
+            appState.cameraCaptureError = nativeText(payload.error);
+          }
+          if (Object.prototype.hasOwnProperty.call(payload, "detail")) {
+            appState.cameraDetail = nativeText(payload.detail);
+          }
           if (hasNativeState) { appState.cameraPending = false; }
           renderCameraHardware();
         }
@@ -3302,6 +3654,7 @@
           appState.cameraPending = true;
           appState.cameraPendingTarget = shouldStart;
           appState.cameraHardwareError = "";
+          appState.cameraCaptureError = "";
           renderCameraHardware();
           bridge.request(shouldStart ? "video.start" : "video.stop",
                          shouldStart ? { cameraSymbolicLink: selected } : {}).then(function (response) {
@@ -4040,6 +4393,8 @@
               renderTransport();
             } else if (type === "intervalVideo" || type === "video" || type === "videoState") {
               setIntervalVideo(payload);
+            } else if (type === "localCameraPreview" || type === "localPreview" || type === "localVideo") {
+              setLocalCameraPreview(payload);
             } else if (type === "videoCapture") {
               applyCameraCaptureStatus(payload);
               if (payload.detail && (payload.requested || payload.running)) {
@@ -4065,7 +4420,8 @@
             }
           },
           setState: setOverlay,
-          setIntervalVideo: setIntervalVideo
+          setIntervalVideo: setIntervalVideo,
+          setLocalCameraPreview: setLocalCameraPreview
         };
 
         // This also covers the WebView2 first-navigation case where the
@@ -4078,6 +4434,7 @@
         renderNoRemoteVideo();
         renderAudioHardware();
         renderCameraHardware();
+        renderLocalPreview();
 
         elements.joinButton.addEventListener("click", function () {
           if (appState.joined || appState.joinRequested) {
@@ -4120,6 +4477,7 @@
         elements.cameraDevice.addEventListener("change", function () {
           appState.cameraSelectedSymbolicLink = nativeText(elements.cameraDevice.value);
           appState.cameraHardwareError = "";
+          appState.cameraCaptureError = "";
           appState.cameraDetail = appState.cameraSelectedSymbolicLink
             ? (appState.joined
               ? "Selected for the next native capture request."

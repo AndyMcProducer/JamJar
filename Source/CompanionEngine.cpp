@@ -233,6 +233,41 @@ CompanionEngine::getIntervalVideoFrame (const std::uint64_t generation,
 #endif
 }
 
+std::optional<CompanionEngine::LocalCameraPreviewFrame>
+CompanionEngine::getLocalCameraPreviewFrame (const std::uint64_t generation,
+                                             const std::uint32_t frameIndex) const
+{
+#if NINJAM_HAS_OPUS_CODEC
+    if (generation == 0 || frameIndex != 0)
+        return std::nullopt;
+
+    std::shared_ptr<const LocalCameraPreviewSnapshot> snapshot;
+    {
+        const std::lock_guard lock { localCameraPreviewMutex };
+        for (const auto& candidate : localCameraPreviewSnapshots)
+        {
+            if (candidate != nullptr && candidate->generation == generation)
+            {
+                snapshot = candidate;
+                break;
+            }
+        }
+    }
+
+    if (snapshot == nullptr || snapshot->generation != generation || snapshot->jpeg.empty())
+        return std::nullopt;
+
+    LocalCameraPreviewFrame result;
+    result.generation = snapshot->generation;
+    result.frameIndex = 0;
+    result.jpeg = snapshot->jpeg;
+    return result;
+#else
+    juce::ignoreUnused (generation, frameIndex);
+    return std::nullopt;
+#endif
+}
+
 juce::var CompanionEngine::dispatch (const juce::var& request)
 {
     const auto* object = request.getDynamicObject();
@@ -303,13 +338,16 @@ juce::var CompanionEngine::getState()
         if (! cameraStatus.running
             && cameraStatus.lastError != video::CameraIntervalBridgeError::none)
         {
-            const auto failure = juce::String::fromUTF8 (cameraStatus.lastDetail.c_str());
+            const auto detail = juce::String::fromUTF8 (cameraStatus.lastDetail.c_str());
+            const auto failure = detail.isNotEmpty()
+                ? detail
+                : juce::String::fromUTF8 (video::describeCameraIntervalBridgeError (
+                    cameraStatus.lastError));
+            setCameraCaptureFailure (failure, detail);
             stopMediaWorker();
             if (transport.getStatus().joined)
                 (void) startMediaWorker();
-            lastNetworkError = failure.isNotEmpty()
-                ? failure
-                : "Camera capture failed; the companion returned to audio-only interval mode.";
+            lastNetworkError = cameraCaptureError;
             lastNetworkDetail = "Camera capture failed; audio-only interval media was restored.";
         }
     }
@@ -496,6 +534,12 @@ juce::var CompanionEngine::getState()
     const auto cameraStatus = cameraBridge != nullptr ? cameraBridge->getStatus()
                                                        : video::CameraIntervalBridgeStatus {};
     const auto remoteVideoStatus = remoteVideoPresenter.getStatus();
+    std::shared_ptr<const LocalCameraPreviewSnapshot> localPreview;
+    {
+        const std::lock_guard lock { localCameraPreviewMutex };
+        if (! localCameraPreviewSnapshots.empty())
+            localPreview = localCameraPreviewSnapshots.back();
+    }
     videoObject.setProperty ("available", true);
     videoObject.setProperty ("requested", cameraCaptureEnabled);
     videoObject.setProperty ("running", cameraStatus.running);
@@ -516,7 +560,11 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("lastError",
                              juce::String::fromUTF8 (video::describeCameraIntervalBridgeError (
                                  cameraStatus.lastError)));
-    videoObject.setProperty ("detail", juce::String::fromUTF8 (cameraStatus.lastDetail.c_str()));
+    videoObject.setProperty ("error", cameraCaptureError);
+    const auto nativeCameraDetail = juce::String::fromUTF8 (cameraStatus.lastDetail.c_str());
+    videoObject.setProperty ("detail", nativeCameraDetail.isNotEmpty()
+                                        ? nativeCameraDetail
+                                        : cameraCaptureDetail);
     videoObject.setProperty ("remotePresentationAvailable", remoteVideoStatus.hasSnapshot);
     videoObject.setProperty ("remoteSubmittedIntervals",
                              static_cast<juce::int64> (remoteVideoStatus.submittedIntervals));
@@ -529,6 +577,19 @@ juce::var CompanionEngine::getState()
                                  remoteVideoStatus.lastError)));
     videoObject.setProperty ("remotePresenterDetail",
                              juce::String::fromUTF8 (remoteVideoStatus.detail.c_str()));
+
+    videoObject.setProperty ("localPreviewAvailable", localPreview != nullptr);
+    if (localPreview != nullptr)
+    {
+        // This is current local capture feedback, not interval media: do not
+        // attach a room boundary or N+2 timing claim to it.
+        videoObject.setProperty ("localPreviewGeneration",
+                                 static_cast<juce::int64> (localPreview->generation));
+        videoObject.setProperty ("localPreviewWidth", static_cast<int> (localPreview->width));
+        videoObject.setProperty ("localPreviewHeight", static_cast<int> (localPreview->height));
+        videoObject.setProperty ("localPreviewCaptureTimestamp100ns",
+                                 static_cast<juce::int64> (localPreview->captureTimestamp100ns));
+    }
 
     if (const auto snapshot = remoteVideoPresenter.getLatestSnapshot(); snapshot != nullptr)
     {
@@ -962,8 +1023,15 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
 
 juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
 {
+    clearCameraCaptureFailure();
+    clearLocalCameraPreview();
+
     if (! roomClock.isValid())
-        return makeResponse (false, "The local BPM/BPI clock is invalid, so camera capture cannot start.");
+    {
+        constexpr auto message = "The local BPM/BPI clock is invalid, so camera capture cannot start.";
+        setCameraCaptureFailure (message);
+        return makeResponse (false, message);
+    }
 
     if (cameraBridge != nullptr && cameraBridge->isRunning())
         return makeResponse (true);
@@ -993,16 +1061,20 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
                                                          requested.targetBitrateBitsPerSecond);
 
     if (! requested.isValid())
-        return makeResponse (false, "Camera settings must be a supported even resolution, 1–120 fps, and a bounded H.264 bitrate.");
+    {
+        constexpr auto message = "Camera settings must be a supported even resolution, 1–120 fps, and a bounded H.264 bitrate.";
+        setCameraCaptureFailure (message);
+        return makeResponse (false, message);
+    }
 
     const auto expectedFrames = std::ceil (roomClock.intervalDurationSeconds()
                                            * static_cast<double> (requested.frameRate));
     if (! std::isfinite (expectedFrames)
         || expectedFrames > static_cast<double> (kMaximumNativeVideoPresentationFrames))
     {
-        return makeResponse (
-            false,
-            "That camera frame rate and BPM/BPI interval would exceed the 240-frame native presentation limit. Lower the frame rate or shorten the interval.");
+        constexpr auto message = "That camera frame rate and BPM/BPI interval would exceed the 240-frame native presentation limit. Lower the frame rate or shorten the interval.";
+        setCameraCaptureFailure (message);
+        return makeResponse (false, message);
     }
 
     // Change the media requirements as one controlled room-clock generation:
@@ -1019,9 +1091,11 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
         if (! startCameraPreflight (requested, &error))
         {
             cameraCaptureEnabled = false;
-            return makeResponse (false, error.isNotEmpty()
-                                           ? error
-                                           : "The Media Foundation camera worker could not start.");
+            const auto failure = error.isNotEmpty()
+                ? error
+                : "The Media Foundation camera worker could not start.";
+            setCameraCaptureFailure (failure);
+            return makeResponse (false, failure);
         }
 
         auto result = makeObject();
@@ -1040,7 +1114,9 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     {
         cameraCaptureEnabled = false;
         (void) startMediaWorker();
-        return makeResponse (false, "The interval worker could not enter synchronized camera mode.");
+        constexpr auto message = "The interval worker could not enter synchronized camera mode.";
+        setCameraCaptureFailure (message);
+        return makeResponse (false, message);
     }
 
     juce::String error;
@@ -1049,9 +1125,11 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
         stopMediaWorker();
         cameraCaptureEnabled = false;
         (void) startMediaWorker();
-        return makeResponse (false, error.isNotEmpty()
-                                       ? error
-                                       : "The Media Foundation camera worker could not start.");
+        const auto failure = error.isNotEmpty()
+            ? error
+            : "The Media Foundation camera worker could not start.";
+        setCameraCaptureFailure (failure);
+        return makeResponse (false, failure);
     }
 
     auto result = makeObject();
@@ -1069,6 +1147,7 @@ juce::var CompanionEngine::handleVideoStop()
     const auto wasEnabled = cameraCaptureEnabled || cameraBridge != nullptr;
     stopMediaWorker();
     cameraCaptureEnabled = false;
+    clearCameraCaptureFailure();
 
     if (transport.getStatus().joined)
         (void) startMediaWorker();
@@ -1390,8 +1469,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         if (! startCameraPreflight (cameraCaptureSettings, &cameraError))
                         {
                             cameraCaptureEnabled = false;
-                            if (cameraError.isNotEmpty())
-                                lastNetworkError = cameraError;
+                            const auto failure = cameraError.isNotEmpty()
+                                ? cameraError
+                                : "The native camera worker could not start for preflight.";
+                            setCameraCaptureFailure (failure);
+                            lastNetworkError = failure;
                         }
                     }
                     return;
@@ -1416,9 +1498,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         stopMediaWorker();
                         cameraCaptureEnabled = false;
                         (void) startMediaWorker();
-                        lastNetworkError = cameraError.isNotEmpty()
+                        const auto failure = cameraError.isNotEmpty()
                             ? cameraError
                             : "The native camera worker could not resume on the room clock.";
+                        setCameraCaptureFailure (failure);
+                        lastNetworkError = failure;
                         lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
                         return;
                     }
@@ -1495,9 +1579,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         stopMediaWorker();
                         cameraCaptureEnabled = false;
                         (void) startMediaWorker();
-                        lastNetworkError = cameraError.isNotEmpty()
+                        const auto failure = cameraError.isNotEmpty()
                             ? cameraError
                             : "The native camera worker could not resume on the room clock.";
+                        setCameraCaptureFailure (failure);
+                        lastNetworkError = failure;
                         lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
                         return;
                     }
@@ -1522,8 +1608,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         if (! startCameraPreflight (resumeCameraSettings, &cameraError))
                         {
                             cameraCaptureEnabled = false;
-                            if (cameraError.isNotEmpty())
-                                lastNetworkError = cameraError;
+                            const auto failure = cameraError.isNotEmpty()
+                                ? cameraError
+                                : "The native camera worker could not start for preflight.";
+                            setCameraCaptureFailure (failure);
+                            lastNetworkError = failure;
                         }
                     }
                     return;
@@ -1537,9 +1626,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         stopMediaWorker();
                         cameraCaptureEnabled = false;
                         (void) startMediaWorker();
-                        lastNetworkError = cameraError.isNotEmpty()
+                        const auto failure = cameraError.isNotEmpty()
                             ? cameraError
                             : "The native camera worker could not resume after the BPM/BPI change.";
+                        setCameraCaptureFailure (failure);
+                        lastNetworkError = failure;
                         lastNetworkDetail = "Camera capture stopped; audio-only room media was restored.";
                         return;
                     }
@@ -1873,6 +1964,10 @@ bool CompanionEngine::startCameraPreflight (
     {
         return true;
     };
+    settings.callbacks.submitPreview = [this] (video::MediaFoundationJpegPreviewFrame&& preview)
+    {
+        publishLocalCameraPreview (std::move (preview));
+    };
     settings.callbacks.onDiagnostic = [] (std::string_view) {};
 
     std::string reason;
@@ -1917,6 +2012,10 @@ bool CompanionEngine::startCameraBridge (
 
         return mediaWorker->submitH264AccessUnit (std::move (accessUnit), reason);
     };
+    settings.callbacks.submitPreview = [this] (video::MediaFoundationJpegPreviewFrame&& preview)
+    {
+        publishLocalCameraPreview (std::move (preview));
+    };
     settings.callbacks.onDiagnostic = [] (std::string_view) {};
 
     std::string reason;
@@ -1940,9 +2039,66 @@ void CompanionEngine::stopCameraBridge()
         cameraBridge->stop();
 
     cameraBridge.reset();
+    clearLocalCameraPreview();
     cameraCaptureEnabled = false;
     cameraPreflightActive = false;
     cameraBridgeScheduledRevision = 0;
+}
+
+void CompanionEngine::publishLocalCameraPreview (video::MediaFoundationJpegPreviewFrame&& preview)
+{
+    // The resource callback makes a second bounded copy for WebView2. Reject
+    // malformed/oversized camera output before it reaches the shared handoff;
+    // this runs on the camera worker and must remain observational only.
+    constexpr std::size_t maximumJpegBytes = 1U * 1024U * 1024U;
+    constexpr std::uint32_t maximumWidth = 640;
+    constexpr std::uint32_t maximumHeight = 360;
+
+    const auto jpegLooksComplete = preview.jpegBytes.size() >= 4
+        && preview.jpegBytes[0] == 0xff && preview.jpegBytes[1] == 0xd8
+        && preview.jpegBytes[preview.jpegBytes.size() - 2] == 0xff
+        && preview.jpegBytes.back() == 0xd9;
+    if (! jpegLooksComplete || preview.jpegBytes.size() > maximumJpegBytes
+        || preview.width == 0 || preview.height == 0
+        || preview.width > maximumWidth || preview.height > maximumHeight)
+        return;
+
+    auto snapshot = std::make_shared<LocalCameraPreviewSnapshot>();
+    snapshot->generation = nextLocalCameraPreviewGeneration.fetch_add (1, std::memory_order_relaxed) + 1;
+    snapshot->captureTimestamp100ns = preview.captureTimestamp100ns;
+    snapshot->width = preview.width;
+    snapshot->height = preview.height;
+    snapshot->jpeg = std::move (preview.jpegBytes);
+
+    std::shared_ptr<const LocalCameraPreviewSnapshot> immutableSnapshot = std::move (snapshot);
+    const std::lock_guard lock { localCameraPreviewMutex };
+    localCameraPreviewSnapshots.push_back (std::move (immutableSnapshot));
+    while (localCameraPreviewSnapshots.size() > 3)
+        localCameraPreviewSnapshots.pop_front();
+}
+
+void CompanionEngine::clearLocalCameraPreview()
+{
+    const std::lock_guard lock { localCameraPreviewMutex };
+    localCameraPreviewSnapshots.clear();
+}
+
+void CompanionEngine::clearCameraCaptureFailure()
+{
+    cameraCaptureError.clear();
+    cameraCaptureDetail.clear();
+}
+
+void CompanionEngine::setCameraCaptureFailure (const juce::String& error,
+                                                const juce::String& detail)
+{
+    cameraCaptureError = error.trim();
+    if (cameraCaptureError.isEmpty())
+        cameraCaptureError = "Camera capture stopped unexpectedly.";
+
+    cameraCaptureDetail = detail.trim();
+    if (cameraCaptureDetail.isEmpty())
+        cameraCaptureDetail = cameraCaptureError;
 }
 
 void CompanionEngine::schedulePendingMediaTiming()

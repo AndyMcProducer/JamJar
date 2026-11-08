@@ -22,6 +22,7 @@
  #include <mfidl.h>
  #include <mfreadwrite.h>
  #include <mftransform.h>
+ #include <wincodec.h>
  #include <wrl/client.h>
 #endif
 
@@ -38,6 +39,15 @@ constexpr std::uint32_t kMaximumFrameRate = 120;
 constexpr std::uint32_t kMinimumBitrate = 64'000;
 constexpr std::uint32_t kMaximumBitrate = 50'000'000;
 constexpr std::size_t kMinimumEncodedAccessUnitBytes = 4 * 1024;
+constexpr std::uint32_t kMinimumPreviewFrameRate = 1;
+constexpr std::uint32_t kMaximumPreviewFrameRate = 15;
+constexpr std::uint32_t kMinimumPreviewDimension = 16;
+constexpr std::uint32_t kMaximumPreviewDimension = 1'920;
+constexpr std::uint32_t kMinimumPreviewJpegQuality = 1;
+constexpr std::uint32_t kMaximumPreviewJpegQuality = 100;
+constexpr std::size_t kMinimumPreviewJpegBytes = 1 * 1024;
+constexpr std::size_t kMaximumPreviewJpegBytes = 4 * 1024 * 1024;
+constexpr std::size_t kMaximumPreviewRgbBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaximumEncoderOutputBuffersPerInput = 32;
 constexpr std::size_t kMaximumDecoderOutputBuffersPerInput = 32;
 
@@ -244,6 +254,278 @@ struct ActivationArray final
 
     bytes.assign (data, data + currentLength);
     unlock();
+    return S_OK;
+}
+
+[[nodiscard]] bool checkedMultiply (const std::size_t left,
+                                    const std::size_t right,
+                                    std::size_t& result) noexcept
+{
+    if (left != 0 && right > std::numeric_limits<std::size_t>::max() / left)
+        return false;
+
+    result = left * right;
+    return true;
+}
+
+[[nodiscard]] bool choosePreviewDimensions (const std::uint32_t sourceWidth,
+                                             const std::uint32_t sourceHeight,
+                                             const MediaFoundationJpegPreviewSettings& settings,
+                                             std::uint32_t& outputWidth,
+                                             std::uint32_t& outputHeight) noexcept
+{
+    outputWidth = sourceWidth;
+    outputHeight = sourceHeight;
+    if (sourceWidth <= settings.maxWidth && sourceHeight <= settings.maxHeight)
+        return true;
+
+    const auto widthRatio = static_cast<double> (settings.maxWidth)
+                          / static_cast<double> (sourceWidth);
+    const auto heightRatio = static_cast<double> (settings.maxHeight)
+                           / static_cast<double> (sourceHeight);
+    const auto scale = std::min (widthRatio, heightRatio);
+    if (! std::isfinite (scale) || scale <= 0.0)
+        return false;
+
+    const auto scaledWidth = static_cast<std::uint64_t> (sourceWidth * scale);
+    const auto scaledHeight = static_cast<std::uint64_t> (sourceHeight * scale);
+    if (scaledWidth == 0 || scaledHeight == 0 || scaledWidth > settings.maxWidth
+        || scaledHeight > settings.maxHeight)
+        return false;
+
+    outputWidth = static_cast<std::uint32_t> (scaledWidth);
+    outputHeight = static_cast<std::uint32_t> (scaledHeight);
+    return true;
+}
+
+[[nodiscard]] std::uint8_t clampPreviewByte (const int value) noexcept
+{
+    return static_cast<std::uint8_t> (std::clamp (value, 0, 255));
+}
+
+// The source reader is explicitly negotiated to NV12.  Keep its stride
+// instead of assuming width-tight rows: camera drivers may align each luma
+// row, and converting as if they did not would produce a scrambled preview.
+[[nodiscard]] bool convertNv12PreviewToBgr (
+    const std::uint8_t* const nv12,
+    const std::size_t nv12Bytes,
+    const std::int32_t sourceStride,
+    const std::uint32_t sourceWidth,
+    const std::uint32_t sourceHeight,
+    const MediaFoundationJpegPreviewSettings& settings,
+    std::vector<std::uint8_t>& bgr,
+    std::uint32_t& outputWidth,
+    std::uint32_t& outputHeight)
+{
+    if (nv12 == nullptr || ! validDimensions (sourceWidth, sourceHeight)
+        || ! choosePreviewDimensions (sourceWidth, sourceHeight, settings,
+                                     outputWidth, outputHeight))
+        return false;
+
+    const auto stride64 = sourceStride == 0 ? static_cast<std::int64_t> (sourceWidth)
+                                             : static_cast<std::int64_t> (sourceStride);
+    if (stride64 == std::numeric_limits<std::int32_t>::min())
+        return false;
+    const auto absoluteStride = static_cast<std::size_t> (stride64 < 0 ? -stride64 : stride64);
+    if (absoluteStride < sourceWidth)
+        return false;
+
+    std::size_t lumaBytes = 0;
+    std::size_t chromaBytes = 0;
+    std::size_t requiredNv12Bytes = 0;
+    if (! checkedMultiply (absoluteStride, sourceHeight, lumaBytes)
+        || ! checkedMultiply (absoluteStride, sourceHeight / 2u, chromaBytes)
+        || lumaBytes > std::numeric_limits<std::size_t>::max() - chromaBytes)
+        return false;
+    requiredNv12Bytes = lumaBytes + chromaBytes;
+    if (requiredNv12Bytes > nv12Bytes)
+        return false;
+
+    std::size_t pixelCount = 0;
+    std::size_t bgrBytes = 0;
+    if (! checkedMultiply (outputWidth, outputHeight, pixelCount)
+        || ! checkedMultiply (pixelCount, std::size_t { 3 }, bgrBytes)
+        || bgrBytes > kMaximumPreviewRgbBytes)
+        return false;
+
+    bgr.resize (bgrBytes);
+    const auto* const lumaPlane = nv12;
+    const auto* const chromaPlane = nv12 + lumaBytes;
+    const bool negativeStride = sourceStride < 0;
+    const auto lumaRow = [&] (const std::uint32_t sourceY) noexcept
+    {
+        const auto physicalY = negativeStride ? sourceHeight - 1u - sourceY : sourceY;
+        return lumaPlane + static_cast<std::size_t> (physicalY) * absoluteStride;
+    };
+    const auto chromaRow = [&] (const std::uint32_t sourceY) noexcept
+    {
+        const auto chromaHeight = sourceHeight / 2u;
+        const auto logicalY = sourceY / 2u;
+        const auto physicalY = negativeStride ? chromaHeight - 1u - logicalY : logicalY;
+        return chromaPlane + static_cast<std::size_t> (physicalY) * absoluteStride;
+    };
+
+    for (std::uint32_t y = 0; y < outputHeight; ++y)
+    {
+        const auto sourceY = static_cast<std::uint32_t> (
+            (static_cast<std::uint64_t> (y) * sourceHeight) / outputHeight);
+        const auto* const yRow = lumaRow (sourceY);
+        const auto* const uvRow = chromaRow (sourceY);
+
+        for (std::uint32_t x = 0; x < outputWidth; ++x)
+        {
+            const auto sourceX = static_cast<std::uint32_t> (
+                (static_cast<std::uint64_t> (x) * sourceWidth) / outputWidth);
+            const auto uvX = sourceX & ~std::uint32_t { 1 };
+            const auto c = static_cast<int> (yRow[sourceX]) - 16;
+            const auto d = static_cast<int> (uvRow[uvX]) - 128;
+            const auto e = static_cast<int> (uvRow[uvX + 1u]) - 128;
+            const auto r = (298 * std::max (c, 0) + 409 * e + 128) >> 8;
+            const auto g = (298 * std::max (c, 0) - 100 * d - 208 * e + 128) >> 8;
+            const auto b = (298 * std::max (c, 0) + 516 * d + 128) >> 8;
+            const auto destination = (static_cast<std::size_t> (y) * outputWidth + x) * 3u;
+            bgr[destination] = clampPreviewByte (b);
+            bgr[destination + 1u] = clampPreviewByte (g);
+            bgr[destination + 2u] = clampPreviewByte (r);
+        }
+    }
+
+    return true;
+}
+
+[[nodiscard]] HRESULT encodePreviewBgrJpeg (
+    const std::vector<std::uint8_t>& bgr,
+    const std::uint32_t width,
+    const std::uint32_t height,
+    const MediaFoundationJpegPreviewSettings& settings,
+    std::vector<std::uint8_t>& jpeg)
+{
+    std::size_t expectedBytes = 0;
+    if (width == 0 || height == 0
+        || ! checkedMultiply (static_cast<std::size_t> (width), height, expectedBytes)
+        || ! checkedMultiply (expectedBytes, std::size_t { 3 }, expectedBytes)
+        || expectedBytes != bgr.size()
+        || expectedBytes > static_cast<std::size_t> (std::numeric_limits<UINT>::max()))
+        return E_INVALIDARG;
+
+    ComPtr<IWICImagingFactory> factory;
+    auto result = CoCreateInstance (CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS (&factory));
+    if (FAILED (result) || factory == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    ComPtr<IStream> stream;
+    result = CreateStreamOnHGlobal (nullptr, TRUE, &stream);
+    if (FAILED (result) || stream == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    ComPtr<IWICBitmapEncoder> encoder;
+    result = factory->CreateEncoder (GUID_ContainerFormatJpeg, nullptr, &encoder);
+    if (FAILED (result) || encoder == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    if (FAILED (result = encoder->Initialize (stream.Get(), WICBitmapEncoderNoCache)))
+        return result;
+
+    ComPtr<IWICBitmapFrameEncode> frame;
+    ComPtr<IPropertyBag2> options;
+    if (FAILED (result = encoder->CreateNewFrame (&frame, &options)) || frame == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    if (options != nullptr)
+    {
+        VARIANT quality {};
+        quality.vt = VT_R4;
+        quality.fltVal = static_cast<float> (settings.jpegQuality) / 100.0f;
+        PROPBAG2 qualityProperty {};
+        qualityProperty.pstrName = const_cast<LPOLESTR> (L"ImageQuality");
+        (void) options->Write (1, &qualityProperty, &quality);
+    }
+
+    if (FAILED (result = frame->Initialize (options.Get()))
+        || FAILED (result = frame->SetSize (width, height)))
+        return result;
+
+    auto pixelFormat = GUID_WICPixelFormat24bppBGR;
+    if (FAILED (result = frame->SetPixelFormat (&pixelFormat))
+        || ! IsEqualGUID (pixelFormat, GUID_WICPixelFormat24bppBGR))
+        return FAILED (result) ? result : E_FAIL;
+
+    const auto stride = static_cast<UINT> (static_cast<std::size_t> (width) * 3u);
+    if (FAILED (result = frame->WritePixels (height, stride, static_cast<UINT> (bgr.size()),
+                                             const_cast<BYTE*> (bgr.data())))
+        || FAILED (result = frame->Commit())
+        || FAILED (result = encoder->Commit()))
+        return result;
+
+    STATSTG stat {};
+    if (FAILED (result = stream->Stat (&stat, STATFLAG_NONAME)))
+        return result;
+    const auto encodedBytes = stat.cbSize.QuadPart;
+    if (encodedBytes == 0 || encodedBytes > settings.maxJpegBytes
+        || encodedBytes > std::numeric_limits<std::size_t>::max())
+        return MF_E_BUFFERTOOSMALL;
+
+    HGLOBAL memory = nullptr;
+    if (FAILED (result = GetHGlobalFromStream (stream.Get(), &memory)) || memory == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    const auto* const bytes = static_cast<const std::uint8_t*> (GlobalLock (memory));
+    if (bytes == nullptr)
+        return E_FAIL;
+
+    try
+    {
+        jpeg.assign (bytes, bytes + static_cast<std::size_t> (encodedBytes));
+    }
+    catch (...)
+    {
+        GlobalUnlock (memory);
+        throw;
+    }
+    GlobalUnlock (memory);
+    return S_OK;
+}
+
+[[nodiscard]] HRESULT makeJpegPreviewFromSourceSample (
+    IMFSample& sample,
+    const std::int32_t sourceStride,
+    const std::uint32_t sourceWidth,
+    const std::uint32_t sourceHeight,
+    const MediaFoundationJpegPreviewSettings& settings,
+    const std::int64_t captureTimestamp100ns,
+    MediaFoundationJpegPreviewFrame& preview)
+{
+    ComPtr<IMFMediaBuffer> buffer;
+    auto result = sample.ConvertToContiguousBuffer (&buffer);
+    if (FAILED (result) || buffer == nullptr)
+        return FAILED (result) ? result : E_FAIL;
+
+    BYTE* data = nullptr;
+    DWORD maximumLength = 0;
+    DWORD currentLength = 0;
+    result = buffer->Lock (&data, &maximumLength, &currentLength);
+    if (FAILED (result))
+        return result;
+
+    std::vector<std::uint8_t> bgr;
+    std::uint32_t outputWidth = 0;
+    std::uint32_t outputHeight = 0;
+    const auto converted = data != nullptr
+        && convertNv12PreviewToBgr (data, currentLength, sourceStride, sourceWidth, sourceHeight,
+                                    settings, bgr, outputWidth, outputHeight);
+    buffer->Unlock();
+    if (! converted)
+        return E_FAIL;
+
+    std::vector<std::uint8_t> jpeg;
+    if (FAILED (result = encodePreviewBgrJpeg (bgr, outputWidth, outputHeight, settings, jpeg)))
+        return result;
+
+    preview.captureTimestamp100ns = captureTimestamp100ns;
+    preview.width = outputWidth;
+    preview.height = outputHeight;
+    preview.jpegBytes = std::move (jpeg);
     return S_OK;
 }
 
@@ -970,7 +1252,22 @@ bool MediaFoundationVideoCaptureSettings::isValid() const noexcept
         && targetBitrateBitsPerSecond >= kMinimumBitrate
         && targetBitrateBitsPerSecond <= kMaximumBitrate
         && maxEncodedAccessUnitBytes >= kMinimumEncodedAccessUnitBytes
-        && maxEncodedAccessUnitBytes <= transport::kMaxVideoEncodedBytes;
+        && maxEncodedAccessUnitBytes <= transport::kMaxVideoEncodedBytes
+        && localPreview.isValid();
+}
+
+bool MediaFoundationJpegPreviewSettings::isValid() const noexcept
+{
+    return maxWidth >= kMinimumPreviewDimension
+        && maxHeight >= kMinimumPreviewDimension
+        && maxWidth <= kMaximumPreviewDimension
+        && maxHeight <= kMaximumPreviewDimension
+        && maxFrameRate >= kMinimumPreviewFrameRate
+        && maxFrameRate <= kMaximumPreviewFrameRate
+        && jpegQuality >= kMinimumPreviewJpegQuality
+        && jpegQuality <= kMaximumPreviewJpegQuality
+        && maxJpegBytes >= kMinimumPreviewJpegBytes
+        && maxJpegBytes <= kMaximumPreviewJpegBytes;
 }
 
 bool MediaFoundationH264DecoderSettings::isValid() const noexcept
@@ -991,6 +1288,7 @@ struct MediaFoundationH264Capture::Impl final
     ComPtr<IMFTransform> encoder;
     MFT_OUTPUT_STREAM_INFO encoderOutputInfo {};
     MediaFoundationVideoCaptureSettings settings;
+    std::int32_t sourceStride = 0;
     std::vector<std::uint8_t> codecConfig;
     std::vector<CapturedH264AccessUnit> pendingAccessUnits;
     std::thread::id ownerThread;
@@ -1007,6 +1305,8 @@ struct MediaFoundationH264Capture::Impl final
     std::atomic<std::uint64_t> droppedAccessUnits { 0 };
     std::atomic<std::uint64_t> forcedKeyframeRequests { 0 };
     std::atomic<std::uint64_t> rejectedKeyframeRequests { 0 };
+    std::atomic<std::uint64_t> emittedPreviewFrames { 0 };
+    std::atomic<std::uint64_t> droppedPreviewFrames { 0 };
     std::atomic<std::int32_t> lastNativeError { 0 };
 
     [[nodiscard]] bool isOwnerThread() const noexcept
@@ -1035,6 +1335,7 @@ struct MediaFoundationH264Capture::Impl final
         keyframeRequested.store (false, std::memory_order_relaxed);
         keyframeRequestSupported.store (false, std::memory_order_relaxed);
         usingSynchronousEncoder.store (false, std::memory_order_relaxed);
+        sourceStride = 0;
         width.store (0, std::memory_order_relaxed);
         height.store (0, std::memory_order_relaxed);
         frameRate.store (0, std::memory_order_relaxed);
@@ -1140,6 +1441,19 @@ namespace
     impl.width.store (actualWidth, std::memory_order_relaxed);
     impl.height.store (actualHeight, std::memory_order_relaxed);
     impl.frameRate.store (actualFrameRate, std::memory_order_relaxed);
+    UINT32 rawStride = 0;
+    if (SUCCEEDED (actualType->GetUINT32 (MF_MT_DEFAULT_STRIDE, &rawStride)))
+    {
+        const auto negotiatedStride = static_cast<std::int32_t> (rawStride);
+        const auto absoluteStride = negotiatedStride < 0
+            ? -static_cast<std::int64_t> (negotiatedStride)
+            : static_cast<std::int64_t> (negotiatedStride);
+        if (absoluteStride >= static_cast<std::int64_t> (actualWidth)
+            && absoluteStride <= static_cast<std::int64_t> (kMaximumDimension) * 4)
+            impl.sourceStride = negotiatedStride;
+    }
+    if (impl.sourceStride == 0)
+        impl.sourceStride = static_cast<std::int32_t> (actualWidth);
     return makeSuccess();
 }
 
@@ -1533,6 +1847,8 @@ MediaFoundationVideoResult MediaFoundationH264Capture::start (
     impl->droppedAccessUnits.store (0, std::memory_order_relaxed);
     impl->forcedKeyframeRequests.store (0, std::memory_order_relaxed);
     impl->rejectedKeyframeRequests.store (0, std::memory_order_relaxed);
+    impl->emittedPreviewFrames.store (0, std::memory_order_relaxed);
+    impl->droppedPreviewFrames.store (0, std::memory_order_relaxed);
     impl->lastNativeError.store (S_OK, std::memory_order_relaxed);
     impl->running.store (true, std::memory_order_release);
     return makeSuccess();
@@ -1601,11 +1917,49 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
     if (sourceSample == nullptr)
         return result;
 
-    ++impl->capturedSourceSamples;
+    const auto sourceSampleIndex = impl->capturedSourceSamples.fetch_add (1, std::memory_order_relaxed) + 1;
     LONGLONG sourceTimestamp = timestamp;
     (void) sourceSample->GetSampleTime (&sourceTimestamp);
     LONGLONG sourceDuration = 0;
     (void) sourceSample->GetSampleDuration (&sourceDuration);
+
+    // Preview conversion is intentionally best-effort and happens before the
+    // sample enters the H.264 MFT. A bad source layout, WIC failure, or memory
+    // pressure may omit a preview, but must never make the real capture read
+    // fail or disturb the encoded interval stream.
+    const auto& previewSettings = impl->settings.localPreview;
+    const auto sourceFrameRate = impl->frameRate.load (std::memory_order_relaxed);
+    const auto previewEverySamples = previewSettings.enabled && sourceFrameRate != 0
+        ? std::max<std::uint32_t> (1u, (sourceFrameRate + previewSettings.maxFrameRate - 1u)
+                                          / previewSettings.maxFrameRate)
+        : 0u;
+    if (previewEverySamples != 0 && ((sourceSampleIndex - 1u) % previewEverySamples) == 0u)
+    {
+        try
+        {
+            MediaFoundationJpegPreviewFrame preview;
+            const auto previewResult = makeJpegPreviewFromSourceSample (
+                *sourceSample.Get(), impl->sourceStride,
+                impl->width.load (std::memory_order_relaxed),
+                impl->height.load (std::memory_order_relaxed), previewSettings,
+                sourceTimestamp, preview);
+            if (previewResult == S_OK && ! preview.jpegBytes.empty())
+            {
+                result.hasPreviewFrame = true;
+                result.previewFrame = std::move (preview);
+                impl->emittedPreviewFrames.fetch_add (1, std::memory_order_relaxed);
+            }
+            else
+            {
+                impl->droppedPreviewFrames.fetch_add (1, std::memory_order_relaxed);
+            }
+        }
+        catch (...)
+        {
+            impl->droppedPreviewFrames.fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+
     if (impl->keyframeRequested.exchange (false, std::memory_order_acq_rel))
     {
         const auto forceResult = requestCodecKeyframe (*impl->encoder.Get());
@@ -1676,6 +2030,8 @@ MediaFoundationVideoCaptureStatus MediaFoundationH264Capture::getStatus() const 
     status.droppedAccessUnits = impl->droppedAccessUnits.load (std::memory_order_relaxed);
     status.forcedKeyframeRequests = impl->forcedKeyframeRequests.load (std::memory_order_relaxed);
     status.rejectedKeyframeRequests = impl->rejectedKeyframeRequests.load (std::memory_order_relaxed);
+    status.emittedPreviewFrames = impl->emittedPreviewFrames.load (std::memory_order_relaxed);
+    status.droppedPreviewFrames = impl->droppedPreviewFrames.load (std::memory_order_relaxed);
     status.lastNativeError = impl->lastNativeError.load (std::memory_order_relaxed);
     return status;
 }

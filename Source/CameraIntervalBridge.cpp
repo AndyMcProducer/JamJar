@@ -249,7 +249,12 @@ void CameraIntervalBridge::captureLoop()
     try
     {
         MediaFoundationH264Capture capture;
-        const auto startResult = capture.start (settings.capture);
+        // Source-frame JPEG previews are enabled only when a native consumer
+        // is installed. They are generated inside Media Foundation from NV12
+        // and never expose camera privileges to the embedded page.
+        auto captureSettings = settings.capture;
+        captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr;
+        const auto startResult = capture.start (captureSettings);
         if (! startResult)
         {
             reportError (CameraIntervalBridgeError::captureStartFailed,
@@ -322,6 +327,21 @@ void CameraIntervalBridge::captureLoop()
 
             applyPendingTimingChanges (nowAfterRead);
             updateBoundaryTarget (capture, nowAfterRead);
+
+            if (read.hasPreviewFrame && settings.callbacks.submitPreview)
+            {
+                try
+                {
+                    settings.callbacks.submitPreview (std::move (read.previewFrame));
+                }
+                catch (...)
+                {
+                    // Preview is intentionally observational. Do not convert
+                    // a consumer/UI fault into a camera or interval failure.
+                    reportDiagnostic ("Dropped a native camera preview after its consumer threw.");
+                }
+            }
+
             if (read.hasAccessUnit)
                 handleAccessUnit (std::move (read.accessUnit), nowAfterRead);
         }

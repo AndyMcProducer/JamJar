@@ -37,6 +37,18 @@ int main (int argc, char* argv[])
     capture.maxEncodedAccessUnitBytes = 4 * 1024 * 1024;
     assert (capture.isValid());
 
+    MediaFoundationJpegPreviewSettings preview;
+    assert (preview.isValid());
+    preview.maxFrameRate = 0;
+    assert (! preview.isValid());
+    preview.maxFrameRate = 5;
+    preview.maxJpegBytes = 4 * 1024 * 1024 + 1;
+    assert (! preview.isValid());
+    preview.maxJpegBytes = 1 * 1024 * 1024;
+    assert (preview.isValid());
+    capture.localPreview = preview;
+    assert (capture.isValid());
+
     MediaFoundationH264DecoderSettings decoder;
     assert (decoder.isValid());
     decoder.maxDecodedFrameBytes = 1;

@@ -80,6 +80,34 @@ struct MediaFoundationCameraDevice
     std::wstring friendlyName;
 };
 
+// A small, native-only JPEG preview is deliberately produced from the NV12
+// source sample, before it enters the H.264 encoder.  This lets the companion
+// prove that Windows has opened the selected camera during an offline
+// preflight, without giving the embedded page a MediaStream or camera
+// permission.  It is optional and bounded independently from interval video.
+struct MediaFoundationJpegPreviewSettings
+{
+    bool enabled = false;
+    std::uint32_t maxWidth = 640;
+    std::uint32_t maxHeight = 360;
+    std::uint32_t maxFrameRate = 5;
+    std::uint32_t jpegQuality = 78; // Windows Imaging Component scale: 1..100.
+    std::size_t maxJpegBytes = 1 * 1024 * 1024;
+
+    [[nodiscard]] bool isValid() const noexcept;
+};
+
+// The bytes are owned by native code until a bounded resource provider makes
+// a copy for WebView2.  The browser never receives a camera object, raw NV12,
+// an H.264 access unit, or a filesystem path.
+struct MediaFoundationJpegPreviewFrame
+{
+    std::int64_t captureTimestamp100ns = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> jpegBytes;
+};
+
 struct MediaFoundationVideoCaptureSettings
 {
     // Empty chooses the system's first enumerated video-capture device only
@@ -90,6 +118,7 @@ struct MediaFoundationVideoCaptureSettings
     std::uint32_t frameRate = 15;
     std::uint32_t targetBitrateBitsPerSecond = 1'500'000;
     std::size_t maxEncodedAccessUnitBytes = 4 * 1024 * 1024;
+    MediaFoundationJpegPreviewSettings localPreview;
 
     [[nodiscard]] bool isValid() const noexcept;
 };
@@ -107,6 +136,8 @@ struct MediaFoundationVideoCaptureStatus
     std::uint64_t droppedAccessUnits = 0;
     std::uint64_t forcedKeyframeRequests = 0;
     std::uint64_t rejectedKeyframeRequests = 0;
+    std::uint64_t emittedPreviewFrames = 0;
+    std::uint64_t droppedPreviewFrames = 0;
     std::int32_t lastNativeError = 0;
 };
 
@@ -132,6 +163,11 @@ struct MediaFoundationCaptureReadResult
     MediaFoundationVideoResult result;
     bool hasAccessUnit = false;
     CapturedH264AccessUnit accessUnit;
+    // A preview can accompany an access unit, or arrive while the encoder is
+    // still buffering one. It is intentionally optional: a JPEG conversion
+    // failure must never stop native capture or interval encoding.
+    bool hasPreviewFrame = false;
+    MediaFoundationJpegPreviewFrame previewFrame;
 };
 
 // Threading contract:
