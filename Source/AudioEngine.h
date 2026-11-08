@@ -31,6 +31,18 @@ struct AudioDeviceStatus
     int deviceErrorCount = 0;
 };
 
+// Local-only metronome state.  The click is generated in AudioEngine's native
+// output callback after monitoring and remote playout have been mixed, so it
+// is never captured, encoded, or sent to another musician.
+struct MetronomeStatus
+{
+    bool enabled = false;
+    bool available = false;
+    float gain = 0.0f;
+    double bpm = 120.0;
+    std::uint32_t beatsPerInterval = 16;
+};
+
 // A single non-real-time worker receives preallocated planar PCM through
 // AudioEngine::drainCapturedAudio(). The sequence is a monotonic count of
 // device-input samples, not a wall-clock timestamp. A gap or generation change
@@ -85,6 +97,18 @@ public:
 
     void setLocalMonitorGain (float gain) noexcept;
     float getLocalMonitorGain() const noexcept;
+
+    // Publishes one immutable timing snapshot for the real-time callback.
+    // `anchorRoomMicros` and the current native output-sample sequence form
+    // the mapping used to place beat clicks inside subsequent output blocks.
+    // The call is safe from the message/signalling thread and does no device
+    // I/O; click synthesis remains solely in the audio callback.
+    void configureMetronome (bool enabled,
+                             double bpm,
+                             std::uint32_t beatsPerInterval,
+                             std::int64_t roomEpochMicros,
+                             std::int64_t anchorRoomMicros) noexcept;
+    [[nodiscard]] MetronomeStatus getMetronomeStatus() const noexcept;
 
     // Bounded SPSC handoff from the audio callback to one interval/codec
     // worker. destination must point to preallocated planar output buffers;
@@ -245,10 +269,30 @@ private:
         std::atomic<bool> producerWriteActive { false };
     };
 
+    struct MetronomeSnapshot
+    {
+        bool enabled = false;
+        double bpm = 120.0;
+        std::uint32_t beatsPerInterval = 16;
+        std::int64_t roomEpochMicros = 0;
+        std::int64_t anchorRoomMicros = 0;
+        std::uint64_t anchorOutputSample = 0;
+        float gain = 0.0f;
+        std::uint64_t generation = 0;
+    };
+
     void audioDeviceAboutToStart (juce::AudioIODevice* device) override;
     void audioDeviceStopped() override;
     void audioDeviceError (const juce::String& message) override;
     void ensureAutomaticStereoOutputPair();
+    void reanchorMetronome (std::int64_t roomNowMicros) noexcept;
+    [[nodiscard]] MetronomeSnapshot readMetronomeSnapshot() const noexcept;
+    void mixMetronomeInto (float* const* output,
+                           int outputChannels,
+                           int numSamples,
+                           int firstOutputChannel,
+                           int secondOutputChannel,
+                           std::uint64_t blockStartOutputSample) noexcept;
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                            int totalNumInputChannels,
                                            float* const* outputChannelData,
@@ -269,6 +313,29 @@ private:
     std::atomic<std::uint64_t> outputSampleSequence { 0 };
     std::atomic<bool> is48kHzCompatible { false };
     std::atomic<int> deviceErrorCount { 0 };
+
+    // A small seqlock-style snapshot lets the real-time callback read a
+    // coherent room-clock plan without taking a mutex or allocating.  Writes
+    // happen only on the native control thread; a device restart merely
+    // refreshes the output-sample/time anchor.
+    std::atomic<std::uint64_t> metronomeConfigurationGeneration { 0 };
+    std::atomic<bool> metronomeEnabled { false };
+    std::atomic<double> metronomeBpm { 120.0 };
+    std::atomic<std::uint32_t> metronomeBeatsPerInterval { 16 };
+    std::atomic<std::int64_t> metronomeRoomEpochMicros { 0 };
+    std::atomic<std::int64_t> metronomeAnchorRoomMicros { 0 };
+    std::atomic<std::uint64_t> metronomeAnchorOutputSample { 0 };
+    std::atomic<float> metronomeGain { 0.18f };
+
+    // Audio-callback-owned click voice and beat scheduler state.
+    std::uint64_t callbackMetronomeGeneration = 0;
+    bool callbackMetronomeHasNextBeat = false;
+    std::int64_t callbackMetronomeNextBeat = 0;
+    int callbackMetronomeClickSamplesRemaining = 0;
+    int callbackMetronomeClickTotalSamples = 0;
+    float callbackMetronomeClickPhase = 0.0f;
+    float callbackMetronomeClickPhaseIncrement = 0.0f;
+    float callbackMetronomeClickGain = 0.0f;
 
     // The device callback sees physical channel indices (with null entries
     // for disabled channels), while the capture and remote-playout rings are

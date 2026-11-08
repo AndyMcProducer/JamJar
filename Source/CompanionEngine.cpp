@@ -41,6 +41,15 @@ std::int64_t monotonicNowMicros() noexcept
     return std::chrono::duration_cast<std::chrono::microseconds> (now).count();
 }
 
+bool sameRoomClock (const RoomIntervalClock& left, const RoomIntervalClock& right) noexcept
+{
+    return left.firstIntervalId == right.firstIntervalId
+        && left.roomEpochMicros == right.roomEpochMicros
+        && left.bpm == right.bpm
+        && left.beatsPerInterval == right.beatsPerInterval
+        && left.revision == right.revision;
+}
+
 std::optional<double> finiteNumberProperty (const juce::DynamicObject& object, const char* name)
 {
     const auto value = object.getProperty (name);
@@ -157,6 +166,11 @@ CompanionEngine::CompanionEngine()
 #if NINJAM_HAS_OPUS_CODEC
     refreshCameraHardwareCatalog();
 #endif
+
+    // Initialise the native callback with the provisional clock while muted.
+    // It lets a later metronome enable switch become an atomic control change
+    // rather than touching the audio device from the WebView path.
+    syncMetronomeClock();
 }
 
 CompanionEngine::~CompanionEngine()
@@ -252,6 +266,9 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
     if (method == "mix.set")
         return handleMixSet (payload);
 
+    if (method == "metronome.set")
+        return handleMetronomeSet (payload);
+
     if (method == "chat.send")
         return handleChatSend (payload);
 
@@ -273,6 +290,7 @@ juce::var CompanionEngine::getState()
 {
     pollTransportEvents();
     applyDueTimingChange();
+    syncMetronomeClock();
 
 #if NINJAM_HAS_OPUS_CODEC
     // Camera activation happens asynchronously on its dedicated COM worker.
@@ -333,6 +351,25 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("hardware", makeHardwareState());
 
     const auto nativeTransportStatus = transport.getStatus();
+
+    const auto metronomeStatus = audio.getMetronomeStatus();
+    auto metronomeState = makeObject();
+    auto& metronomeObject = objectFor (metronomeState);
+    metronomeObject.setProperty ("enabled", metronomeStatus.enabled);
+    metronomeObject.setProperty ("available", metronomeStatus.available);
+    metronomeObject.setProperty ("gain", metronomeStatus.gain);
+    metronomeObject.setProperty ("bpm", metronomeStatus.bpm);
+    metronomeObject.setProperty ("bpi", static_cast<int> (metronomeStatus.beatsPerInterval));
+    if (! metronomeStatus.available)
+        metronomeObject.setProperty ("detail", "Select an audio output before using the native metronome.");
+    else if (! metronomeStatus.enabled)
+        metronomeObject.setProperty ("detail", "Local-only native metronome is off.");
+    else if (nativeTransportStatus.joined)
+        metronomeObject.setProperty ("detail", "Native click follows the authoritative room BPM/BPI clock.");
+    else
+        metronomeObject.setProperty ("detail", "Native local click is running; it will adopt the room BPM/BPI clock when you join.");
+    rootObject.setProperty ("metronome", metronomeState);
+
     auto transportState = makeObject();
     auto& transportObject = objectFor (transportState);
     transportObject.setProperty ("kind", "native-webrtc-datachannel");
@@ -525,7 +562,7 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("chat", chatState);
 
     juce::Array<juce::var> commands;
-    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "chat.send",
+    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send",
 #if NINJAM_HAS_OPUS_CODEC
                                   "video.start", "video.stop", "video.devices",
 #endif
@@ -881,6 +918,24 @@ juce::var CompanionEngine::handleMixSet (const juce::var& payload)
         return makeResponse (false, "localMonitorGain must be between 0.0 and 1.0.");
 
     audio.setLocalMonitorGain (static_cast<float> (gain));
+    return makeResponse (true);
+}
+
+juce::var CompanionEngine::handleMetronomeSet (const juce::var& payload)
+{
+    const auto* object = payload.getDynamicObject();
+    if (object == nullptr || ! object->getProperty ("enabled").isBool())
+        return makeResponse (false, "metronome.set requires a boolean enabled value.");
+
+    metronomeEnabled = static_cast<bool> (object->getProperty ("enabled"));
+
+    // An offline click should start promptly rather than wait for JamJar's
+    // future-facing provisional room epoch. The local clock is intentionally
+    // replaced by the authoritative clock only after room acceptance.
+    if (! metronomeEnabled || ! transport.getStatus().joined)
+        localMetronomeClock.reset();
+
+    syncMetronomeClock();
     return makeResponse (true);
 }
 
@@ -1623,6 +1678,49 @@ std::uint64_t CompanionEngine::currentIntervalId() const noexcept
     return roomClock.intervalIdAtMicros (roomNowMicros());
 }
 
+RoomIntervalClock CompanionEngine::makeLocalMetronomeClock() const
+{
+    RoomIntervalClock localClock = roomClock;
+    localClock.firstIntervalId = 0;
+    localClock.roomEpochMicros = roomNowMicros() + 100'000;
+    localClock.bpm = roomClock.isValid() ? roomClock.bpm : 120.0;
+    localClock.beatsPerInterval = roomClock.isValid() ? roomClock.beatsPerInterval : 16;
+    localClock.revision = roomClock.revision != 0 ? roomClock.revision : 1;
+    return localClock;
+}
+
+void CompanionEngine::syncMetronomeClock()
+{
+    const auto joined = transport.getStatus().joined;
+    if (joined)
+        localMetronomeClock.reset();
+    else if (metronomeEnabled && ! localMetronomeClock.has_value())
+        localMetronomeClock = makeLocalMetronomeClock();
+
+    const auto usesLocalClock = ! joined && localMetronomeClock.has_value();
+    const auto& clock = usesLocalClock ? *localMetronomeClock : roomClock;
+    if (! clock.isValid())
+    {
+        audio.configureMetronome (false, 120.0, 16, 0, roomNowMicros());
+        appliedMetronomeClock.reset();
+        return;
+    }
+
+    const auto alreadyApplied = appliedMetronomeClock.has_value()
+                             && appliedMetronomeClock->enabled == metronomeEnabled
+                             && appliedMetronomeClock->local == usesLocalClock
+                             && sameRoomClock (appliedMetronomeClock->clock, clock);
+    if (alreadyApplied)
+        return;
+
+    audio.configureMetronome (metronomeEnabled,
+                              clock.bpm,
+                              clock.beatsPerInterval,
+                              clock.roomEpochMicros,
+                              roomNowMicros());
+    appliedMetronomeClock = AppliedMetronomeClock { metronomeEnabled, usesLocalClock, clock };
+}
+
 void CompanionEngine::applyDueTimingChange()
 {
     if (pendingTimingChange.has_value()
@@ -1630,6 +1728,12 @@ void CompanionEngine::applyDueTimingChange()
     {
         roomClock = pendingTimingChange->clock;
         pendingTimingChange.reset();
+
+        // An offline metronome has its own immediate-start epoch. Recreate it
+        // at the approved local BPM/BPI boundary; joined rooms retain their
+        // authoritative timing and are synchronized by syncMetronomeClock().
+        if (! transport.getStatus().joined && metronomeEnabled)
+            localMetronomeClock.reset();
     }
 }
 

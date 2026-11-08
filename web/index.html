@@ -624,6 +624,19 @@
         justify-items: end;
       }
 
+      .input-actions {
+        display: flex;
+        align-items: end;
+        justify-content: end;
+        gap: 14px;
+      }
+
+      .metronome-control {
+        display: grid;
+        gap: 8px;
+        justify-items: end;
+      }
+
       .switch {
         position: relative;
         width: 55px;
@@ -652,6 +665,11 @@
       .switch[aria-pressed="true"]::before {
         background: var(--lime);
         transform: translateX(29px);
+      }
+
+      .switch:disabled {
+        cursor: not-allowed;
+        opacity: 0.45;
       }
 
       .switch-label {
@@ -2044,7 +2062,9 @@
         .device-action { min-width: 67px; padding: 0 8px; font-size: 8px; }
         .device-note { font-size: 7px; }
         .device-meta { margin-top: 6px; }
-        .monitor-control { gap: 5px; }
+        .monitor-control,
+        .metronome-control { gap: 5px; }
+        .input-actions { gap: 9px; }
 
         .local-channel-slate {
           min-height: 72px;
@@ -2241,7 +2261,7 @@
         .header-room-input { font-size: 10px; }
         .header-join-button { min-width: 48px; padding: 0 7px; }
         .connection-pill { display: none; }
-        .input-section { grid-template-columns: 1fr 75px; }
+        .input-section { grid-template-columns: minmax(0, 1fr) auto; }
         .hardware-grid.is-paired { grid-template-columns: 1fr; }
         .camera-controls { grid-template-columns: 1fr; }
         .camera-controls .device-action { width: 100%; }
@@ -2367,9 +2387,15 @@
                   <span class="level-fill" id="inputMeter"></span>
                 </div>
               </div>
-              <div class="monitor-control">
-                <button class="switch" id="monitorToggle" type="button" aria-pressed="false" aria-label="Toggle local monitor"></button>
-                <span class="switch-label">LOCAL MON</span>
+              <div class="input-actions">
+                <div class="monitor-control">
+                  <button class="switch" id="monitorToggle" type="button" aria-pressed="false" aria-label="Toggle local monitor"></button>
+                  <span class="switch-label">LOCAL MON</span>
+                </div>
+                <div class="metronome-control">
+                  <button class="switch" id="metronomeToggle" type="button" aria-pressed="false" aria-label="Toggle native metronome" disabled></button>
+                  <span class="switch-label">METRONOME</span>
+                </div>
               </div>
             </div>
 
@@ -2566,6 +2592,13 @@
           joined: false,
           joinRequested: false,
           monitor: false,
+          metronome: {
+            enabled: false,
+            available: false,
+            gain: 0.0,
+            detail: ""
+          },
+          metronomePending: false,
           room: "",
           tempo: null,
           bpi: null,
@@ -2602,6 +2635,7 @@
           headerSession: document.getElementById("headerSession"),
           topRoomName: document.getElementById("topRoomName"),
           monitorToggle: document.getElementById("monitorToggle"),
+          metronomeToggle: document.getElementById("metronomeToggle"),
           cameraToggle: document.getElementById("cameraToggle"),
           audioHardwareRack: document.getElementById("audioHardwareRack"),
           audioHardwareState: document.getElementById("audioHardwareState"),
@@ -3593,6 +3627,55 @@
           }
         }
 
+        function renderMetronome() {
+          var state = appState.metronome || {};
+          var enabled = state.enabled === true;
+          var available = state.available === true;
+          var detail = nativeText(state.detail);
+          var waiting = appState.metronomePending === true;
+
+          elements.metronomeToggle.setAttribute("aria-pressed", String(enabled));
+          elements.metronomeToggle.disabled = !available || waiting;
+          elements.metronomeToggle.setAttribute("aria-label", enabled
+            ? "Disable native metronome" : "Enable native metronome");
+          elements.metronomeToggle.title = detail || (available
+            ? (enabled ? "Native metronome is on." : "Native metronome is off.")
+            : "Native metronome is unavailable until an audio route is ready.");
+        }
+
+        function applyMetronome(payload, confirmed) {
+          payload = payload && typeof payload === "object" ? payload : {};
+          if (typeof payload.enabled === "boolean") { appState.metronome.enabled = payload.enabled; }
+          if (typeof payload.available === "boolean") { appState.metronome.available = payload.available; }
+          if (typeof payload.gain === "number") { appState.metronome.gain = payload.gain; }
+          if (nativeText(payload.detail)) { appState.metronome.detail = nativeText(payload.detail); }
+          if (confirmed === true) { appState.metronomePending = false; }
+          renderMetronome();
+        }
+
+        function requestMetronomeToggle() {
+          if (appState.metronomePending || appState.metronome.available !== true) { return; }
+
+          var enabled = appState.metronome.enabled !== true;
+          appState.metronomePending = true;
+          renderMetronome();
+
+          bridge.request("metronome.set", { enabled: enabled }).then(function (response) {
+            if (response.state && response.state.metronome) {
+              applyMetronome(response.state.metronome, true);
+            } else {
+              appState.metronome.enabled = enabled;
+              appState.metronomePending = false;
+              renderMetronome();
+            }
+            showToast(enabled ? "Native metronome enabled." : "Native metronome disabled.");
+          }).catch(function (error) {
+            appState.metronomePending = false;
+            renderMetronome();
+            showToast(error && error.message ? error.message : "The native metronome request was not accepted.");
+          });
+        }
+
         var nativeIntervalFrameRoute = "interval-video/frame.jpg";
         var activeNativePresentation = null;
         var pendingNativePresentation = null;
@@ -3966,6 +4049,8 @@
               applyNativeHardwareState(payload);
             } else if (type === "audio") {
               renderAudio(payload);
+            } else if (type === "metronome") {
+              applyMetronome(payload);
             } else if (type === "meter") {
               renderMeter(payload.available === false ? null : Number(payload.db));
             } else if (type === "diagnostics") {
@@ -4022,6 +4107,10 @@
           elements.monitorToggle.setAttribute("aria-pressed", String(appState.monitor));
           bridge.send("mix.set", { localMonitor: appState.monitor });
           showToast("Local monitor request sent to the native companion.");
+        });
+
+        elements.metronomeToggle.addEventListener("click", function () {
+          requestMetronomeToggle();
         });
 
         elements.cameraToggle.addEventListener("click", function () {

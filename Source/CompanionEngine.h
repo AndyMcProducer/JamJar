@@ -77,6 +77,7 @@ private:
     juce::var handleDeviceList();
     juce::var handleDeviceSelect (const juce::var& payload);
     juce::var handleMixSet (const juce::var& payload);
+    juce::var handleMetronomeSet (const juce::var& payload);
     juce::var handleChatSend (const juce::var& payload);
 #if NINJAM_HAS_OPUS_CODEC
     juce::var handleVideoStart (const juce::var& payload);
@@ -98,6 +99,8 @@ private:
     static bool isValidRoomId (const juce::String& roomId);
     std::uint64_t currentIntervalId() const noexcept;
     void applyDueTimingChange();
+    void syncMetronomeClock();
+    [[nodiscard]] RoomIntervalClock makeLocalMetronomeClock() const;
     void pollTransportEvents();
     void handleTransportEvent (const network::NativeSignalingTransport::Event& event);
     void updateServerClockOffset (const juce::DynamicObject& message);
@@ -147,6 +150,15 @@ private:
     std::vector<RoomPeer> roomPeers;
     RoomIntervalClock roomClock;
     std::optional<ScheduledRoomTimingChange> pendingTimingChange;
+    bool metronomeEnabled = false;
+    std::optional<RoomIntervalClock> localMetronomeClock;
+    struct AppliedMetronomeClock
+    {
+        bool enabled = false;
+        bool local = false;
+        RoomIntervalClock clock;
+    };
+    std::optional<AppliedMetronomeClock> appliedMetronomeClock;
     std::int64_t serverClockOffsetMicros = 0;
     bool hasServerClockOffset = false;
     bool roomJoinRequested = false;

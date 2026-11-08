@@ -13,10 +13,31 @@ namespace
 
 constexpr double targetSampleRate = 48'000.0;
 constexpr int maximumPublishedChannels = 64;
+constexpr double metronomeMinimumBpm = 20.0;
+constexpr double metronomeMaximumBpm = 400.0;
+constexpr float metronomeDefaultGain = 0.18f;
+constexpr double metronomeTwoPi = 6.28318530717958647692;
 
 bool isTargetSampleRate (double rate) noexcept
 {
     return std::abs (rate - targetSampleRate) < 0.5;
+}
+
+std::int64_t currentWallClockMicros() noexcept
+{
+    return static_cast<std::int64_t> (juce::Time::getCurrentTime().toMilliseconds()) * 1'000;
+}
+
+bool isValidMetronomePlan (const double bpm,
+                           const std::uint32_t beatsPerInterval,
+                           const std::int64_t roomEpochMicros) noexcept
+{
+    return std::isfinite (bpm)
+        && bpm >= metronomeMinimumBpm
+        && bpm <= metronomeMaximumBpm
+        && beatsPerInterval > 0
+        && beatsPerInterval <= 256
+        && roomEpochMicros > 0;
 }
 
 bool supportsTargetSampleRate (juce::AudioIODevice& device)
@@ -855,6 +876,238 @@ float AudioEngine::getLocalMonitorGain() const noexcept
     return localMonitorGain.load (std::memory_order_relaxed);
 }
 
+void AudioEngine::configureMetronome (const bool requestedEnabled,
+                                      const double requestedBpm,
+                                      const std::uint32_t requestedBeatsPerInterval,
+                                      const std::int64_t requestedRoomEpochMicros,
+                                      const std::int64_t anchorRoomMicros) noexcept
+{
+    const auto planIsValid = isValidMetronomePlan (requestedBpm,
+                                                   requestedBeatsPerInterval,
+                                                   requestedRoomEpochMicros);
+    const auto enabled = requestedEnabled && planIsValid;
+    const auto safeBpm = planIsValid ? requestedBpm : 120.0;
+    const auto safeBpi = planIsValid ? requestedBeatsPerInterval : 16U;
+    const auto safeEpoch = planIsValid ? requestedRoomEpochMicros : 0;
+    const auto safeAnchor = anchorRoomMicros > 0 ? anchorRoomMicros : currentWallClockMicros();
+
+    // A control-thread writer marks the snapshot unstable while replacing
+    // fields. The audio callback retries instead of ever taking a lock.
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_acq_rel);
+    metronomeEnabled.store (enabled, std::memory_order_relaxed);
+    metronomeBpm.store (safeBpm, std::memory_order_relaxed);
+    metronomeBeatsPerInterval.store (safeBpi, std::memory_order_relaxed);
+    metronomeRoomEpochMicros.store (safeEpoch, std::memory_order_relaxed);
+    metronomeAnchorRoomMicros.store (safeAnchor, std::memory_order_relaxed);
+    metronomeAnchorOutputSample.store (outputSampleSequence.load (std::memory_order_acquire),
+                                       std::memory_order_relaxed);
+    metronomeGain.store (metronomeDefaultGain, std::memory_order_relaxed);
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_release);
+}
+
+MetronomeStatus AudioEngine::getMetronomeStatus() const noexcept
+{
+    const auto snapshot = readMetronomeSnapshot();
+    MetronomeStatus status;
+    status.enabled = snapshot.enabled;
+    status.gain = snapshot.gain;
+    status.bpm = snapshot.bpm;
+    status.beatsPerInterval = snapshot.beatsPerInterval;
+    status.available = running.load (std::memory_order_acquire)
+                    && sampleRate.load (std::memory_order_relaxed) > 0.0
+                    && (playoutOutputChannel0.load (std::memory_order_acquire) >= 0
+                        || playoutOutputChannel1.load (std::memory_order_acquire) >= 0);
+    return status;
+}
+
+AudioEngine::MetronomeSnapshot AudioEngine::readMetronomeSnapshot() const noexcept
+{
+    MetronomeSnapshot snapshot;
+
+    // A bounded retry is sufficient because configuration writes are rare.
+    // Returning a disabled snapshot on the exceptionally unlucky overlap is
+    // preferable to emitting a click from a torn timing plan.
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        const auto before = metronomeConfigurationGeneration.load (std::memory_order_acquire);
+        if ((before & 1U) != 0U)
+            continue;
+
+        snapshot.enabled = metronomeEnabled.load (std::memory_order_relaxed);
+        snapshot.bpm = metronomeBpm.load (std::memory_order_relaxed);
+        snapshot.beatsPerInterval = metronomeBeatsPerInterval.load (std::memory_order_relaxed);
+        snapshot.roomEpochMicros = metronomeRoomEpochMicros.load (std::memory_order_relaxed);
+        snapshot.anchorRoomMicros = metronomeAnchorRoomMicros.load (std::memory_order_relaxed);
+        snapshot.anchorOutputSample = metronomeAnchorOutputSample.load (std::memory_order_relaxed);
+        snapshot.gain = metronomeGain.load (std::memory_order_relaxed);
+
+        const auto after = metronomeConfigurationGeneration.load (std::memory_order_acquire);
+        if (before == after)
+        {
+            snapshot.generation = after;
+            return snapshot;
+        }
+    }
+
+    return {};
+}
+
+void AudioEngine::reanchorMetronome (const std::int64_t roomNowMicros) noexcept
+{
+    // A reopened ASIO/WASAPI route gets a new relationship between callback
+    // sample positions and wall-clock room time. Preserve the user's clock
+    // plan and enable flag, but force the callback to calculate fresh beat
+    // offsets for this device generation.
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_acq_rel);
+    metronomeAnchorRoomMicros.store (roomNowMicros > 0 ? roomNowMicros : currentWallClockMicros(),
+                                     std::memory_order_relaxed);
+    metronomeAnchorOutputSample.store (outputSampleSequence.load (std::memory_order_acquire),
+                                       std::memory_order_relaxed);
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_release);
+}
+
+void AudioEngine::mixMetronomeInto (float* const* output,
+                                    const int outputChannels,
+                                    const int numSamples,
+                                    const int firstOutputChannel,
+                                    const int secondOutputChannel,
+                                    const std::uint64_t blockStartOutputSample) noexcept
+{
+    const auto snapshot = readMetronomeSnapshot();
+    const auto deviceSampleRate = sampleRate.load (std::memory_order_relaxed);
+    const auto planIsValid = snapshot.enabled
+                          && isValidMetronomePlan (snapshot.bpm,
+                                                   snapshot.beatsPerInterval,
+                                                   snapshot.roomEpochMicros)
+                          && std::isfinite (deviceSampleRate)
+                          && deviceSampleRate > 0.0
+                          && numSamples > 0;
+
+    if (! planIsValid)
+    {
+        callbackMetronomeGeneration = snapshot.generation;
+        callbackMetronomeHasNextBeat = false;
+        callbackMetronomeClickSamplesRemaining = 0;
+        return;
+    }
+
+    const auto microunitsPerSample = 1'000'000.0 / deviceSampleRate;
+    const auto blockStartRoomMicros = static_cast<double> (snapshot.anchorRoomMicros)
+                                    + (static_cast<double> (blockStartOutputSample)
+                                       - static_cast<double> (snapshot.anchorOutputSample))
+                                          * microunitsPerSample;
+    const auto beatDurationMicros = 60'000'000.0 / snapshot.bpm;
+    if (! std::isfinite (blockStartRoomMicros)
+        || ! std::isfinite (beatDurationMicros)
+        || beatDurationMicros <= 0.0)
+    {
+        callbackMetronomeHasNextBeat = false;
+        callbackMetronomeClickSamplesRemaining = 0;
+        return;
+    }
+
+    if (callbackMetronomeGeneration != snapshot.generation)
+    {
+        callbackMetronomeGeneration = snapshot.generation;
+        callbackMetronomeHasNextBeat = false;
+        callbackMetronomeClickSamplesRemaining = 0;
+    }
+
+    const auto beatAt = [&] (const double roomMicros) noexcept -> std::int64_t
+    {
+        const auto relative = (roomMicros - static_cast<double> (snapshot.roomEpochMicros))
+                            / beatDurationMicros;
+        if (! std::isfinite (relative))
+            return 0;
+
+        const auto bounded = juce::jlimit (static_cast<double> (std::numeric_limits<std::int64_t>::min() / 4),
+                                           static_cast<double> (std::numeric_limits<std::int64_t>::max() / 4),
+                                           std::floor (relative));
+        return static_cast<std::int64_t> (bounded);
+    };
+
+    if (! callbackMetronomeHasNextBeat)
+    {
+        callbackMetronomeNextBeat = beatAt (blockStartRoomMicros) + 1;
+        callbackMetronomeHasNextBeat = true;
+    }
+
+    // A suspended/blocked device must not replay an unbounded history of
+    // clicks when it returns. Skip directly to the first future beat.
+    const auto earliestUsefulBeat = beatAt (blockStartRoomMicros) - 1;
+    if (callbackMetronomeNextBeat < earliestUsefulBeat)
+        callbackMetronomeNextBeat = earliestUsefulBeat + 1;
+
+    const auto mixClickRange = [&] (const int offset, const int count) noexcept
+    {
+        for (int sample = 0; sample < count; ++sample)
+        {
+            if (callbackMetronomeClickSamplesRemaining <= 0)
+                return;
+
+            const auto remaining = static_cast<float> (callbackMetronomeClickSamplesRemaining);
+            const auto total = static_cast<float> (juce::jmax (1, callbackMetronomeClickTotalSamples));
+            const auto envelope = remaining / total;
+            const auto value = std::sin (callbackMetronomeClickPhase)
+                             * callbackMetronomeClickGain * envelope * envelope;
+            callbackMetronomeClickPhase += callbackMetronomeClickPhaseIncrement;
+            if (callbackMetronomeClickPhase >= static_cast<float> (metronomeTwoPi))
+                callbackMetronomeClickPhase -= static_cast<float> (metronomeTwoPi);
+            --callbackMetronomeClickSamplesRemaining;
+
+            const auto destinationIndex = offset + sample;
+            if (output != nullptr && firstOutputChannel >= 0 && firstOutputChannel < outputChannels
+                && output[firstOutputChannel] != nullptr)
+            {
+                output[firstOutputChannel][destinationIndex] += value;
+            }
+
+            if (output != nullptr && secondOutputChannel >= 0 && secondOutputChannel < outputChannels
+                && secondOutputChannel != firstOutputChannel && output[secondOutputChannel] != nullptr)
+            {
+                output[secondOutputChannel][destinationIndex] += value;
+            }
+        }
+    };
+
+    const auto startClick = [&] (const bool accent) noexcept
+    {
+        callbackMetronomeClickTotalSamples = juce::jmax (
+            1, static_cast<int> (std::round (deviceSampleRate * (accent ? 0.045 : 0.030))));
+        callbackMetronomeClickSamplesRemaining = callbackMetronomeClickTotalSamples;
+        callbackMetronomeClickPhase = 0.0f;
+        callbackMetronomeClickPhaseIncrement = static_cast<float> (
+            metronomeTwoPi * (accent ? 1'850.0 : 1'250.0) / deviceSampleRate);
+        callbackMetronomeClickGain = snapshot.gain * (accent ? 1.0f : 0.72f);
+    };
+
+    auto offset = 0;
+    while (offset < numSamples)
+    {
+        const auto nextBeatRoomMicros = static_cast<double> (snapshot.roomEpochMicros)
+                                       + static_cast<double> (callbackMetronomeNextBeat) * beatDurationMicros;
+        const auto rawBeatOffset = (nextBeatRoomMicros - blockStartRoomMicros) / microunitsPerSample;
+
+        if (! std::isfinite (rawBeatOffset) || rawBeatOffset >= static_cast<double> (numSamples))
+        {
+            mixClickRange (offset, numSamples - offset);
+            break;
+        }
+
+        auto beatOffset = rawBeatOffset <= 0.0 ? 0 : static_cast<int> (std::ceil (rawBeatOffset));
+        beatOffset = juce::jlimit (offset, numSamples - 1, beatOffset);
+        mixClickRange (offset, beatOffset - offset);
+
+        const auto beatWithinInterval = callbackMetronomeNextBeat >= 0
+            ? static_cast<std::uint64_t> (callbackMetronomeNextBeat)
+                  % static_cast<std::uint64_t> (snapshot.beatsPerInterval)
+            : 1U;
+        startClick (beatWithinInterval == 0U);
+        ++callbackMetronomeNextBeat;
+        offset = beatOffset;
+    }
+}
+
 CaptureDrainResult AudioEngine::drainCapturedAudio (float* const* destination,
                                                      int destinationChannels,
                                                      int maxSamples) noexcept
@@ -952,6 +1205,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     sampleRate.store (device->getCurrentSampleRate(), std::memory_order_relaxed);
     blockSize.store (device->getCurrentBufferSizeSamples(), std::memory_order_relaxed);
     is48kHzCompatible.store (supportsTargetSampleRate (*device), std::memory_order_relaxed);
+    reanchorMetronome (currentWallClockMicros());
 }
 
 void AudioEngine::audioDeviceStopped()
@@ -1006,8 +1260,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
     }
 
     captureRing.push (selectedInputs.data(), static_cast<int> (selectedInputs.size()), numSamples);
-    outputSampleSequence.fetch_add (static_cast<std::uint64_t> (juce::jmax (0, numSamples)),
-                                    std::memory_order_release);
+    const auto blockStartOutputSample = outputSampleSequence.fetch_add (
+        static_cast<std::uint64_t> (juce::jmax (0, numSamples)), std::memory_order_release);
 
     auto inputMax = 0.0f;
     for (const auto* input : selectedInputs)
@@ -1057,6 +1311,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                numSamples,
                                outputChannels[0],
                                outputChannels[1]);
+
+    // The metronome is mixed after local monitoring and delayed remote audio,
+    // directly into the selected native output pair. It never enters the
+    // capture ring, so it cannot be recorded into or transmitted as a take.
+    mixMetronomeInto (outputChannelData,
+                      totalNumOutputChannels,
+                      numSamples,
+                      outputChannels[0],
+                      outputChannels[1],
+                      blockStartOutputSample);
 
     auto outputMax = 0.0f;
     for (int channel = 0; channel < totalNumOutputChannels; ++channel)

@@ -675,6 +675,20 @@ void WebViewHost::publishState()
         // The inline audio panel receives startupError above and remains the
         // recovery surface for selecting another native device.
     }
+
+    if (const auto* metronome = childObject (*root, "metronome"))
+    {
+        // This is state only. The click itself is synthesized and mixed by
+        // AudioEngine's native callback; the embedded page only renders the
+        // control and status for it.
+        auto payload = makeObject();
+        auto& object = objectFor (payload);
+        object.setProperty ("enabled", metronome->getProperty ("enabled"));
+        object.setProperty ("available", metronome->getProperty ("available"));
+        object.setProperty ("gain", metronome->getProperty ("gain"));
+        object.setProperty ("detail", metronome->getProperty ("detail"));
+        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("metronome", payload));
+    }
 }
 
 bool WebViewHost::pageAboutToLoad (const juce::String& newURL)
