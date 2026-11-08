@@ -194,6 +194,7 @@ struct ActivationArray final
         || FAILED (result = type->SetGUID (MF_MT_SUBTYPE, subtype))
         || FAILED (result = MFSetAttributeSize (type.Get(), MF_MT_FRAME_SIZE, width, height))
         || FAILED (result = MFSetAttributeRatio (type.Get(), MF_MT_FRAME_RATE, frameRate, 1))
+        || FAILED (result = MFSetAttributeRatio (type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1))
         || FAILED (result = type->SetUINT32 (MF_MT_INTERLACE_MODE,
                                              MFVideoInterlace_Progressive)))
         return result;
@@ -1479,14 +1480,28 @@ namespace
     if (FAILED (result))
         return result;
 
-    if (FAILED (result = encoder.SetInputType (0, inputType.Get(), 0))
-        || FAILED (result = encoder.SetOutputType (0, outputType.Get(), 0))
-        || FAILED (result = encoder.GetOutputStreamInfo (0, &outputInfo)))
+    // The in-box H.264 MFT requires its fully specified compressed output
+    // type before it will accept an uncompressed input type.  Setting NV12
+    // first happens to work with some third-party MFTs, but Microsoft
+    // documents that it returns MF_E_TRANSFORM_TYPE_NOT_SET on the encoder.
+    // Supplying the profile also makes the H.264 output type complete rather
+    // than relying on a vendor-specific default.
+    if (FAILED (result = outputType->SetUINT32 (MF_MT_MPEG2_PROFILE,
+                                                eAVEncH264VProfile_Base)))
         return result;
 
+    // ICodecAPI settings such as bitrate/profile are static encoder
+    // configuration. Apply them before committing the output type so the
+    // Microsoft MFT evaluates one coherent H.264 format.
     supportsKeyframeRequest = configureCodecBitrate (encoder,
                                                       impl.settings.targetBitrateBitsPerSecond,
                                                       supportsKeyframeRequest);
+
+    if (FAILED (result = encoder.SetOutputType (0, outputType.Get(), 0))
+        || FAILED (result = encoder.SetInputType (0, inputType.Get(), 0))
+        || FAILED (result = encoder.GetOutputStreamInfo (0, &outputInfo)))
+        return result;
+
     // Some MFTs expose no sequence header until their first output. That is
     // normal, and extractAnnexBParameterSets() below covers the in-band case.
     const auto codecConfigResult = readCodecConfigFromOutputType (encoder, codecConfig);
@@ -1559,8 +1574,11 @@ namespace
         return makeSuccess();
     }
 
-    return makeFailure (MediaFoundationVideoError::h264EncoderConfigurationFailed,
-                        lastFailure, "all discovered H.264 encoders rejected the requested media type");
+    return makeFailure (
+        MediaFoundationVideoError::h264EncoderConfigurationFailed,
+        lastFailure,
+        "all discovered H.264 encoders rejected the requested media type (HRESULT "
+            + std::to_string (static_cast<std::int32_t> (lastFailure)) + ")");
 }
 
 [[nodiscard]] HRESULT refreshEncoderOutputType (MediaFoundationH264Capture::Impl& impl)
