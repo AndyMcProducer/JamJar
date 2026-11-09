@@ -1,5 +1,7 @@
 #include "NativeSignalingTransport.h"
 
+#include "AvIntervalTransport.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -114,7 +116,14 @@ int main()
     const auto roomId = "transport-" + suffix;
     const auto firstPeerId = "alice-" + suffix;
     const auto secondPeerId = "bobby-" + suffix;
-    const std::vector<std::uint8_t> fragment { 0x4e, 0x4a, 0x46, 0x47, 0x01, 0x02, 0x03 };
+    // Exercise the same bounded packet size used by a real interval fragment:
+    // 12 KiB payload plus the 56-byte outer fragment header. A tiny control
+    // packet proves SCTP opened, but it would not catch an MTU/message-size
+    // regression in the actual Opus interval route.
+    std::vector<std::uint8_t> fragment (ninjam::transport::kMaxFragmentPayloadBytes
+                                        + ninjam::transport::kFragmentHeaderWireBytes);
+    for (std::size_t index = 0; index < fragment.size(); ++index)
+        fragment[index] = static_cast<std::uint8_t> ((index * 31u + 7u) & 0xffu);
 
     Transport first;
     Transport second;

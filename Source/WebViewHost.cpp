@@ -838,10 +838,17 @@ void WebViewHost::publishState()
                                nativeMedia->getProperty ("captureFormatAccepted"));
             media.setProperty ("outboundAudioIntervals",
                                nativeMedia->getProperty ("outboundAudioIntervals"));
+            media.setProperty ("outboundWirePackets",
+                               nativeMedia->getProperty ("outboundWirePackets"));
+            media.setProperty ("inboundWirePackets",
+                               nativeMedia->getProperty ("inboundWirePackets"));
             media.setProperty ("receivedAudioIntervals",
                                nativeMedia->getProperty ("receivedAudioIntervals"));
             media.setProperty ("releasedAudioIntervals",
                                nativeMedia->getProperty ("releasedAudioIntervals"));
+            media.setProperty ("rejectedInboundPackets",
+                               nativeMedia->getProperty ("rejectedInboundPackets"));
+            media.setProperty ("playoutIssues", nativeMedia->getProperty ("playoutIssues"));
             media.setProperty ("lastError", nativeMedia->getProperty ("lastError"));
             media.setProperty ("detail", nativeMedia->getProperty ("detail"));
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("media", mediaPayload));

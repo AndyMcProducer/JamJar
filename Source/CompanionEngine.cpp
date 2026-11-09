@@ -723,6 +723,8 @@ juce::var CompanionEngine::getState()
                              static_cast<juce::int64> (mediaStatus.outboundAudioIntervals));
     mediaObject.setProperty ("outboundVideoIntervals",
                              static_cast<juce::int64> (mediaStatus.outboundVideoIntervals));
+    mediaObject.setProperty ("outboundWirePackets",
+                             static_cast<juce::int64> (mediaStatus.outboundWirePackets));
     mediaObject.setProperty ("inboundWirePackets",
                              static_cast<juce::int64> (mediaStatus.inboundWirePackets));
     mediaObject.setProperty ("receivedAudioIntervals",
@@ -735,6 +737,8 @@ juce::var CompanionEngine::getState()
                              static_cast<juce::int64> (mediaStatus.releasedVideoIntervals));
     mediaObject.setProperty ("captureDiscontinuities",
                              static_cast<juce::int64> (mediaStatus.captureDiscontinuities));
+    mediaObject.setProperty ("rejectedInboundPackets",
+                             static_cast<juce::int64> (mediaStatus.rejectedInboundPackets));
     mediaObject.setProperty ("playoutIssues",
                              static_cast<juce::int64> (mediaStatus.playoutIssues));
     mediaObject.setProperty ("lastError",

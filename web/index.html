@@ -3236,6 +3236,10 @@
               <span>Capture queue</span>
               <strong id="queueSize">—</strong>
             </div>
+            <div class="diagnostic-row">
+              <span>Interval I/O</span>
+              <strong id="intervalIo">TX 0 / RX 0 / PLAY 0</strong>
+            </div>
 
             <div class="invite">
               <span>Invite link</span>
@@ -3364,8 +3368,12 @@
             running: false,
             captureFormatAccepted: false,
             outboundAudioIntervals: 0,
+            outboundWirePackets: 0,
+            inboundWirePackets: 0,
             receivedAudioIntervals: 0,
             releasedAudioIntervals: 0,
+            rejectedInboundPackets: 0,
+            playoutIssues: 0,
             lastError: "",
             detail: ""
           },
@@ -3532,7 +3540,8 @@
           clockOffset: document.getElementById("clockOffset"),
           pathState: document.getElementById("pathState"),
           channelState: document.getElementById("channelState"),
-          queueSize: document.getElementById("queueSize")
+          queueSize: document.getElementById("queueSize"),
+          intervalIo: document.getElementById("intervalIo")
         };
 
         /* Desktop workspace geometry is deliberately kept apart from the
@@ -5643,7 +5652,10 @@
             peak = Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
             var media = appState.media || {};
             var outbound = Number(media.outboundAudioIntervals);
+            var outboundPackets = Number(media.outboundWirePackets);
+            var inboundPackets = Number(media.inboundWirePackets);
             var received = Number(media.receivedAudioIntervals);
+            var rejectedPackets = Number(media.rejectedInboundPackets);
             var workerRunning = media.running === true;
             var captureAccepted = media.captureFormatAccepted === true;
             var channelReady = Number(appState.readyDataChannelPeerCount) > 0;
@@ -5666,6 +5678,10 @@
             } else if (!channelReady) {
               levelText = "DATA CHANNEL";
               stateText = "NEGOTIATING";
+            } else if (Number.isFinite(rejectedPackets) && rejectedPackets > 0) {
+              levelText = "REMOTE PACKET REJECTED";
+              stateText = "RX " + (Number.isFinite(inboundPackets) ? inboundPackets : 0)
+                + " / DROP " + rejectedPackets;
             } else if (Number.isFinite(received) && received > 0) {
               levelText = "REMOTE TAKE RECEIVED";
               stateText = "ALIGNING N+2";
@@ -5674,7 +5690,8 @@
               stateText = "CAPTURING";
             } else {
               levelText = "REMOTE TAKE";
-              stateText = "AWAITING INTERVAL";
+              stateText = "TX " + outbound + " / RX "
+                + (Number.isFinite(inboundPackets) ? inboundPackets : 0);
             }
 
             levelLabel.textContent = levelText;
@@ -5711,11 +5728,23 @@
             running: payload.running === true,
             captureFormatAccepted: payload.captureFormatAccepted === true,
             outboundAudioIntervals: Number(payload.outboundAudioIntervals) || 0,
+            outboundWirePackets: Number(payload.outboundWirePackets) || 0,
+            inboundWirePackets: Number(payload.inboundWirePackets) || 0,
             receivedAudioIntervals: Number(payload.receivedAudioIntervals) || 0,
             releasedAudioIntervals: Number(payload.releasedAudioIntervals) || 0,
+            rejectedInboundPackets: Number(payload.rejectedInboundPackets) || 0,
+            playoutIssues: Number(payload.playoutIssues) || 0,
             lastError: typeof payload.lastError === "string" ? payload.lastError : "",
             detail: typeof payload.detail === "string" ? payload.detail : ""
           };
+          if (elements.intervalIo) {
+            elements.intervalIo.textContent = "TX " + appState.media.outboundAudioIntervals
+              + " / RX " + appState.media.inboundWirePackets
+              + " / PLAY " + appState.media.releasedAudioIntervals;
+            var error = appState.media.lastError && appState.media.lastError !== "ok"
+              ? appState.media.lastError : "";
+            elements.intervalIo.title = error || appState.media.detail || "Interval packet counters";
+          }
           renderPeers(appState.roomPeers, appState.selfPeerId);
         }
 
