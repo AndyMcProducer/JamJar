@@ -704,6 +704,11 @@ void WebViewHost::publishState()
         capture.setProperty ("requested", nativeVideo->getProperty ("requested"));
         capture.setProperty ("running", nativeVideo->getProperty ("running"));
         capture.setProperty ("preflight", nativeVideo->getProperty ("preflight"));
+        // A selected symbolic link is not permission to access a camera. The
+        // page may display this restored preference, but capture/capability
+        // activation remains an explicit user action.
+        capture.setProperty ("cameraSymbolicLink",
+                             nativeVideo->getProperty ("cameraSymbolicLink"));
         // Keep the format fields in the incremental event as well as the
         // full state snapshot. The WebView can then update its negotiated
         // format label as soon as the native camera worker opens the device.

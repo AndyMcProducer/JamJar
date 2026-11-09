@@ -15,7 +15,6 @@ constexpr double targetSampleRate = 48'000.0;
 constexpr int maximumPublishedChannels = 64;
 constexpr double metronomeMinimumBpm = 20.0;
 constexpr double metronomeMaximumBpm = 400.0;
-constexpr float metronomeDefaultGain = 0.18f;
 constexpr double metronomeTwoPi = 6.28318530717958647692;
 
 bool isTargetSampleRate (double rate) noexcept
@@ -901,7 +900,16 @@ void AudioEngine::configureMetronome (const bool requestedEnabled,
     metronomeAnchorRoomMicros.store (safeAnchor, std::memory_order_relaxed);
     metronomeAnchorOutputSample.store (outputSampleSequence.load (std::memory_order_acquire),
                                        std::memory_order_relaxed);
-    metronomeGain.store (metronomeDefaultGain, std::memory_order_relaxed);
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_release);
+}
+
+void AudioEngine::setMetronomeGain (const float gain) noexcept
+{
+    // Keep gain in the same seqlock-protected snapshot as the timing plan.
+    // This prevents a callback from pairing a newly requested gain with a
+    // partly-updated plan while room timing changes are being applied.
+    metronomeConfigurationGeneration.fetch_add (1, std::memory_order_acq_rel);
+    metronomeGain.store (juce::jlimit (0.0f, 1.0f, gain), std::memory_order_relaxed);
     metronomeConfigurationGeneration.fetch_add (1, std::memory_order_release);
 }
 

@@ -108,6 +108,10 @@ public:
                              std::uint32_t beatsPerInterval,
                              std::int64_t roomEpochMicros,
                              std::int64_t anchorRoomMicros) noexcept;
+    // Changes only the native click level. Like the timing plan, this is
+    // published through the metronome snapshot so the audio callback never
+    // needs to lock or touch UI state.
+    void setMetronomeGain (float gain) noexcept;
     [[nodiscard]] MetronomeStatus getMetronomeStatus() const noexcept;
 
     // Bounded SPSC handoff from the audio callback to one interval/codec

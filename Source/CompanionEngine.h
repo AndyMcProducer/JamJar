@@ -5,6 +5,8 @@
 #include "MediaFoundationVideo.h"
 #include "NativeSignalingTransport.h"
 
+#include <juce_data_structures/juce_data_structures.h>
+
 #if NINJAM_HAS_OPUS_CODEC
  #include "CameraIntervalBridge.h"
  #include "IntervalMediaWorker.h"
@@ -140,8 +142,19 @@ private:
                             const juce::var& payload = {});
     [[nodiscard]] juce::var makeHardwareState() const;
     void refreshAudioHardwareCatalog();
+    void restoreAudioDevicePreference();
+    void saveAudioDevicePreference (const juce::String& type,
+                                    const juce::String& input,
+                                    const juce::String& output,
+                                    const juce::String& inputChannels,
+                                    const juce::String& outputChannels);
+    void restoreMetronomeGainPreference();
+    void saveMetronomeGainPreference();
+    [[nodiscard]] juce::PropertiesFile* getUserPreferences();
 #if NINJAM_HAS_OPUS_CODEC
     void refreshCameraHardwareCatalog();
+    void restoreCameraPreference();
+    void saveCameraPreference (const video::MediaFoundationVideoCaptureSettings& settings);
 #endif
 
     static juce::String stringProperty (const juce::var& object, const char* name);
@@ -150,7 +163,7 @@ private:
     std::uint64_t currentIntervalId() const noexcept;
     void applyDueTimingChange();
     void syncMetronomeClock();
-    [[nodiscard]] RoomIntervalClock makeLocalMetronomeClock() const;
+    [[nodiscard]] bool hasAuthoritativeMetronomeClock() const noexcept;
     void pollTransportEvents();
     void handleTransportEvent (const network::NativeSignalingTransport::Event& event);
     void updateServerClockOffset (const juce::DynamicObject& message);
@@ -181,6 +194,9 @@ private:
 #endif
 
     AudioEngine audio;
+    // Native, per-user device preferences survive WebView profile rotation and
+    // are intentionally limited to hardware choices and click gain.
+    juce::ApplicationProperties preferences;
     network::NativeSignalingTransport transport;
     juce::String roomId;
     juce::String peerId;
@@ -208,11 +224,13 @@ private:
     RoomIntervalClock roomClock;
     std::optional<ScheduledRoomTimingChange> pendingTimingChange;
     bool metronomeEnabled = false;
-    std::optional<RoomIntervalClock> localMetronomeClock;
+    // The constructor has a provisional clock for UI/timing preparation, but
+    // it is never enough to allow audible output. This flips only after a
+    // validated room snapshot has been accepted from signalling.
+    bool hasAuthoritativeRoomClock = false;
     struct AppliedMetronomeClock
     {
         bool enabled = false;
-        bool local = false;
         RoomIntervalClock clock;
     };
     std::optional<AppliedMetronomeClock> appliedMetronomeClock;
@@ -238,6 +256,9 @@ private:
     std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
     std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
     video::RemoteVideoPresenter remoteVideoPresenter;
+    // Cached from the non-activating native device catalogue so a persisted
+    // symbolic link can be restored only when it still exists.
+    std::vector<video::MediaFoundationCameraDevice> cameraHardwareDevices;
     struct LocalCameraPreviewSnapshot
     {
         std::uint64_t generation = 0;

@@ -24,6 +24,37 @@ constexpr double maximumNativeOverlayExtent = 16'384.0;
 constexpr double minimumNativeOverlayScale = 0.25;
 constexpr double maximumNativeOverlayScale = 8.0;
 
+constexpr const char* audioPreferencePresentKey = "audio.selection.present";
+constexpr const char* audioPreferenceTypeKey = "audio.selection.type";
+constexpr const char* audioPreferenceInputKey = "audio.selection.input";
+constexpr const char* audioPreferenceOutputKey = "audio.selection.output";
+constexpr const char* audioPreferenceInputChannelsKey = "audio.selection.inputChannels";
+constexpr const char* audioPreferenceOutputChannelsKey = "audio.selection.outputChannels";
+constexpr const char* metronomePreferenceGainKey = "metronome.gain";
+#if NINJAM_HAS_OPUS_CODEC
+constexpr const char* cameraPreferencePresentKey = "camera.selection.present";
+constexpr const char* cameraPreferenceSymbolicLinkKey = "camera.selection.symbolicLink";
+constexpr const char* cameraPreferenceWidthKey = "camera.selection.width";
+constexpr const char* cameraPreferenceHeightKey = "camera.selection.height";
+constexpr const char* cameraPreferenceFrameRateKey = "camera.selection.frameRate";
+constexpr const char* cameraPreferenceBitrateKey = "camera.selection.bitrateBps";
+#endif
+
+juce::PropertiesFile::Options makePreferenceOptions()
+{
+    juce::PropertiesFile::Options options;
+    options.applicationName = "JamJar";
+    options.filenameSuffix = ".settings";
+    // On Windows this resolves to %AppData%\\JamJar\\JamJar.settings. It
+    // intentionally keeps native hardware choices separate from WebView2's
+    // PID-scoped browser profile.
+    options.folderName = "JamJar";
+    options.osxLibrarySubFolder = "Application Support";
+    options.storageFormat = juce::PropertiesFile::storeAsXML;
+    options.millisecondsBeforeSaving = 0;
+    return options;
+}
+
 [[nodiscard]] bool isValidNativeGpuPreviewOverlayBounds (
     const NativeGpuPreviewOverlayBounds& bounds) noexcept
 {
@@ -193,6 +224,8 @@ juce::String makePeerId()
 
 CompanionEngine::CompanionEngine()
 {
+    preferences.setStorageParameters (makePreferenceOptions());
+
     // A real coordinator will replace this with a synchronized, signed epoch.
     // Keeping it future-facing now makes the client state and wire model clear:
     // all peers must agree on BPM/BPI and an upcoming interval-zero boundary.
@@ -208,13 +241,23 @@ CompanionEngine::CompanionEngine()
     // The page receives these over the ordinary state channel, so a one-shot
     // native-function completion cannot leave every hardware control disabled.
     refreshAudioHardwareCatalog();
+    // Restore only an explicit, previously successful user route. The same
+    // AudioEngine validation path used by device.select is retained here so a
+    // renamed or removed endpoint can never be blindly reopened.
+    restoreAudioDevicePreference();
+    refreshAudioHardwareCatalog();
 #if NINJAM_HAS_OPUS_CODEC
     refreshCameraHardwareCatalog();
+    // Device enumeration does not activate a camera. A matching saved link
+    // can therefore be reinstated as a *selection* without ever requesting
+    // capture permission or starting a preflight worker.
+    restoreCameraPreference();
 #endif
+    restoreMetronomeGainPreference();
 
-    // Initialise the native callback with the provisional clock while muted.
-    // It lets a later metronome enable switch become an atomic control change
-    // rather than touching the audio device from the WebView path.
+    // The provisional clock is deliberately never authoritative for clicks.
+    // syncMetronomeClock configures a muted callback until a validated room
+    // snapshot arrives through the native signalling transport.
     syncMetronomeClock();
 }
 
@@ -224,6 +267,7 @@ CompanionEngine::~CompanionEngine()
     stopMediaWorker();
 #endif
     transport.disconnect();
+    preferences.saveIfNeeded();
 }
 
 std::optional<CompanionEngine::IntervalVideoPresentation>
@@ -541,21 +585,22 @@ juce::var CompanionEngine::getState()
     const auto nativeTransportStatus = transport.getStatus();
 
     const auto metronomeStatus = audio.getMetronomeStatus();
+    const auto metronomeClockAuthoritative = hasAuthoritativeMetronomeClock();
     auto metronomeState = makeObject();
     auto& metronomeObject = objectFor (metronomeState);
-    metronomeObject.setProperty ("enabled", metronomeStatus.enabled);
-    metronomeObject.setProperty ("available", metronomeStatus.available);
+    metronomeObject.setProperty ("enabled", metronomeClockAuthoritative && metronomeStatus.enabled);
+    metronomeObject.setProperty ("available", metronomeClockAuthoritative && metronomeStatus.available);
     metronomeObject.setProperty ("gain", metronomeStatus.gain);
     metronomeObject.setProperty ("bpm", metronomeStatus.bpm);
     metronomeObject.setProperty ("bpi", static_cast<int> (metronomeStatus.beatsPerInterval));
     if (! metronomeStatus.available)
         metronomeObject.setProperty ("detail", "Select an audio output before using the native metronome.");
+    else if (! metronomeClockAuthoritative)
+        metronomeObject.setProperty ("detail", "Join a room and wait for its authoritative BPM/BPI clock before using the native metronome.");
     else if (! metronomeStatus.enabled)
-        metronomeObject.setProperty ("detail", "Local-only native metronome is off.");
-    else if (nativeTransportStatus.joined)
-        metronomeObject.setProperty ("detail", "Native click follows the authoritative room BPM/BPI clock.");
+        metronomeObject.setProperty ("detail", "Native metronome is off.");
     else
-        metronomeObject.setProperty ("detail", "Native local click is running; it will adopt the room BPM/BPI clock when you join.");
+        metronomeObject.setProperty ("detail", "Native click follows the authoritative room BPM/BPI clock.");
     rootObject.setProperty ("metronome", metronomeState);
 
     auto transportState = makeObject();
@@ -703,6 +748,10 @@ juce::var CompanionEngine::getState()
     videoObject.setProperty ("running", cameraStatus.running);
     videoObject.setProperty ("preflight", cameraPreflightActive);
     videoObject.setProperty ("captureStarted", cameraStatus.captureStarted);
+    // This is merely the persisted symbolic-link selection. It never means
+    // native capture has been started or that the camera has been activated.
+    videoObject.setProperty ("cameraSymbolicLink",
+                             juce::String (cameraCaptureSettings.cameraSymbolicLink.c_str()));
     // The requested values persist across a room-clock rebuild; the live
     // values below remain zero until Media Foundation has negotiated a source
     // type. That lets the WebView distinguish a chosen format from reality.
@@ -955,6 +1004,13 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
         }
     }
 
+    // A new connection has no authoritative clock until its validated welcome
+    // snapshot arrives. Mute immediately rather than carrying a prior room's
+    // click through signalling reconnection.
+    hasAuthoritativeRoomClock = false;
+    metronomeEnabled = false;
+    syncMetronomeClock();
+
 #if NINJAM_HAS_OPUS_CODEC
     // A joining operation starts a new room-clock generation. Stop the old
     // codec worker before replacing its clock or transport underneath it.
@@ -1010,6 +1066,9 @@ juce::var CompanionEngine::handleRoomLeave()
     roomPeers.clear();
     pendingTimingChange.reset();
     roomJoinRequested = false;
+    hasAuthoritativeRoomClock = false;
+    metronomeEnabled = false;
+    syncMetronomeClock();
     lastNetworkDetail = "Left the room and closed native peer connections.";
     return makeResponse (true);
 }
@@ -1109,18 +1168,95 @@ void CompanionEngine::refreshAudioHardwareCatalog()
     ++hardwareRevision;
 }
 
+juce::PropertiesFile* CompanionEngine::getUserPreferences()
+{
+    return preferences.getUserSettings();
+}
+
+void CompanionEngine::restoreAudioDevicePreference()
+{
+    auto* settings = getUserPreferences();
+    if (settings == nullptr || ! settings->getBoolValue (audioPreferencePresentKey, false))
+        return;
+
+    const auto type = settings->getValue (audioPreferenceTypeKey).trim();
+    const auto input = settings->getValue (audioPreferenceInputKey);
+    const auto output = settings->getValue (audioPreferenceOutputKey);
+    const auto inputChannels = settings->getValue (audioPreferenceInputChannelsKey);
+    const auto outputChannels = settings->getValue (audioPreferenceOutputChannelsKey);
+
+    // A valid user selection always names its driver. Ignore a partial or
+    // hand-edited settings file instead of turning an OS default into an
+    // implicit saved route.
+    if (type.isEmpty())
+        return;
+
+    if (const auto result = audio.selectDevice (type,
+                                                input,
+                                                output,
+                                                inputChannels,
+                                                outputChannels);
+        result.failed())
+    {
+        audioHardwareError = "Saved audio setup is unavailable: " + result.getErrorMessage();
+        return;
+    }
+
+    startupError.clear();
+    audioHardwareError.clear();
+}
+
+void CompanionEngine::saveAudioDevicePreference (const juce::String& type,
+                                                  const juce::String& input,
+                                                  const juce::String& output,
+                                                  const juce::String& inputChannels,
+                                                  const juce::String& outputChannels)
+{
+    if (auto* settings = getUserPreferences())
+    {
+        settings->setValue (audioPreferencePresentKey, true);
+        settings->setValue (audioPreferenceTypeKey, type);
+        settings->setValue (audioPreferenceInputKey, input);
+        settings->setValue (audioPreferenceOutputKey, output);
+        settings->setValue (audioPreferenceInputChannelsKey, inputChannels);
+        settings->setValue (audioPreferenceOutputChannelsKey, outputChannels);
+        (void) preferences.saveIfNeeded();
+    }
+}
+
+void CompanionEngine::restoreMetronomeGainPreference()
+{
+    auto* settings = getUserPreferences();
+    if (settings == nullptr || ! settings->containsKey (metronomePreferenceGainKey))
+        return;
+
+    const auto gain = settings->getDoubleValue (metronomePreferenceGainKey, -1.0);
+    if (std::isfinite (gain) && gain >= 0.0 && gain <= 1.0)
+        audio.setMetronomeGain (static_cast<float> (gain));
+}
+
+void CompanionEngine::saveMetronomeGainPreference()
+{
+    if (auto* settings = getUserPreferences())
+    {
+        settings->setValue (metronomePreferenceGainKey,
+                            static_cast<double> (audio.getMetronomeStatus().gain));
+        (void) preferences.saveIfNeeded();
+    }
+}
+
 #if NINJAM_HAS_OPUS_CODEC
 
 void CompanionEngine::refreshCameraHardwareCatalog()
 {
-    std::vector<video::MediaFoundationCameraDevice> devices;
-    const auto result = video::CameraIntervalBridge::enumerateCameraDevices (devices);
+    cameraHardwareDevices.clear();
+    const auto result = video::CameraIntervalBridge::enumerateCameraDevices (cameraHardwareDevices);
 
     juce::Array<juce::var> values;
     if (result)
     {
-        values.ensureStorageAllocated (static_cast<int> (devices.size()));
-        for (const auto& device : devices)
+        values.ensureStorageAllocated (static_cast<int> (cameraHardwareDevices.size()));
+        for (const auto& device : cameraHardwareDevices)
         {
             auto item = makeObject();
             auto& object = objectFor (item);
@@ -1132,6 +1268,7 @@ void CompanionEngine::refreshCameraHardwareCatalog()
     }
     else
     {
+        cameraHardwareDevices.clear();
         cameraHardwareError = juce::String::fromUTF8 (
             result.detail.empty() ? video::describeMediaFoundationVideoError (result.error)
                                   : result.detail.c_str());
@@ -1139,6 +1276,81 @@ void CompanionEngine::refreshCameraHardwareCatalog()
 
     cameraHardwareCatalog = juce::var { values };
     ++hardwareRevision;
+}
+
+void CompanionEngine::restoreCameraPreference()
+{
+    auto* settings = getUserPreferences();
+    if (settings == nullptr || ! settings->getBoolValue (cameraPreferencePresentKey, false))
+        return;
+
+    const auto savedSymbolicLink = settings->getValue (cameraPreferenceSymbolicLinkKey).trim();
+    if (savedSymbolicLink.isEmpty())
+        return;
+
+    const auto matchingDevice = std::find_if (
+        cameraHardwareDevices.begin(), cameraHardwareDevices.end(),
+        [&savedSymbolicLink] (const video::MediaFoundationCameraDevice& device)
+        {
+            return juce::String (device.symbolicLink.c_str()) == savedSymbolicLink;
+        });
+    if (matchingDevice == cameraHardwareDevices.end())
+    {
+        cameraCaptureDetail = "Saved camera is not currently available; choose another camera before starting capture.";
+        return;
+    }
+
+    auto requested = cameraCaptureSettings;
+    const auto width = settings->getIntValue (cameraPreferenceWidthKey,
+                                              static_cast<int> (requested.width));
+    const auto height = settings->getIntValue (cameraPreferenceHeightKey,
+                                               static_cast<int> (requested.height));
+    const auto frameRate = settings->getIntValue (cameraPreferenceFrameRateKey,
+                                                  static_cast<int> (requested.frameRate));
+    const auto bitrate = settings->getIntValue (cameraPreferenceBitrateKey,
+                                                static_cast<int> (requested.targetBitrateBitsPerSecond));
+    if (width <= 0 || height <= 0 || frameRate <= 0 || bitrate <= 0)
+    {
+        cameraCaptureDetail = "Saved camera format is invalid; choose a format before starting capture.";
+        return;
+    }
+
+    requested.cameraSymbolicLink = matchingDevice->symbolicLink;
+    requested.width = static_cast<std::uint32_t> (width);
+    requested.height = static_cast<std::uint32_t> (height);
+    requested.frameRate = static_cast<std::uint32_t> (frameRate);
+    requested.targetBitrateBitsPerSecond = static_cast<std::uint32_t> (bitrate);
+    if (! requested.isValid())
+    {
+        cameraCaptureDetail = "Saved camera format is no longer supported; choose a format before starting capture.";
+        return;
+    }
+
+    cameraCaptureSettings = requested;
+    // Do not set cameraCaptureEnabled or instantiate a bridge here. Restoring
+    // a preference must not cause Windows camera permission/access at launch.
+    cameraCaptureEnabled = false;
+    cameraCaptureDetail = "Saved camera and format are ready; start capture when you are ready.";
+}
+
+void CompanionEngine::saveCameraPreference (
+    const video::MediaFoundationVideoCaptureSettings& settings)
+{
+    if (settings.cameraSymbolicLink.empty() || ! settings.isValid())
+        return;
+
+    if (auto* preferencesFile = getUserPreferences())
+    {
+        preferencesFile->setValue (cameraPreferencePresentKey, true);
+        preferencesFile->setValue (cameraPreferenceSymbolicLinkKey,
+                                   juce::String (settings.cameraSymbolicLink.c_str()));
+        preferencesFile->setValue (cameraPreferenceWidthKey, static_cast<int> (settings.width));
+        preferencesFile->setValue (cameraPreferenceHeightKey, static_cast<int> (settings.height));
+        preferencesFile->setValue (cameraPreferenceFrameRateKey, static_cast<int> (settings.frameRate));
+        preferencesFile->setValue (cameraPreferenceBitrateKey,
+                                   static_cast<int> (settings.targetBitrateBitsPerSecond));
+        (void) preferences.saveIfNeeded();
+    }
 }
 
 #endif // NINJAM_HAS_OPUS_CODEC
@@ -1188,6 +1400,17 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
     startupError.clear();
     audioHardwareError.clear();
     refreshAudioHardwareCatalog();
+    if (const auto* selected = audioHardwareCatalog.getDynamicObject())
+    {
+        // Persist the route that JUCE actually opened (including any
+        // automatic stereo pair it normalized), rather than a transient UI
+        // payload that may intentionally omit fields while changing driver.
+        saveAudioDevicePreference (selected->getProperty ("selectedType").toString(),
+                                   selected->getProperty ("selectedInput").toString(),
+                                   selected->getProperty ("selectedOutput").toString(),
+                                   selected->getProperty ("selectedInputChannels").toString(),
+                                   selected->getProperty ("selectedOutputChannels").toString());
+    }
     return makeResponse (true, {}, audioHardwareCatalog);
 }
 
@@ -1212,16 +1435,46 @@ juce::var CompanionEngine::handleMixSet (const juce::var& payload)
 juce::var CompanionEngine::handleMetronomeSet (const juce::var& payload)
 {
     const auto* object = payload.getDynamicObject();
-    if (object == nullptr || ! object->getProperty ("enabled").isBool())
-        return makeResponse (false, "metronome.set requires a boolean enabled value.");
+    if (object == nullptr)
+        return makeResponse (false, "metronome.set requires an enabled boolean and/or a gain value.");
 
-    metronomeEnabled = static_cast<bool> (object->getProperty ("enabled"));
+    const auto enabledValue = object->getProperty ("enabled");
+    const auto hasEnabled = ! enabledValue.isVoid() && ! enabledValue.isUndefined();
+    if (hasEnabled && ! enabledValue.isBool())
+        return makeResponse (false, "metronome enabled must be a boolean.");
 
-    // An offline click should start promptly rather than wait for JamJar's
-    // future-facing provisional room epoch. The local clock is intentionally
-    // replaced by the authoritative clock only after room acceptance.
-    if (! metronomeEnabled || ! transport.getStatus().joined)
-        localMetronomeClock.reset();
+    const auto hasGain = object->hasProperty ("gain");
+    const auto gain = hasGain ? finiteNumberProperty (*object, "gain")
+                              : std::optional<double> {};
+    if (hasGain && (! gain.has_value() || *gain < 0.0 || *gain > 1.0))
+        return makeResponse (false, "metronome gain must be a finite value between 0.0 and 1.0.");
+
+    if (! hasEnabled && ! hasGain)
+        return makeResponse (false, "metronome.set requires an enabled boolean and/or a gain value.");
+
+    if (hasEnabled && static_cast<bool> (enabledValue) && ! hasAuthoritativeMetronomeClock())
+    {
+        // Do not retain an offline enable request for a later room either:
+        // joining must be an intentional fresh choice on the room clock.
+        metronomeEnabled = false;
+        syncMetronomeClock();
+        return makeResponse (false,
+                             "Join a room and wait for its authoritative BPM/BPI clock before enabling the metronome.");
+    }
+
+    if (hasEnabled)
+        metronomeEnabled = static_cast<bool> (enabledValue);
+
+    if (gain.has_value())
+    {
+        audio.setMetronomeGain (static_cast<float> (*gain));
+        saveMetronomeGainPreference();
+    }
+
+    // A disconnect may occur between WebView events. Never preserve an
+    // audible intent through it, even if the slider is the only payload.
+    if (! hasAuthoritativeMetronomeClock())
+        metronomeEnabled = false;
 
     syncMetronomeClock();
     return makeResponse (true);
@@ -1362,6 +1615,8 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
             return makeResponse (false, failure);
         }
 
+        saveCameraPreference (requested);
+
         auto result = makeObject();
         auto& object = objectFor (result);
         object.setProperty ("requested", true);
@@ -1395,6 +1650,8 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
         setCameraCaptureFailure (failure);
         return makeResponse (false, failure);
     }
+
+    saveCameraPreference (requested);
 
     auto result = makeObject();
     auto& object = objectFor (result);
@@ -1679,6 +1936,11 @@ bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
     hostPeerId = receivedHostPeerId;
     roomPeers = std::move (receivedPeers);
     roomJoinRequested = true;
+    // All room identity, peer, and timing fields above have passed native
+    // validation. This is the sole transition that makes the shared clock
+    // eligible to drive an audible metronome.
+    hasAuthoritativeRoomClock = true;
+    syncMetronomeClock();
     return true;
 }
 
@@ -1741,6 +2003,9 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             stopMediaWorker();
 #endif
             roomJoinRequested = false;
+            hasAuthoritativeRoomClock = false;
+            metronomeEnabled = false;
+            syncMetronomeClock();
             lastNetworkDetail = "Native signalling closed.";
             return;
 
@@ -1753,6 +2018,16 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
         case EventKind::roomWelcome:
         case EventKind::roomState:
         {
+            if (event.kind == EventKind::roomState && event.detail == "left")
+            {
+                hasAuthoritativeRoomClock = false;
+                metronomeEnabled = false;
+                roomJoinRequested = false;
+                syncMetronomeClock();
+                lastNetworkDetail = "The signalling service left the room.";
+                return;
+            }
+
             if (! parsePayload())
                 return;
 
@@ -2077,37 +2352,29 @@ std::uint64_t CompanionEngine::currentIntervalId() const noexcept
     return roomClock.intervalIdAtMicros (roomNowMicros());
 }
 
-RoomIntervalClock CompanionEngine::makeLocalMetronomeClock() const
+bool CompanionEngine::hasAuthoritativeMetronomeClock() const noexcept
 {
-    RoomIntervalClock localClock = roomClock;
-    localClock.firstIntervalId = 0;
-    localClock.roomEpochMicros = roomNowMicros() + 100'000;
-    localClock.bpm = roomClock.isValid() ? roomClock.bpm : 120.0;
-    localClock.beatsPerInterval = roomClock.isValid() ? roomClock.beatsPerInterval : 16;
-    localClock.revision = roomClock.revision != 0 ? roomClock.revision : 1;
-    return localClock;
+    // A valid provisional clock exists before and during join negotiation to
+    // support UI preparation. It must never be treated as musical authority.
+    return transport.getStatus().joined && hasAuthoritativeRoomClock && roomClock.isValid();
 }
 
 void CompanionEngine::syncMetronomeClock()
 {
-    const auto joined = transport.getStatus().joined;
-    if (joined)
-        localMetronomeClock.reset();
-    else if (metronomeEnabled && ! localMetronomeClock.has_value())
-        localMetronomeClock = makeLocalMetronomeClock();
-
-    const auto usesLocalClock = ! joined && localMetronomeClock.has_value();
-    const auto& clock = usesLocalClock ? *localMetronomeClock : roomClock;
-    if (! clock.isValid())
+    if (! hasAuthoritativeMetronomeClock())
     {
-        audio.configureMetronome (false, 120.0, 16, 0, roomNowMicros());
+        // Make the transition to silence immediate on leave/disconnect, but
+        // avoid needlessly replacing the callback snapshot every UI poll when
+        // it is already disabled.
+        if (appliedMetronomeClock.has_value() || audio.getMetronomeStatus().enabled)
+            audio.configureMetronome (false, 120.0, 16, 0, roomNowMicros());
         appliedMetronomeClock.reset();
         return;
     }
 
+    const auto& clock = roomClock;
     const auto alreadyApplied = appliedMetronomeClock.has_value()
                              && appliedMetronomeClock->enabled == metronomeEnabled
-                             && appliedMetronomeClock->local == usesLocalClock
                              && sameRoomClock (appliedMetronomeClock->clock, clock);
     if (alreadyApplied)
         return;
@@ -2117,7 +2384,7 @@ void CompanionEngine::syncMetronomeClock()
                               clock.beatsPerInterval,
                               clock.roomEpochMicros,
                               roomNowMicros());
-    appliedMetronomeClock = AppliedMetronomeClock { metronomeEnabled, usesLocalClock, clock };
+    appliedMetronomeClock = AppliedMetronomeClock { metronomeEnabled, clock };
 }
 
 void CompanionEngine::applyDueTimingChange()
@@ -2127,12 +2394,6 @@ void CompanionEngine::applyDueTimingChange()
     {
         roomClock = pendingTimingChange->clock;
         pendingTimingChange.reset();
-
-        // An offline metronome has its own immediate-start epoch. Recreate it
-        // at the approved local BPM/BPI boundary; joined rooms retain their
-        // authoritative timing and are synchronized by syncMetronomeClock().
-        if (! transport.getStatus().joined && metronomeEnabled)
-            localMetronomeClock.reset();
     }
 }
 

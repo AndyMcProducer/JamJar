@@ -250,16 +250,125 @@
       }
 
       .console {
+        --jamjar-console-left: 0.72fr;
+        --jamjar-console-right: 0.86fr;
+        --jamjar-console-bottom: auto;
+        position: relative;
         display: grid;
-        grid-template-columns: minmax(228px, 0.72fr) minmax(390px, 1.66fr) minmax(258px, 0.86fr);
+        grid-template-columns:
+          minmax(228px, var(--jamjar-console-left))
+          minmax(390px, 1.66fr)
+          minmax(258px, var(--jamjar-console-right));
         grid-template-areas:
           "control peers diagnostics"
           "control peers feed"
           "transport transport feed";
-        grid-template-rows: auto minmax(196px, 1fr) auto;
+        grid-template-rows: auto minmax(196px, 1fr) minmax(188px, var(--jamjar-console-bottom));
         gap: 14px;
         padding-top: 17px;
         align-items: stretch;
+      }
+
+      /* Thin, physical-console splitter rails. They sit in the grid gaps,
+         so no channel, peer, chat, or transport control loses click space. */
+      .workspace-splitter {
+        position: absolute;
+        z-index: 4;
+        display: grid;
+        padding: 0;
+        place-items: center;
+        border: 0;
+        color: var(--cyan);
+        background: transparent;
+        opacity: 0.78;
+        outline: 0;
+        touch-action: none;
+        transition: color 130ms ease, opacity 130ms ease;
+      }
+
+      .workspace-splitter[hidden] { display: none; }
+
+      .workspace-splitter::before,
+      .workspace-splitter::after {
+        position: absolute;
+        content: "";
+      }
+
+      .workspace-splitter::before {
+        background: rgba(136, 231, 220, 0.34);
+        box-shadow: 0 0 8px rgba(136, 231, 220, 0.11);
+      }
+
+      .workspace-splitter::after {
+        opacity: 0.86;
+        background: repeating-linear-gradient(
+          90deg,
+          currentColor 0 2px,
+          transparent 2px 5px
+        );
+      }
+
+      .workspace-splitter--vertical {
+        width: 14px;
+        transform: translateX(-50%);
+        cursor: col-resize;
+      }
+
+      .workspace-splitter--vertical::before {
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: 1px;
+        transform: translateX(-50%);
+      }
+
+      .workspace-splitter--vertical::after {
+        width: 8px;
+        height: 27px;
+        background: repeating-linear-gradient(
+          0deg,
+          currentColor 0 2px,
+          transparent 2px 5px
+        );
+      }
+
+      .workspace-splitter--horizontal {
+        height: 14px;
+        transform: translateY(-50%);
+        cursor: row-resize;
+      }
+
+      .workspace-splitter--horizontal::before {
+        top: 50%;
+        right: 0;
+        left: 0;
+        height: 1px;
+        transform: translateY(-50%);
+      }
+
+      .workspace-splitter--horizontal::after {
+        width: 27px;
+        height: 8px;
+      }
+
+      .workspace-splitter:hover,
+      .workspace-splitter:focus-visible,
+      .console[data-resizing="true"] .workspace-splitter {
+        color: var(--lime);
+        opacity: 1;
+      }
+
+      .workspace-splitter:hover::before,
+      .workspace-splitter:focus-visible::before,
+      .console[data-resizing="true"] .workspace-splitter::before {
+        background: currentColor;
+        box-shadow: 0 0 12px rgba(199, 250, 76, 0.42);
+      }
+
+      body.is-console-resizing,
+      body.is-console-resizing * {
+        cursor: inherit !important;
+        user-select: none !important;
       }
 
       .panel {
@@ -714,9 +823,32 @@
         border-top: 1px solid var(--line);
       }
 
-      .camera-controls {
+      .camera-setup-header {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: stretch;
+      }
+
+      .camera-setup-header .camera-setup-toggle {
+        min-width: 0;
+      }
+
+      .camera-capture-control {
+        display: grid;
+        min-width: 78px;
+        align-items: stretch;
+      }
+
+      .camera-capture-control .device-action {
+        width: 100%;
+        min-height: 29px;
+        height: auto;
+      }
+
+      .camera-controls {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 8px;
         align-items: end;
       }
@@ -820,7 +952,7 @@
 
       .input-section {
         display: grid;
-        grid-template-columns: 1fr 92px;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 14px;
         align-items: end;
         padding-top: 16px;
@@ -882,9 +1014,56 @@
 
       .metronome-control {
         display: grid;
-        gap: 8px;
+        width: 62px;
+        gap: 5px;
         justify-items: end;
       }
+
+      .metronome-level {
+        display: grid;
+        width: 62px;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 3px;
+      }
+
+      .metronome-level > span,
+      .metronome-level output,
+      .metronome-status {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 7px;
+        font-weight: 800;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+      }
+
+      .metronome-level input[type="range"] {
+        width: 100%;
+        min-width: 0;
+        height: 12px;
+        margin: 0;
+        accent-color: var(--lime);
+        cursor: pointer;
+      }
+
+      .metronome-level input[type="range"]:disabled { cursor: not-allowed; }
+
+      .metronome-level output {
+        min-width: 14px;
+        color: var(--cyan);
+        text-align: right;
+      }
+
+      .metronome-status {
+        width: 62px;
+        color: var(--dim);
+        text-align: right;
+        white-space: nowrap;
+      }
+
+      .metronome-status.is-ready { color: var(--cyan); }
+      .metronome-status.is-active { color: var(--lime); }
 
       .switch {
         position: relative;
@@ -2383,6 +2562,21 @@
         }
       }
 
+      /* At a full desktop height the workspace behaves like a bounded rack:
+         the peer stage keeps the spare height and the interval deck owns a
+         deliberate, adjustable lower band. The short-window rule below uses
+         the same CSS variable with its denser proportions. */
+      @media (min-width: 961px) and (min-height: 861px) {
+        .console {
+          --jamjar-console-bottom: 282px;
+          height: calc(100vh - 106px);
+          min-height: 720px;
+          grid-template-rows: minmax(0, 1fr) minmax(196px, 0.38fr) minmax(188px, var(--jamjar-console-bottom));
+        }
+
+        .control-content { overflow: auto; }
+      }
+
       /* The native companion commonly lives in a short desktop window. Keep
          the shared clock in view there, and let dense member/device detail
          scroll inside its own rail instead of pushing the interval deck below
@@ -2407,8 +2601,9 @@
         }
 
         .console {
+          --jamjar-console-bottom: 0.58fr;
           height: calc(100vh - 62px);
-          grid-template-rows: minmax(0, 1fr) minmax(0, 0.23fr) minmax(188px, 0.58fr);
+          grid-template-rows: minmax(0, 1fr) minmax(0, 0.23fr) minmax(188px, var(--jamjar-console-bottom));
           gap: 9px;
           padding-top: 9px;
         }
@@ -2536,6 +2731,8 @@
       }
 
       @media (max-width: 960px) {
+        .workspace-splitter { display: none !important; }
+
         .console {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           grid-template-areas:
@@ -2711,7 +2908,7 @@
         </div>
       </header>
 
-      <main class="console" aria-label="JamJar dashboard">
+      <main class="console" id="workspaceConsole" aria-label="JamJar dashboard">
         <section class="panel control-panel" aria-labelledby="room-title">
           <header class="panel-header">
             <h1 class="section-kicker" id="room-title">Your channel</h1>
@@ -2799,21 +2996,32 @@
                 <div class="metronome-control">
                   <button class="switch" id="metronomeToggle" type="button" aria-pressed="false" aria-label="Toggle native metronome" disabled></button>
                   <span class="switch-label">METRONOME</span>
+                  <label class="metronome-level" for="metronomeGain">
+                    <span>LVL</span>
+                    <input id="metronomeGain" type="range" min="0" max="1" step="0.01" value="0.18" aria-label="Metronome level" aria-describedby="metronomeStatus" disabled>
+                    <output id="metronomeGainValue" for="metronomeGain">18</output>
+                  </label>
+                  <span class="metronome-status" id="metronomeStatus" aria-live="polite">JOIN ROOM</span>
                 </div>
               </div>
             </div>
 
             <section class="camera-device hardware-rack" id="cameraHardwareRack" aria-labelledby="cameraHardwareLabel" data-camera-setup-open="false">
-              <button class="camera-setup-toggle" id="cameraSetupToggle" type="button" aria-expanded="false" aria-controls="cameraSetupBody" aria-label="Expand camera setup">
-                <span class="camera-setup-toggle-main">
-                  <span class="field-label" id="cameraHardwareLabel">Camera setup</span>
-                  <span class="camera-setup-summary" id="cameraSetupSummary">AWAITING NATIVE</span>
-                </span>
-                <span class="camera-setup-toggle-end">
-                  <strong class="hardware-state" id="cameraHardwareState">AWAITING NATIVE</strong>
-                  <span class="camera-setup-chevron" aria-hidden="true">⌄</span>
-                </span>
-              </button>
+              <div class="camera-setup-header">
+                <button class="camera-setup-toggle" id="cameraSetupToggle" type="button" aria-expanded="false" aria-controls="cameraSetupBody" aria-label="Expand camera setup">
+                  <span class="camera-setup-toggle-main">
+                    <span class="field-label" id="cameraHardwareLabel">Camera setup</span>
+                    <span class="camera-setup-summary" id="cameraSetupSummary">AWAITING NATIVE</span>
+                  </span>
+                  <span class="camera-setup-toggle-end">
+                    <strong class="hardware-state" id="cameraHardwareState">AWAITING NATIVE</strong>
+                    <span class="camera-setup-chevron" aria-hidden="true">⌄</span>
+                  </span>
+                </button>
+                <div class="camera-capture-control">
+                  <button class="device-action" id="cameraToggle" type="button" aria-pressed="false" disabled>Start</button>
+                </div>
+              </div>
 
               <div class="camera-setup-body" id="cameraSetupBody" hidden>
                 <div class="camera-controls">
@@ -2823,7 +3031,6 @@
                       <option value="" selected>Awaiting native cameras</option>
                     </select>
                   </div>
-                  <button class="device-action" id="cameraToggle" type="button" aria-pressed="false" disabled>Start</button>
                 </div>
 
                 <div class="camera-format-rack" aria-labelledby="cameraFormatLabel">
@@ -3022,6 +3229,10 @@
             <button class="chat-send" type="submit">SEND</button>
           </form>
         </section>
+
+        <div class="workspace-splitter workspace-splitter--vertical" id="workspaceLeftSplitter" data-split="left" role="separator" tabindex="0" aria-label="Resize your channel and peer workspace" aria-orientation="vertical"></div>
+        <div class="workspace-splitter workspace-splitter--vertical" id="workspaceRightSplitter" data-split="right" role="separator" tabindex="0" aria-label="Resize peer workspace and room chat" aria-orientation="vertical"></div>
+        <div class="workspace-splitter workspace-splitter--horizontal" id="workspaceBottomSplitter" data-split="bottom" role="separator" tabindex="0" aria-label="Resize peer workspace and interval deck" aria-orientation="horizontal"></div>
       </main>
     </div>
 
@@ -3042,6 +3253,7 @@
 
         var audioSetupStorageKey = "jamjar.audioSetupExpanded";
         var cameraSetupStorageKey = "jamjar.cameraSetupExpanded";
+        var workspaceLayoutStorageKey = "jamjar.consoleLayout.v1";
 
         function readPersistedAudioSetupOpen() {
           try {
@@ -3070,10 +3282,11 @@
           metronome: {
             enabled: false,
             available: false,
-            gain: 0.0,
+            gain: 0.18,
             detail: ""
           },
           metronomePending: false,
+          metronomeGainRequestSequence: 0,
           room: "",
           tempo: null,
           bpi: null,
@@ -3151,7 +3364,19 @@
           topRoomName: document.getElementById("topRoomName"),
           monitorToggle: document.getElementById("monitorToggle"),
           metronomeToggle: document.getElementById("metronomeToggle"),
+          metronomeGain: document.getElementById("metronomeGain"),
+          metronomeGainValue: document.getElementById("metronomeGainValue"),
+          metronomeStatus: document.getElementById("metronomeStatus"),
           cameraToggle: document.getElementById("cameraToggle"),
+          workspaceConsole: document.getElementById("workspaceConsole"),
+          controlPanel: document.querySelector(".control-panel"),
+          peerPanel: document.querySelector(".peer-panel"),
+          diagnosticsPanel: document.querySelector(".diagnostics-panel"),
+          feedPanel: document.querySelector(".feed-panel"),
+          transportPanel: document.querySelector(".transport-panel"),
+          workspaceLeftSplitter: document.getElementById("workspaceLeftSplitter"),
+          workspaceRightSplitter: document.getElementById("workspaceRightSplitter"),
+          workspaceBottomSplitter: document.getElementById("workspaceBottomSplitter"),
           audioHardwareRack: document.getElementById("audioHardwareRack"),
           audioSetupToggle: document.getElementById("audioSetupToggle"),
           audioSetupBody: document.getElementById("audioSetupBody"),
@@ -3234,6 +3459,353 @@
           channelState: document.getElementById("channelState"),
           queueSize: document.getElementById("queueSize")
         };
+
+        /* Desktop workspace geometry is deliberately kept apart from the
+           native audio/camera preferences. This is presentation state only;
+           hardware choice persistence remains the companion's authority. */
+        var workspaceLayout = { left: 0, right: 0, bottom: 0 };
+        var workspaceLayoutDefaults = { left: 0, right: 0, bottom: 0 };
+        var workspaceLayoutInitialised = false;
+        var workspaceLayoutFrame = 0;
+        var workspaceResizeState = null;
+        var workspaceLayoutResizeObserver = null;
+
+        function isDesktopWorkspace() {
+          return !!elements.workspaceConsole && window.innerWidth > 960;
+        }
+
+        function workspaceSplitters() {
+          return [
+            elements.workspaceLeftSplitter,
+            elements.workspaceRightSplitter,
+            elements.workspaceBottomSplitter
+          ].filter(function (splitter) { return !!splitter; });
+        }
+
+        function setWorkspaceSplittersVisible(visible) {
+          workspaceSplitters().forEach(function (splitter) {
+            splitter.hidden = !visible;
+          });
+        }
+
+        function finiteWorkspaceDimension(value) {
+          value = Number(value);
+          return Number.isFinite(value) && value > 0 && value < 10000 ? value : 0;
+        }
+
+        function readPersistedWorkspaceLayout() {
+          try {
+            var stored = JSON.parse(window.localStorage.getItem(workspaceLayoutStorageKey) || "null");
+            if (!stored || typeof stored !== "object") { return null; }
+            return {
+              left: finiteWorkspaceDimension(stored.left),
+              right: finiteWorkspaceDimension(stored.right),
+              bottom: finiteWorkspaceDimension(stored.bottom)
+            };
+          } catch (error) {
+            return null;
+          }
+        }
+
+        function persistWorkspaceLayout() {
+          if (!workspaceLayoutInitialised) { return; }
+          try {
+            window.localStorage.setItem(workspaceLayoutStorageKey, JSON.stringify({
+              left: Math.round(workspaceLayout.left),
+              right: Math.round(workspaceLayout.right),
+              bottom: Math.round(workspaceLayout.bottom)
+            }));
+          } catch (error) {
+            // Layout remains usable when a locked-down WebView profile has no
+            // persistent storage; only convenience restoration is skipped.
+          }
+        }
+
+        function workspaceGap() {
+          if (!elements.workspaceConsole) { return 14; }
+          var styles = window.getComputedStyle(elements.workspaceConsole);
+          var gap = Number.parseFloat(styles.columnGap || styles.gap);
+          return Number.isFinite(gap) && gap >= 0 ? gap : 14;
+        }
+
+        function workspaceLayoutBounds() {
+          if (!elements.workspaceConsole) { return null; }
+          var rect = elements.workspaceConsole.getBoundingClientRect();
+          var gap = workspaceGap();
+          var usableWidth = Math.max(0, rect.width - (gap * 2));
+          var minLeft = 228;
+          var minMain = 390;
+          var minRight = 258;
+          var minBottom = 188;
+          var maxLeft = Math.max(minLeft, usableWidth - minMain - minRight);
+          var maxRight = Math.max(minRight, usableWidth - minMain - minLeft);
+          // The peer stage retains enough vertical room for a real video
+          // viewport, peer list, and the lower transport boundary.
+          var maxBottom = Math.max(minBottom, rect.height - 332);
+          return {
+            rect: rect,
+            gap: gap,
+            minLeft: minLeft,
+            maxLeft: maxLeft,
+            minRight: minRight,
+            maxRight: maxRight,
+            minBottom: minBottom,
+            maxBottom: maxBottom
+          };
+        }
+
+        function clampWorkspaceDimension(value, minimum, maximum) {
+          value = finiteWorkspaceDimension(value);
+          if (!value) { value = minimum; }
+          return Math.max(minimum, Math.min(maximum, value));
+        }
+
+        function measuredWorkspaceDimension(split) {
+          if (split === "left" && elements.controlPanel) {
+            return elements.controlPanel.getBoundingClientRect().width;
+          }
+          if (split === "right" && elements.diagnosticsPanel) {
+            return elements.diagnosticsPanel.getBoundingClientRect().width;
+          }
+          if (split === "bottom" && elements.transportPanel) {
+            return elements.transportPanel.getBoundingClientRect().height;
+          }
+          return 0;
+        }
+
+        function scheduleWorkspaceSplitterPositions() {
+          if (workspaceLayoutFrame) { return; }
+          workspaceLayoutFrame = window.requestAnimationFrame(function () {
+            workspaceLayoutFrame = 0;
+            updateWorkspaceSplitterPositions();
+          });
+        }
+
+        function updateWorkspaceSeparatorValue(splitter, value, minimum, maximum, label) {
+          if (!splitter) { return; }
+          splitter.setAttribute("aria-valuemin", String(Math.round(minimum)));
+          splitter.setAttribute("aria-valuemax", String(Math.round(maximum)));
+          splitter.setAttribute("aria-valuenow", String(Math.round(value)));
+          splitter.setAttribute("aria-valuetext", label + ": " + Math.round(value) + " pixels");
+        }
+
+        function updateWorkspaceSplitterPositions() {
+          if (!isDesktopWorkspace() || !elements.workspaceConsole ||
+              !elements.controlPanel || !elements.peerPanel || !elements.diagnosticsPanel ||
+              !elements.feedPanel || !elements.transportPanel) {
+            setWorkspaceSplittersVisible(false);
+            return;
+          }
+
+          var consoleRect = elements.workspaceConsole.getBoundingClientRect();
+          var controlRect = elements.controlPanel.getBoundingClientRect();
+          var peerRect = elements.peerPanel.getBoundingClientRect();
+          var diagnosticsRect = elements.diagnosticsPanel.getBoundingClientRect();
+          var feedRect = elements.feedPanel.getBoundingClientRect();
+          var transportRect = elements.transportPanel.getBoundingClientRect();
+          var bounds = workspaceLayoutBounds();
+          if (!consoleRect.width || !consoleRect.height || !bounds) {
+            setWorkspaceSplittersVisible(false);
+            return;
+          }
+
+          var contentTop = Math.min(controlRect.top, peerRect.top, diagnosticsRect.top, feedRect.top) - consoleRect.top;
+          var contentBottom = Math.max(controlRect.bottom, peerRect.bottom, diagnosticsRect.bottom, feedRect.bottom) - consoleRect.top;
+          var leftTop = Math.min(controlRect.top, peerRect.top) - consoleRect.top;
+          var leftBottom = Math.max(controlRect.bottom, peerRect.bottom) - consoleRect.top;
+          var leftBoundary = ((controlRect.right + peerRect.left) / 2) - consoleRect.left;
+          var rightBoundary = ((peerRect.right + diagnosticsRect.left) / 2) - consoleRect.left;
+          var bottomBoundary = ((peerRect.bottom + transportRect.top) / 2) - consoleRect.top;
+
+          setWorkspaceSplittersVisible(true);
+          if (elements.workspaceLeftSplitter) {
+            elements.workspaceLeftSplitter.style.left = Math.round(leftBoundary) + "px";
+            elements.workspaceLeftSplitter.style.top = Math.round(leftTop) + "px";
+            elements.workspaceLeftSplitter.style.height = Math.max(24, Math.round(leftBottom - leftTop)) + "px";
+            updateWorkspaceSeparatorValue(elements.workspaceLeftSplitter, controlRect.width,
+                                          bounds.minLeft, bounds.maxLeft, "Your channel width");
+          }
+          if (elements.workspaceRightSplitter) {
+            elements.workspaceRightSplitter.style.left = Math.round(rightBoundary) + "px";
+            elements.workspaceRightSplitter.style.top = Math.round(contentTop) + "px";
+            elements.workspaceRightSplitter.style.height = Math.max(24, Math.round(contentBottom - contentTop)) + "px";
+            updateWorkspaceSeparatorValue(elements.workspaceRightSplitter, diagnosticsRect.width,
+                                          bounds.minRight, bounds.maxRight, "Room and chat width");
+          }
+          if (elements.workspaceBottomSplitter) {
+            elements.workspaceBottomSplitter.style.left = Math.round(transportRect.left - consoleRect.left) + "px";
+            elements.workspaceBottomSplitter.style.top = Math.round(bottomBoundary) + "px";
+            elements.workspaceBottomSplitter.style.width = Math.max(24, Math.round(transportRect.width)) + "px";
+            updateWorkspaceSeparatorValue(elements.workspaceBottomSplitter, transportRect.height,
+                                          bounds.minBottom, bounds.maxBottom, "Interval deck height");
+          }
+        }
+
+        function applyWorkspaceLayout(persist) {
+          if (!elements.workspaceConsole) { return; }
+          if (!isDesktopWorkspace()) {
+            elements.workspaceConsole.style.removeProperty("--jamjar-console-left");
+            elements.workspaceConsole.style.removeProperty("--jamjar-console-right");
+            elements.workspaceConsole.style.removeProperty("--jamjar-console-bottom");
+            setWorkspaceSplittersVisible(false);
+            return;
+          }
+
+          var bounds = workspaceLayoutBounds();
+          if (!bounds) { return; }
+          workspaceLayout.left = clampWorkspaceDimension(workspaceLayout.left,
+                                                          bounds.minLeft, bounds.maxLeft);
+          workspaceLayout.right = clampWorkspaceDimension(workspaceLayout.right,
+                                                           bounds.minRight, bounds.maxRight);
+          workspaceLayout.bottom = clampWorkspaceDimension(workspaceLayout.bottom,
+                                                            bounds.minBottom, bounds.maxBottom);
+          elements.workspaceConsole.style.setProperty("--jamjar-console-left", Math.round(workspaceLayout.left) + "px");
+          elements.workspaceConsole.style.setProperty("--jamjar-console-right", Math.round(workspaceLayout.right) + "px");
+          elements.workspaceConsole.style.setProperty("--jamjar-console-bottom", Math.round(workspaceLayout.bottom) + "px");
+          scheduleWorkspaceSplitterPositions();
+          if (persist === true) { persistWorkspaceLayout(); }
+        }
+
+        function setWorkspaceSplit(split, value, persist) {
+          var bounds = workspaceLayoutBounds();
+          if (!bounds) { return; }
+          if (split === "left") {
+            workspaceLayout.left = clampWorkspaceDimension(value, bounds.minLeft, bounds.maxLeft);
+          } else if (split === "right") {
+            workspaceLayout.right = clampWorkspaceDimension(value, bounds.minRight, bounds.maxRight);
+          } else if (split === "bottom") {
+            workspaceLayout.bottom = clampWorkspaceDimension(value, bounds.minBottom, bounds.maxBottom);
+          } else {
+            return;
+          }
+          applyWorkspaceLayout(persist);
+        }
+
+        function resetWorkspaceSplit(split) {
+          var defaultValue = finiteWorkspaceDimension(workspaceLayoutDefaults[split]);
+          if (!defaultValue) { defaultValue = measuredWorkspaceDimension(split); }
+          setWorkspaceSplit(split, defaultValue, true);
+        }
+
+        function beginWorkspaceResize(event) {
+          if (!isDesktopWorkspace() || (typeof event.button === "number" && event.button !== 0)) {
+            return;
+          }
+          var splitter = event.currentTarget;
+          var split = splitter && splitter.dataset ? splitter.dataset.split : "";
+          if (split !== "left" && split !== "right" && split !== "bottom") { return; }
+          workspaceResizeState = { split: split, pointerId: event.pointerId, splitter: splitter };
+          if (splitter.setPointerCapture) { splitter.setPointerCapture(event.pointerId); }
+          elements.workspaceConsole.dataset.resizing = "true";
+          document.body.classList.add("is-console-resizing");
+          document.body.style.cursor = split === "bottom" ? "row-resize" : "col-resize";
+          event.preventDefault();
+        }
+
+        function moveWorkspaceResize(event) {
+          if (!workspaceResizeState || workspaceResizeState.pointerId !== event.pointerId) { return; }
+          var bounds = workspaceLayoutBounds();
+          if (!bounds) { return; }
+          var value = 0;
+          if (workspaceResizeState.split === "left") {
+            value = event.clientX - bounds.rect.left - (bounds.gap / 2);
+          } else if (workspaceResizeState.split === "right") {
+            value = bounds.rect.right - event.clientX - (bounds.gap / 2);
+          } else {
+            value = bounds.rect.bottom - event.clientY - (bounds.gap / 2);
+          }
+          setWorkspaceSplit(workspaceResizeState.split, value, false);
+          event.preventDefault();
+        }
+
+        function finishWorkspaceResize(event) {
+          if (!workspaceResizeState || (event && workspaceResizeState.pointerId !== event.pointerId)) { return; }
+          var state = workspaceResizeState;
+          workspaceResizeState = null;
+          if (state.splitter && state.splitter.releasePointerCapture &&
+              state.splitter.hasPointerCapture && state.splitter.hasPointerCapture(state.pointerId)) {
+            state.splitter.releasePointerCapture(state.pointerId);
+          }
+          if (elements.workspaceConsole) { delete elements.workspaceConsole.dataset.resizing; }
+          document.body.classList.remove("is-console-resizing");
+          document.body.style.removeProperty("cursor");
+          persistWorkspaceLayout();
+          scheduleWorkspaceSplitterPositions();
+        }
+
+        function handleWorkspaceSplitterKeydown(event) {
+          if (!isDesktopWorkspace()) { return; }
+          var split = event.currentTarget && event.currentTarget.dataset
+            ? event.currentTarget.dataset.split : "";
+          var key = event.key;
+          var bounds = workspaceLayoutBounds();
+          if (!bounds) { return; }
+          if (key === "Home") {
+            resetWorkspaceSplit(split);
+            event.preventDefault();
+            return;
+          }
+          if (key === "End") {
+            if (split === "left") { setWorkspaceSplit(split, bounds.maxLeft, true); }
+            if (split === "right") { setWorkspaceSplit(split, bounds.maxRight, true); }
+            if (split === "bottom") { setWorkspaceSplit(split, bounds.maxBottom, true); }
+            event.preventDefault();
+            return;
+          }
+
+          var step = event.shiftKey ? 32 : 16;
+          var current = finiteWorkspaceDimension(workspaceLayout[split]) || measuredWorkspaceDimension(split);
+          var next = current;
+          if (split === "left" && (key === "ArrowLeft" || key === "ArrowRight")) {
+            next += key === "ArrowRight" ? step : -step;
+          } else if (split === "right" && (key === "ArrowLeft" || key === "ArrowRight")) {
+            next += key === "ArrowLeft" ? step : -step;
+          } else if (split === "bottom" && (key === "ArrowUp" || key === "ArrowDown")) {
+            next += key === "ArrowUp" ? step : -step;
+          } else {
+            return;
+          }
+          setWorkspaceSplit(split, next, true);
+          event.preventDefault();
+        }
+
+        function initialiseWorkspaceLayout() {
+          if (!elements.workspaceConsole) { return; }
+          if (!isDesktopWorkspace()) {
+            applyWorkspaceLayout(false);
+            return;
+          }
+
+          if (!workspaceLayoutInitialised) {
+            workspaceLayoutDefaults.left = measuredWorkspaceDimension("left");
+            workspaceLayoutDefaults.right = measuredWorkspaceDimension("right");
+            workspaceLayoutDefaults.bottom = measuredWorkspaceDimension("bottom");
+            var saved = readPersistedWorkspaceLayout();
+            workspaceLayout.left = saved && saved.left ? saved.left : workspaceLayoutDefaults.left;
+            workspaceLayout.right = saved && saved.right ? saved.right : workspaceLayoutDefaults.right;
+            workspaceLayout.bottom = saved && saved.bottom ? saved.bottom : workspaceLayoutDefaults.bottom;
+            workspaceLayoutInitialised = true;
+          }
+          applyWorkspaceLayout(false);
+        }
+
+        workspaceSplitters().forEach(function (splitter) {
+          splitter.addEventListener("pointerdown", beginWorkspaceResize);
+          splitter.addEventListener("pointermove", moveWorkspaceResize);
+          splitter.addEventListener("pointerup", finishWorkspaceResize);
+          splitter.addEventListener("pointercancel", finishWorkspaceResize);
+          splitter.addEventListener("dblclick", function (event) {
+            resetWorkspaceSplit(splitter.dataset.split);
+            event.preventDefault();
+          });
+          splitter.addEventListener("keydown", handleWorkspaceSplitterKeydown);
+        });
+
+        if (typeof window.ResizeObserver === "function" && elements.workspaceConsole) {
+          workspaceLayoutResizeObserver = new window.ResizeObserver(scheduleWorkspaceSplitterPositions);
+          workspaceLayoutResizeObserver.observe(elements.workspaceConsole);
+        }
+        window.addEventListener("resize", initialiseWorkspaceLayout);
 
         /*
           JUCE normally creates window.__JUCE__.backend before the document
@@ -4597,11 +5169,6 @@
             appState.cameraDevices = payload.cameraDevices;
             appState.cameraHardwareError = nativeText(payload.cameraError);
             renderCameraHardware();
-            var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
-            if (selectedCamera &&
-                appState.cameraFormat.capabilitiesCameraSymbolicLink !== selectedCamera) {
-              refreshCameraCapabilities(selectedCamera);
-            }
           }
         }
 
@@ -4618,8 +5185,6 @@
             } else {
               renderCameraHardware();
             }
-            var selectedCamera = nativeText(appState.cameraSelectedSymbolicLink);
-            if (selectedCamera) { refreshCameraCapabilities(selectedCamera); }
             return response;
           }).catch(function (error) {
             appState.cameraDevices = [];
@@ -4663,6 +5228,21 @@
 
           var captureFormat = shouldStart ? selectedCameraFormat() : null;
           if (shouldStart && !captureFormat) {
+            var format = appState.cameraFormat;
+            var needsExplicitProbe = format.capabilitiesCameraSymbolicLink !== selected ||
+              (!format.capabilitiesLoading && !format.modes.length && !format.capabilitiesError);
+            if (needsExplicitProbe) {
+              // A persisted selection is intentionally passive: merely
+              // restoring native hardware state must not open a camera. A
+              // direct Start click is the first moment we may query formats.
+              refreshCameraCapabilities(selected).then(function () {
+                if (selected === nativeText(appState.cameraSelectedSymbolicLink) &&
+                    !appState.cameraPending && selectedCameraFormat()) {
+                  requestCameraToggle();
+                }
+              });
+              return;
+            }
             appState.cameraCaptureError = appState.cameraFormat.capabilitiesLoading
               ? "Wait for JamJar to read this camera’s native modes before starting."
               : (appState.cameraFormat.capabilitiesError ||
@@ -4873,6 +5453,7 @@
           // authoritative BPM/BPI room clock. Keep its action state aligned
           // with each native room transition.
           renderCameraHardware();
+          renderMetronome();
 
           if (source === "native" && changed) {
             if (appState.joined) {
@@ -5026,12 +5607,27 @@
           }
         }
 
+        function normaliseMetronomeGain(value) {
+          value = Number(value);
+          if (!Number.isFinite(value)) { return 0.18; }
+          return Math.max(0, Math.min(1, value));
+        }
+
+        function metronomeIsAvailableInRoom() {
+          return appState.joined === true && appState.metronome && appState.metronome.available === true;
+        }
+
         function renderMetronome() {
           var state = appState.metronome || {};
-          var enabled = state.enabled === true;
-          var available = state.available === true;
+          var inRoom = appState.joined === true;
+          var available = metronomeIsAvailableInRoom();
+          var enabled = inRoom && state.enabled === true;
+          var gain = normaliseMetronomeGain(state.gain);
           var detail = nativeText(state.detail);
           var waiting = appState.metronomePending === true;
+          var unavailableDetail = !inRoom
+            ? "Join a room to enable the metronome."
+            : "The native metronome is unavailable until room timing is ready.";
 
           elements.metronomeToggle.setAttribute("aria-pressed", String(enabled));
           elements.metronomeToggle.disabled = !available || waiting;
@@ -5039,7 +5635,23 @@
             ? "Disable native metronome" : "Enable native metronome");
           elements.metronomeToggle.title = detail || (available
             ? (enabled ? "Native metronome is on." : "Native metronome is off.")
-            : "Native metronome is unavailable until an audio route is ready.");
+            : unavailableDetail);
+
+          if (elements.metronomeGain) {
+            elements.metronomeGain.value = String(gain);
+            elements.metronomeGain.disabled = !available || waiting;
+            elements.metronomeGain.title = detail || unavailableDetail;
+          }
+          if (elements.metronomeGainValue) {
+            elements.metronomeGainValue.textContent = String(Math.round(gain * 100));
+          }
+          if (elements.metronomeStatus) {
+            elements.metronomeStatus.textContent = !inRoom
+              ? "JOIN ROOM"
+              : (!available ? "WAIT CLOCK" : (enabled ? "ACTIVE" : "READY"));
+            elements.metronomeStatus.classList.toggle("is-ready", available && !enabled);
+            elements.metronomeStatus.classList.toggle("is-active", enabled);
+          }
         }
 
         function applyMetronome(payload, confirmed) {
@@ -5053,17 +5665,19 @@
         }
 
         function requestMetronomeToggle() {
-          if (appState.metronomePending || appState.metronome.available !== true) { return; }
+          if (appState.metronomePending || !metronomeIsAvailableInRoom()) { return; }
 
           var enabled = appState.metronome.enabled !== true;
+          var gain = normaliseMetronomeGain(appState.metronome.gain);
           appState.metronomePending = true;
           renderMetronome();
 
-          bridge.request("metronome.set", { enabled: enabled }).then(function (response) {
+          bridge.request("metronome.set", { enabled: enabled, gain: gain }).then(function (response) {
             if (response.state && response.state.metronome) {
               applyMetronome(response.state.metronome, true);
             } else {
               appState.metronome.enabled = enabled;
+              appState.metronome.gain = gain;
               appState.metronomePending = false;
               renderMetronome();
             }
@@ -5072,6 +5686,37 @@
             appState.metronomePending = false;
             renderMetronome();
             showToast(error && error.message ? error.message : "The native metronome request was not accepted.");
+          });
+        }
+
+        function previewMetronomeGain(value) {
+          if (!metronomeIsAvailableInRoom() || appState.metronomePending) {
+            renderMetronome();
+            return;
+          }
+          appState.metronome.gain = normaliseMetronomeGain(value);
+          renderMetronome();
+        }
+
+        function requestMetronomeGain(value) {
+          if (!metronomeIsAvailableInRoom() || appState.metronomePending) { return; }
+          var gain = normaliseMetronomeGain(value);
+          var enabled = appState.metronome.enabled === true;
+          var sequence = ++appState.metronomeGainRequestSequence;
+          appState.metronome.gain = gain;
+          renderMetronome();
+
+          bridge.request("metronome.set", { enabled: enabled, gain: gain }).then(function (response) {
+            if (sequence !== appState.metronomeGainRequestSequence) { return; }
+            if (response.state && response.state.metronome) {
+              applyMetronome(response.state.metronome, false);
+            } else {
+              renderMetronome();
+            }
+          }).catch(function (error) {
+            if (sequence !== appState.metronomeGainRequestSequence) { return; }
+            renderMetronome();
+            showToast(error && error.message ? error.message : "The native metronome level was not accepted.");
           });
         }
 
@@ -5480,11 +6125,13 @@
         setCameraSetupOpen(appState.cameraSetupOpen, false);
         renderTiming();
         renderMeter(null);
+        renderMetronome();
         renderPeers([], "");
         renderNoRemoteVideo();
         renderAudioHardware();
         renderCameraHardware();
         renderLocalPreview();
+        initialiseWorkspaceLayout();
 
         // The WebView owns responsive layout while the optional GPU preview
         // owns its native pixels. Keep their shared viewport in step on actual
@@ -5531,6 +6178,14 @@
 
         elements.metronomeToggle.addEventListener("click", function () {
           requestMetronomeToggle();
+        });
+
+        elements.metronomeGain.addEventListener("input", function () {
+          previewMetronomeGain(elements.metronomeGain.value);
+        });
+
+        elements.metronomeGain.addEventListener("change", function () {
+          requestMetronomeGain(elements.metronomeGain.value);
         });
 
         elements.audioSetupToggle.addEventListener("click", function () {
