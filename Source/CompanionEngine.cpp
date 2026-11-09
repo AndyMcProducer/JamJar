@@ -1411,6 +1411,24 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
                                    selected->getProperty ("selectedInputChannels").toString(),
                                    selected->getProperty ("selectedOutputChannels").toString());
     }
+
+#if NINJAM_HAS_OPUS_CODEC
+    // Joining can legitimately happen before the musician has selected a
+    // 48 kHz ASIO/device route. Before this retry, that order left a full
+    // capture FIFO with no worker to drain, encode, or send it until the user
+    // left and rejoined. A successful hardware selection is the natural
+    // native transition point to begin room media without reconnecting.
+    if (transport.getStatus().joined && hasAuthoritativeRoomClock && mediaWorker == nullptr)
+    {
+        if (ensureJoinedRoomMedia())
+            lastNetworkError.clear();
+        // Keep device.select successful even if the newly opened route cannot
+        // support interval media. The returned hardware catalogue lets the UI
+        // retain the valid selection while its native media diagnostic explains
+        // what still needs attention (for example, a non-48 kHz clock).
+    }
+#endif
+
     return makeResponse (true, {}, audioHardwareCatalog);
 }
 
@@ -2038,63 +2056,8 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                 return;
 
 #if NINJAM_HAS_OPUS_CODEC
-            if (mediaWorker == nullptr)
-            {
-                if (! startMediaWorker())
-                {
-                    // The room can be connected before its native audio route
-                    // is ready (for example a non-48 kHz device). Keep an
-                    // explicit camera preflight alive in that case; it sends
-                    // nothing until a room media worker can be configured.
-                    if (cameraCaptureEnabled && cameraBridge == nullptr)
-                    {
-                        juce::String cameraError;
-                        if (! startCameraPreflight (cameraCaptureSettings, &cameraError))
-                        {
-                            cameraCaptureEnabled = false;
-                            const auto failure = cameraError.isNotEmpty()
-                                ? cameraError
-                                : "The native camera worker could not start for preflight.";
-                            setCameraCaptureFailure (failure);
-                            lastNetworkError = failure;
-                        }
-                    }
-                    return;
-                }
-
-                // A user may have started camera preflight before joining.
-                // Reopen that exact device only after the authoritative room
-                // epoch is installed, never reusing pre-room access units.
-                if (cameraCaptureEnabled && (cameraBridge == nullptr || cameraPreflightActive))
-                {
-                    const auto resumeCameraSettings = cameraCaptureSettings;
-                    if (cameraPreflightActive)
-                    {
-                        stopCameraBridge();
-                        cameraCaptureEnabled = true;
-                        cameraCaptureSettings = resumeCameraSettings;
-                    }
-
-                    juce::String cameraError;
-                    if (! startCameraBridge (resumeCameraSettings, &cameraError))
-                    {
-                        stopMediaWorker();
-                        cameraCaptureEnabled = false;
-                        (void) startMediaWorker();
-                        const auto failure = cameraError.isNotEmpty()
-                            ? cameraError
-                            : "The native camera worker could not resume on the room clock.";
-                        setCameraCaptureFailure (failure);
-                        lastNetworkError = failure;
-                        lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
-                        return;
-                    }
-                }
-            }
-            else
-            {
-                schedulePendingMediaTiming();
-            }
+            if (! ensureJoinedRoomMedia())
+                return;
 #endif
 
             lastNetworkError.clear();
@@ -2488,6 +2451,68 @@ bool CompanionEngine::startMediaWorker()
     schedulePendingMediaTiming();
     lastNetworkDetail = "Native Opus interval capture, direct DataChannel delivery, and delayed ASIO playout are active.";
     return true;
+}
+
+bool CompanionEngine::ensureJoinedRoomMedia()
+{
+    if (mediaWorker != nullptr)
+    {
+        schedulePendingMediaTiming();
+        return true;
+    }
+
+    if (! startMediaWorker())
+    {
+        // A room can be accepted before its native 48 kHz route is selected.
+        // Keep an explicitly requested camera available for local preflight in
+        // that state, but do not publish media until the audio worker starts.
+        if (cameraCaptureEnabled && cameraBridge == nullptr)
+        {
+            juce::String cameraError;
+            if (! startCameraPreflight (cameraCaptureSettings, &cameraError))
+            {
+                cameraCaptureEnabled = false;
+                const auto failure = cameraError.isNotEmpty()
+                    ? cameraError
+                    : "The native camera worker could not start for preflight.";
+                setCameraCaptureFailure (failure);
+                lastNetworkError = failure;
+            }
+        }
+        return false;
+    }
+
+    // A user may have started camera preflight before joining, or while an
+    // earlier audio-device selection prevented the room worker from starting.
+    // Reopen that exact device only after the authoritative room epoch and
+    // media worker are both active; never reuse pre-room access units.
+    if (! cameraCaptureEnabled || (cameraBridge != nullptr && ! cameraPreflightActive))
+        return true;
+
+    const auto resumeCameraSettings = cameraCaptureSettings;
+    if (cameraPreflightActive)
+    {
+        stopCameraBridge();
+        cameraCaptureEnabled = true;
+        cameraCaptureSettings = resumeCameraSettings;
+    }
+
+    juce::String cameraError;
+    if (startCameraBridge (resumeCameraSettings, &cameraError))
+        return true;
+
+    // Camera failure must not leave interval audio silent. Fall back to a
+    // fresh audio-only worker, mirroring the normal room-welcome recovery.
+    stopMediaWorker();
+    cameraCaptureEnabled = false;
+    (void) startMediaWorker();
+    const auto failure = cameraError.isNotEmpty()
+        ? cameraError
+        : "The native camera worker could not resume on the room clock.";
+    setCameraCaptureFailure (failure);
+    lastNetworkError = failure;
+    lastNetworkDetail = "Camera preflight ended; audio-only room media was restored.";
+    return false;
 }
 
 void CompanionEngine::stopMediaWorker()

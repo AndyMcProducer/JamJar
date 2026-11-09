@@ -512,6 +512,7 @@ void WebViewHost::publishState()
 
     const auto* nativeVideo = childObject (*root, "video");
     const auto* nativeTransport = childObject (*root, "transport");
+    const auto* nativeMedia = childObject (*root, "media");
 
     // Device discovery is native-owned and can happen before a WebView2
     // document has installed its request/reply helper. Publish the cached
@@ -802,7 +803,49 @@ void WebViewHost::publishState()
                                                        : (readyDataChannelPeerCount > 0 ? "DIRECT P2P"
                                                                                         : (peerConnectionCount > 0 ? "PEER LINK" : "ROOM READY")));
         diagnostics.setProperty ("channel", channelState);
+        diagnostics.setProperty ("mediaRunning", nativeMedia != nullptr
+                                                     ? nativeMedia->getProperty ("running")
+                                                     : juce::var { false });
+        diagnostics.setProperty ("captureFormatAccepted", nativeMedia != nullptr
+                                                             ? nativeMedia->getProperty ("captureFormatAccepted")
+                                                             : juce::var { false });
+        diagnostics.setProperty ("outboundAudioIntervals", nativeMedia != nullptr
+                                                              ? nativeMedia->getProperty ("outboundAudioIntervals")
+                                                              : juce::var { 0 });
+        diagnostics.setProperty ("receivedAudioIntervals", nativeMedia != nullptr
+                                                              ? nativeMedia->getProperty ("receivedAudioIntervals")
+                                                              : juce::var { 0 });
+        diagnostics.setProperty ("releasedAudioIntervals", nativeMedia != nullptr
+                                                              ? nativeMedia->getProperty ("releasedAudioIntervals")
+                                                              : juce::var { 0 });
+        diagnostics.setProperty ("mediaError", nativeMedia != nullptr
+                                                   ? nativeMedia->getProperty ("lastError")
+                                                   : juce::var { "unavailable" });
+        diagnostics.setProperty ("mediaDetail", nativeMedia != nullptr
+                                                    ? nativeMedia->getProperty ("detail")
+                                                    : juce::var {});
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("diagnostics", diagnosticsPayload));
+
+        // Keep interval I/O separate from generic room status so the page can
+        // show concrete proof of capture -> send -> receive -> release rather
+        // than inferring media health from clock synchronisation alone.
+        if (nativeMedia != nullptr)
+        {
+            auto mediaPayload = makeObject();
+            auto& media = objectFor (mediaPayload);
+            media.setProperty ("running", nativeMedia->getProperty ("running"));
+            media.setProperty ("captureFormatAccepted",
+                               nativeMedia->getProperty ("captureFormatAccepted"));
+            media.setProperty ("outboundAudioIntervals",
+                               nativeMedia->getProperty ("outboundAudioIntervals"));
+            media.setProperty ("receivedAudioIntervals",
+                               nativeMedia->getProperty ("receivedAudioIntervals"));
+            media.setProperty ("releasedAudioIntervals",
+                               nativeMedia->getProperty ("releasedAudioIntervals"));
+            media.setProperty ("lastError", nativeMedia->getProperty ("lastError"));
+            media.setProperty ("detail", nativeMedia->getProperty ("detail"));
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("media", mediaPayload));
+        }
 
         // Do not turn an audio-startup failure into a blocking room overlay.
         // The inline audio panel receives startupError above and remains the

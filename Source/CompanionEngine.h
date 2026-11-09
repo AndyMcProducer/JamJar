@@ -178,6 +178,10 @@ private:
 
 #if NINJAM_HAS_OPUS_CODEC
     bool startMediaWorker();
+    // Starts the interval worker once an already-joined room has a usable
+    // native audio route. This is also the safe transition point from an
+    // offline camera preflight to room-clock capture.
+    bool ensureJoinedRoomMedia();
     void stopMediaWorker();
     bool startCameraBridge (const video::MediaFoundationVideoCaptureSettings& settings,
                             juce::String* error = nullptr);

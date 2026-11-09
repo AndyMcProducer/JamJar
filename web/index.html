@@ -262,7 +262,7 @@
         grid-template-areas:
           "control peers diagnostics"
           "control peers feed"
-          "transport transport feed";
+          "transport transport transport";
         grid-template-rows: auto minmax(196px, 1fr) minmax(188px, var(--jamjar-console-bottom));
         gap: 14px;
         padding-top: 17px;
@@ -2434,7 +2434,10 @@
 
       .feed-panel {
         display: flex;
-        min-height: 356px;
+        /* Chat now lives wholly above the full-width interval deck. Keep
+           enough height for its heading, a useful scrollable event history,
+           and the composer without forcing the deck below the viewport. */
+        min-height: 232px;
         flex-direction: column;
       }
 
@@ -2462,6 +2465,61 @@
         margin-top: auto;
         padding: 12px;
         border-top: 1px solid rgba(199, 250, 76, 0.08);
+      }
+
+      /* With the interval deck spanning the complete lower rack, the signal
+         rail shares a deliberately bounded upper workspace with chat. Keep
+         both panels in their own grid tracks: the compact signal matrix
+         keeps Invite/Copy Invite visible first, while less critical status
+         rows can scroll inside their panel on a very short desktop window. */
+      @media (min-width: 961px) {
+        .diagnostics-panel {
+          display: grid;
+          min-height: 0;
+          grid-template-rows: auto minmax(0, 1fr);
+          align-self: stretch;
+        }
+
+        .diagnostic-content {
+          display: grid;
+          min-height: 0;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          align-content: start;
+          gap: 0 8px;
+          padding: 0 10px 8px;
+          overflow: auto;
+        }
+
+        .diagnostic-row {
+          min-width: 0;
+          min-height: 25px;
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        .diagnostic-row span,
+        .diagnostic-row strong {
+          overflow: hidden;
+          font-size: 8px;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .diagnostic-row strong { font-size: 9px; }
+
+        .invite {
+          position: sticky;
+          z-index: 1;
+          top: 0;
+          order: -1;
+          grid-column: 1 / -1;
+          gap: 3px;
+          margin-top: 0;
+          padding: 5px 6px;
+          background: #0a1515;
+        }
+
+        .invite code { font-size: 8px; }
+        .utility-button { min-height: 22px; font-size: 7px; }
       }
 
       .state-layer {
@@ -2568,10 +2626,13 @@
          the same CSS variable with its denser proportions. */
       @media (min-width: 961px) and (min-height: 861px) {
         .console {
-          --jamjar-console-bottom: 282px;
+          /* The full-width deck contains the room-clock relationship and
+             host queue controls; reserve its verified usable height before
+             any optional splitter resize is applied. */
+          --jamjar-console-bottom: 390px;
           height: calc(100vh - 106px);
           min-height: 720px;
-          grid-template-rows: minmax(0, 1fr) minmax(196px, 0.38fr) minmax(188px, var(--jamjar-console-bottom));
+          grid-template-rows: minmax(0, 1fr) minmax(232px, 0.38fr) minmax(390px, var(--jamjar-console-bottom));
         }
 
         .control-content { overflow: auto; }
@@ -2601,9 +2662,9 @@
         }
 
         .console {
-          --jamjar-console-bottom: 0.58fr;
+          --jamjar-console-bottom: 390px;
           height: calc(100vh - 62px);
-          grid-template-rows: minmax(0, 1fr) minmax(0, 0.23fr) minmax(188px, var(--jamjar-console-bottom));
+          grid-template-rows: minmax(0, 1fr) minmax(232px, 0.23fr) minmax(390px, var(--jamjar-console-bottom));
           gap: 9px;
           padding-top: 9px;
         }
@@ -3536,7 +3597,11 @@
           var minLeft = 228;
           var minMain = 390;
           var minRight = 258;
-          var minBottom = 188;
+          // Do not let the keyboard/pointer splitter or a saved layout hide
+          // the relationship/readout and host BPM/BPI queue controls.
+          // 390px is the verified compact desktop deck height, including
+          // header and panel borders.
+          var minBottom = 390;
           var maxLeft = Math.max(minLeft, usableWidth - minMain - minRight);
           var maxRight = Math.max(minRight, usableWidth - minMain - minLeft);
           // The peer stage retains enough vertical room for a real video
