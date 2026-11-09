@@ -433,6 +433,102 @@
         margin: 0;
       }
 
+      /* The audio driver/device controls are useful while routing a session,
+         but need not occupy the channel strip once they are set. This is a
+         purpose-built rack disclosure rather than a generic browser details
+         element, so it retains JamJar's compact instrument-panel language. */
+      .audio-setup-toggle {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        width: 100%;
+        min-height: 29px;
+        margin: 0;
+        padding: 2px 0;
+        border: 0;
+        border-bottom: 1px solid transparent;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        text-align: left;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .audio-setup-toggle:hover {
+        border-bottom-color: rgba(102, 224, 212, 0.45);
+        background: rgba(102, 224, 212, 0.035);
+      }
+
+      .audio-setup-toggle:focus-visible {
+        outline: 1px solid var(--lime);
+        outline-offset: 3px;
+        border-bottom-color: var(--lime);
+      }
+
+      .audio-setup-toggle-main,
+      .audio-setup-toggle-end {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+      }
+
+      .audio-setup-toggle-main { gap: 8px; }
+      .audio-setup-toggle-end { gap: 9px; justify-content: flex-end; }
+
+      .audio-setup-toggle .field-label {
+        margin: 0;
+        color: var(--text);
+      }
+
+      .audio-setup-summary {
+        min-width: 0;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .audio-setup-chevron {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 13px;
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1;
+        transform: translateY(-1px);
+        transition: transform 160ms ease, color 140ms ease;
+      }
+
+      .audio-device[data-audio-setup-open="true"] .audio-setup-chevron {
+        transform: translateY(1px) rotate(180deg);
+      }
+
+      .audio-device[data-audio-setup-open="true"] .audio-setup-toggle {
+        border-bottom-color: rgba(102, 224, 212, 0.23);
+      }
+
+      .audio-setup-body {
+        display: grid;
+        gap: 10px;
+        padding-top: 1px;
+        animation: audio-setup-reveal 160ms ease-out both;
+      }
+
+      .audio-setup-body[hidden] { display: none; }
+
+      @keyframes audio-setup-reveal {
+        from { opacity: 0; transform: translateY(-3px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+
       .hardware-state {
         min-width: 0;
         color: var(--dim);
@@ -2241,6 +2337,8 @@
         .input-section,
         .camera-device { padding-top: 10px; }
         .hardware-rack { gap: 7px; }
+        .audio-setup-body { gap: 7px; }
+        .audio-setup-toggle { min-height: 25px; }
         .hardware-grid { gap: 6px; }
         .hardware-field .field-label { margin-bottom: 4px; }
         .device-select,
@@ -2455,6 +2553,9 @@
         .header-join-button { min-width: 48px; padding: 0 7px; }
         .connection-pill { display: none; }
         .input-section { grid-template-columns: minmax(0, 1fr) auto; }
+        .audio-setup-toggle-main { gap: 6px; }
+        .audio-setup-toggle-end { gap: 6px; }
+        .audio-setup-summary { max-width: 74px; }
         .hardware-grid.is-paired { grid-template-columns: 1fr; }
         .camera-controls { grid-template-columns: 1fr; }
         .camera-controls .device-action { width: 100%; }
@@ -2518,11 +2619,19 @@
           </header>
 
           <div class="control-content">
-            <section class="audio-device hardware-rack" id="audioHardwareRack" aria-labelledby="audioHardwareLabel">
-              <div class="hardware-heading">
-                <span class="field-label" id="audioHardwareLabel">Audio hardware</span>
-                <strong class="hardware-state" id="audioHardwareState">AWAITING NATIVE</strong>
-              </div>
+            <section class="audio-device hardware-rack" id="audioHardwareRack" aria-labelledby="audioHardwareLabel" data-audio-setup-open="false">
+              <button class="audio-setup-toggle" id="audioSetupToggle" type="button" aria-expanded="false" aria-controls="audioSetupBody" aria-label="Expand audio setup">
+                <span class="audio-setup-toggle-main">
+                  <span class="field-label" id="audioHardwareLabel">Audio setup</span>
+                  <span class="audio-setup-summary" id="audioSetupSummary">AWAITING NATIVE</span>
+                </span>
+                <span class="audio-setup-toggle-end">
+                  <strong class="hardware-state" id="audioHardwareState">AWAITING NATIVE</strong>
+                  <span class="audio-setup-chevron" aria-hidden="true">⌄</span>
+                </span>
+              </button>
+
+              <div class="audio-setup-body" id="audioSetupBody" hidden>
 
               <div class="hardware-grid">
                 <div class="hardware-field">
@@ -2568,6 +2677,7 @@
                 <span id="deviceState">UNKNOWN</span>
               </div>
               <p class="device-note" id="audioHardwareDetail" aria-live="polite">Waiting for native audio hardware.</p>
+              </div>
             </section>
 
             <div class="input-section">
@@ -2821,6 +2931,18 @@
       (function () {
         "use strict";
 
+        var audioSetupStorageKey = "jamjar.audioSetupExpanded";
+
+        function readPersistedAudioSetupOpen() {
+          try {
+            return window.localStorage.getItem(audioSetupStorageKey) === "true";
+          } catch (error) {
+            // WebView profiles can be configured without persistent storage.
+            // The in-memory default remains collapsed in that case.
+            return false;
+          }
+        }
+
         var appState = {
           joined: false,
           joinRequested: false,
@@ -2847,6 +2969,7 @@
           audioConfigPending: false,
           audioHardwareError: "",
           audioRequestSequence: 0,
+          audioSetupOpen: readPersistedAudioSetupOpen(),
           cameraDevices: [],
           cameraSelectedSymbolicLink: "",
           cameraRequested: false,
@@ -2909,6 +3032,9 @@
           metronomeToggle: document.getElementById("metronomeToggle"),
           cameraToggle: document.getElementById("cameraToggle"),
           audioHardwareRack: document.getElementById("audioHardwareRack"),
+          audioSetupToggle: document.getElementById("audioSetupToggle"),
+          audioSetupBody: document.getElementById("audioSetupBody"),
+          audioSetupSummary: document.getElementById("audioSetupSummary"),
           audioHardwareState: document.getElementById("audioHardwareState"),
           audioHardwareDetail: document.getElementById("audioHardwareDetail"),
           audioDriver: document.getElementById("audioDriver"),
@@ -3239,6 +3365,61 @@
           element.classList.toggle("is-error", kind === "error");
         }
 
+        function setAudioSetupOpen(open, persist) {
+          var expanded = open === true;
+          appState.audioSetupOpen = expanded;
+          if (elements.audioHardwareRack) {
+            elements.audioHardwareRack.dataset.audioSetupOpen = String(expanded);
+          }
+          if (elements.audioSetupBody) {
+            elements.audioSetupBody.hidden = !expanded;
+          }
+          if (elements.audioSetupToggle) {
+            elements.audioSetupToggle.setAttribute("aria-expanded", String(expanded));
+            elements.audioSetupToggle.setAttribute("aria-label", expanded
+              ? "Collapse audio setup" : "Expand audio setup");
+          }
+          if (persist === true) {
+            try {
+              window.localStorage.setItem(audioSetupStorageKey, String(expanded));
+            } catch (error) {
+              // The controls remain fully usable when the WebView profile has
+              // no writable local storage; persistence is only a convenience.
+            }
+          }
+        }
+
+        function renderAudioSetupSummary() {
+          if (!elements.audioSetupSummary) { return; }
+          var status = appState.audioStatus || {};
+          var catalog = appState.audioCatalog || {};
+          var driver = firstNativeText(catalog, ["selectedType"])
+            || nativeText(status.deviceType);
+          var sampleRate = Number(status.sampleRate);
+          var blockSize = Number(status.blockSize);
+          var summary = "AWAITING NATIVE";
+
+          if (appState.audioConfigPending) {
+            summary = "APPLYING ROUTE";
+          } else if (appState.audioHardwareError) {
+            summary = "ROUTE ERROR — EXPAND";
+          } else if (status.running === true) {
+            var format = Number.isFinite(sampleRate) && sampleRate > 0
+              ? (sampleRate / 1000).toFixed(1) + " KHZ" : "LIVE";
+            if (Number.isFinite(blockSize) && blockSize > 0) {
+              format += " / " + Math.round(blockSize);
+            }
+            summary = driver ? driver + " · " + format : format;
+          } else if (driver) {
+            summary = driver + " · OFFLINE";
+          } else if (appState.audioCatalog) {
+            summary = "SELECT DRIVER";
+          }
+
+          elements.audioSetupSummary.textContent = summary;
+          elements.audioSetupSummary.title = summary;
+        }
+
         function setNativeSelectOptions(element, options, selectedValue, emptyLabel, enabled) {
           if (!element) { return; }
           var selected = nativeText(selectedValue);
@@ -3362,6 +3543,8 @@
             elements.audioHardwareDetail.textContent = nativeText(status.startupError)
               || "Choose a native driver and device route to start audio.";
           }
+
+          renderAudioSetupSummary();
         }
 
         function applyAudioCatalog(payload) {
@@ -5105,6 +5288,7 @@
         // document-created bridge script was not installed in time.
         installNativeEventReceiver();
 
+        setAudioSetupOpen(appState.audioSetupOpen, false);
         renderTiming();
         renderMeter(null);
         renderPeers([], "");
@@ -5158,6 +5342,10 @@
 
         elements.metronomeToggle.addEventListener("click", function () {
           requestMetronomeToggle();
+        });
+
+        elements.audioSetupToggle.addEventListener("click", function () {
+          setAudioSetupOpen(!appState.audioSetupOpen, true);
         });
 
         elements.cameraToggle.addEventListener("click", function () {
@@ -5262,6 +5450,7 @@
         });
 
         document.getElementById("settingsButton").addEventListener("click", function () {
+          setAudioSetupOpen(true, true);
           elements.audioHardwareRack.scrollIntoView({ behavior: "smooth", block: "nearest" });
           bridge.send("hardware.refresh", {});
           if (!elements.audioDriver.disabled) {
