@@ -641,6 +641,14 @@ juce::var CompanionEngine::getState()
     roomObject.setProperty ("peerId", peerId);
     roomObject.setProperty ("peerCount", static_cast<juce::int64> (roomPeers.size()));
 
+#if NINJAM_HAS_OPUS_CODEC
+    std::unordered_map<std::string, RemotePeerIntervalMeter> peerIntervalMeters;
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        peerIntervalMeters = remotePeerIntervalMeters;
+    }
+#endif
+
     juce::Array<juce::var> peers;
     peers.ensureStorageAllocated (static_cast<int> (roomPeers.size()));
     for (const auto& peer : roomPeers)
@@ -651,6 +659,21 @@ juce::var CompanionEngine::getState()
         peerObject.setProperty ("displayName", peer.displayName);
         peerObject.setProperty ("self", peer.id == peerId);
         peerObject.setProperty ("host", peer.id == hostPeerId);
+#if NINJAM_HAS_OPUS_CODEC
+        const auto meter = peerIntervalMeters.find (peer.id.toStdString());
+        peerObject.setProperty ("intervalPeak", meter != peerIntervalMeters.end()
+                                                     ? meter->second.peak : 0.0f);
+        peerObject.setProperty ("releasedAudioIntervals",
+                                static_cast<juce::int64> (meter != peerIntervalMeters.end()
+                                                               ? meter->second.releasedIntervals : 0));
+        peerObject.setProperty ("lastReleasedInterval",
+                                static_cast<juce::int64> (meter != peerIntervalMeters.end()
+                                                               ? meter->second.lastIntervalId : 0));
+#else
+        peerObject.setProperty ("intervalPeak", 0.0f);
+        peerObject.setProperty ("releasedAudioIntervals", 0);
+        peerObject.setProperty ("lastReleasedInterval", 0);
+#endif
         peers.add (peerState);
     }
     roomObject.setProperty ("peers", juce::var { peers });
@@ -1030,6 +1053,12 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     signalingUrl = requestedSignalingUrl;
     hostPeerId.clear();
     roomPeers.clear();
+#if NINJAM_HAS_OPUS_CODEC
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        remotePeerIntervalMeters.clear();
+    }
+#endif
     roomClock = proposedClock;
     pendingTimingChange.reset();
     hasServerClockOffset = false;
@@ -1064,6 +1093,12 @@ juce::var CompanionEngine::handleRoomLeave()
     roomId.clear();
     hostPeerId.clear();
     roomPeers.clear();
+#if NINJAM_HAS_OPUS_CODEC
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        remotePeerIntervalMeters.clear();
+    }
+#endif
     pendingTimingChange.reset();
     roomJoinRequested = false;
     hasAuthoritativeRoomClock = false;
@@ -1987,6 +2022,12 @@ void CompanionEngine::removeRoomPeer (const juce::String& id)
                                          return candidate.id == id;
                                      }),
                      roomPeers.end());
+#if NINJAM_HAS_OPUS_CODEC
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        remotePeerIntervalMeters.erase (id.toStdString());
+    }
+#endif
 }
 
 void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransport::Event& event)
@@ -2527,6 +2568,10 @@ void CompanionEngine::stopMediaWorker()
     mediaWorker.reset();
     mediaWorkerScheduledRevision = 0;
     lastQueuedRemoteAudioBoundaryMicros = 0;
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        remotePeerIntervalMeters.clear();
+    }
     remoteVideoPresenter.clearSnapshot();
     audio.clearRemotePlayout();
 }
@@ -2781,16 +2826,29 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
     // mix later without changing the audio callback.
     std::vector<float> left (frames, 0.0f);
     std::vector<float> right (frames, 0.0f);
+    struct IntervalPeak
+    {
+        std::string peerId;
+        float peak = 0.0f;
+    };
+    std::vector<IntervalPeak> sourcePeaks;
+    sourcePeaks.reserve (plan.sources.size());
     const auto gain = 1.0f / static_cast<float> (plan.sources.size());
     for (const auto& source : plan.sources)
     {
+        auto peak = 0.0f;
         for (std::size_t frame = 0; frame < frames; ++frame)
         {
             const auto sourceOffset = frame * source.channels;
-            left[frame] += source.interleavedPcm[sourceOffset] * gain;
-            right[frame] += source.interleavedPcm[source.channels == 1 ? sourceOffset
-                                                                       : sourceOffset + 1] * gain;
+            const auto leftSample = source.interleavedPcm[sourceOffset];
+            const auto rightSample = source.interleavedPcm[source.channels == 1 ? sourceOffset
+                                                                                  : sourceOffset + 1];
+            peak = juce::jmax (peak, std::abs (leftSample));
+            peak = juce::jmax (peak, std::abs (rightSample));
+            left[frame] += leftSample * gain;
+            right[frame] += rightSample * gain;
         }
+        sourcePeaks.push_back ({ source.peerId, peak });
     }
 
     const auto now = roomNowMicros();
@@ -2835,6 +2893,19 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
     }
 
     lastQueuedRemoteAudioBoundaryMicros = plan.playoutBoundaryRoomMicros;
+    {
+        const std::lock_guard lock { remotePeerIntervalMetersMutex };
+        for (const auto& source : sourcePeaks)
+        {
+            if (source.peerId.empty())
+                continue;
+
+            auto& meter = remotePeerIntervalMeters[source.peerId];
+            meter.peak = source.peak;
+            ++meter.releasedIntervals;
+            meter.lastIntervalId = plan.intervalId;
+        }
+    }
 }
 
 #endif // NINJAM_HAS_OPUS_CODEC

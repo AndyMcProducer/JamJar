@@ -3359,6 +3359,20 @@
           videoInterval: null,
           audioSignature: "",
           audioStatus: null,
+          media: {
+            available: false,
+            running: false,
+            captureFormatAccepted: false,
+            outboundAudioIntervals: 0,
+            receivedAudioIntervals: 0,
+            releasedAudioIntervals: 0,
+            lastError: "",
+            detail: ""
+          },
+          roomPeers: [],
+          selfPeerId: "",
+          peerConnectionCount: 0,
+          readyDataChannelPeerCount: 0,
           audioCatalog: null,
           audioConfigPending: false,
           audioHardwareError: "",
@@ -5623,14 +5637,54 @@
             var levelHeader = document.createElement("div");
             levelHeader.className = "peer-level-header";
             var levelLabel = document.createElement("strong");
-            levelLabel.textContent = "NO PER-PEER METER";
+            var released = Number(peer.releasedAudioIntervals);
+            released = Number.isFinite(released) && released > 0 ? Math.floor(released) : 0;
+            var peak = Number(peer.intervalPeak);
+            peak = Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
+            var media = appState.media || {};
+            var outbound = Number(media.outboundAudioIntervals);
+            var received = Number(media.receivedAudioIntervals);
+            var workerRunning = media.running === true;
+            var captureAccepted = media.captureFormatAccepted === true;
+            var channelReady = Number(appState.readyDataChannelPeerCount) > 0;
+            var levelText = "MEDIA OFFLINE";
+            var stateText = "START AUDIO ENGINE";
+            var levelPercent = 0;
+
+            if (released > 0) {
+              var decibels = peak > 0.00001 ? 20 * Math.log(peak) / Math.LN10 : -Infinity;
+              levelText = "INTERVAL PEAK / TAKE " + released;
+              stateText = Number.isFinite(decibels) ? decibels.toFixed(1) + " dB" : "SILENT TAKE";
+              levelPercent = Number.isFinite(decibels)
+                ? Math.max(0, Math.min(100, ((decibels + 60) / 60) * 100)) : 0;
+            } else if (!workerRunning) {
+              levelText = "MEDIA OFFLINE";
+              stateText = captureAccepted ? "WORKER WAITING" : "SELECT 48 kHz";
+            } else if (!captureAccepted) {
+              levelText = "CAPTURE FORMAT";
+              stateText = "SELECT 48 kHz";
+            } else if (!channelReady) {
+              levelText = "DATA CHANNEL";
+              stateText = "NEGOTIATING";
+            } else if (Number.isFinite(received) && received > 0) {
+              levelText = "REMOTE TAKE RECEIVED";
+              stateText = "ALIGNING N+2";
+            } else if (!Number.isFinite(outbound) || outbound === 0) {
+              levelText = "LOCAL TAKE";
+              stateText = "CAPTURING";
+            } else {
+              levelText = "REMOTE TAKE";
+              stateText = "AWAITING INTERVAL";
+            }
+
+            levelLabel.textContent = levelText;
             levelHeader.appendChild(levelLabel);
             var levelTrack = document.createElement("div");
             levelTrack.className = "level-track small-level";
-            levelTrack.setAttribute("aria-label", "Per-peer meter not available");
+            levelTrack.setAttribute("aria-label", levelText + ": " + stateText);
             var levelFill = document.createElement("span");
             levelFill.className = "level-fill";
-            levelFill.style.width = "0%";
+            levelFill.style.width = levelPercent.toFixed(1) + "%";
             levelTrack.appendChild(levelFill);
             level.appendChild(levelHeader);
             level.appendChild(levelTrack);
@@ -5639,7 +5693,7 @@
             controls.className = "peer-controls";
             var unavailable = document.createElement("span");
             unavailable.className = "peer-gain-value";
-            unavailable.textContent = "MIX PENDING";
+            unavailable.textContent = stateText;
             controls.appendChild(unavailable);
 
             card.appendChild(camera);
@@ -5648,6 +5702,21 @@
             card.appendChild(controls);
             elements.peerList.appendChild(card);
           });
+        }
+
+        function applyMediaState(payload) {
+          payload = payload || {};
+          appState.media = {
+            available: payload.available === true,
+            running: payload.running === true,
+            captureFormatAccepted: payload.captureFormatAccepted === true,
+            outboundAudioIntervals: Number(payload.outboundAudioIntervals) || 0,
+            receivedAudioIntervals: Number(payload.receivedAudioIntervals) || 0,
+            releasedAudioIntervals: Number(payload.releasedAudioIntervals) || 0,
+            lastError: typeof payload.lastError === "string" ? payload.lastError : "",
+            detail: typeof payload.detail === "string" ? payload.detail : ""
+          };
+          renderPeers(appState.roomPeers, appState.selfPeerId);
         }
 
         function renderAudio(payload) {
@@ -6113,6 +6182,8 @@
               }
               setConnectionState(connected, joinRequested, "native");
               var peers = Array.isArray(payload.peers) ? payload.peers : [];
+              appState.roomPeers = peers;
+              appState.selfPeerId = typeof payload.peerId === "string" ? payload.peerId : "";
               var remoteCount = peers.filter(function (peer) {
                 return peer && !peer.self && peer.id !== payload.peerId;
               }).length;
@@ -6120,6 +6191,10 @@
               if (!Number.isFinite(totalCount) || totalCount < 0) { totalCount = peers.length; }
               var peerConnectionCount = Number(payload.peerConnectionCount);
               var readyDataChannelPeerCount = Number(payload.readyDataChannelPeerCount);
+              appState.peerConnectionCount = Number.isFinite(peerConnectionCount) && peerConnectionCount >= 0
+                ? peerConnectionCount : 0;
+              appState.readyDataChannelPeerCount = Number.isFinite(readyDataChannelPeerCount)
+                && readyDataChannelPeerCount >= 0 ? readyDataChannelPeerCount : 0;
               elements.peerCount.textContent = connected
                 ? String(totalCount) + " TOTAL / " + String(remoteCount) + " REMOTE"
                 : "—";
@@ -6131,6 +6206,8 @@
                   : (channelReady ? "P2P PARTIAL" : "NEGOTIATING")))
                 : (joinRequested ? "CONNECTING" : "WAITING");
               renderPeers(peers, payload.peerId);
+            } else if (type === "media") {
+              applyMediaState(payload);
             } else if (type === "roomTiming" || type === "timing") {
               if (!appState.joined) { return; }
               if (typeof payload.tempo === "number") { appState.tempo = payload.tempo; }

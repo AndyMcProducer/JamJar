@@ -20,6 +20,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ninjam
@@ -260,6 +261,18 @@ private:
     std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
     std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
     video::RemoteVideoPresenter remoteVideoPresenter;
+    // The interval worker admits decoded sources to the native output FIFO on
+    // its own thread, while getState() reads the result from the message/UI
+    // thread. These are deliberately interval peaks, not a browser-derived
+    // approximation of the real-time output meter.
+    struct RemotePeerIntervalMeter
+    {
+        float peak = 0.0f;
+        std::uint64_t releasedIntervals = 0;
+        std::uint64_t lastIntervalId = 0;
+    };
+    mutable std::mutex remotePeerIntervalMetersMutex;
+    std::unordered_map<std::string, RemotePeerIntervalMeter> remotePeerIntervalMeters;
     // Cached from the non-activating native device catalogue so a persisted
     // symbolic link can be restored only when it still exists.
     std::vector<video::MediaFoundationCameraDevice> cameraHardwareDevices;
