@@ -5076,10 +5076,20 @@
             ? "Stop synchronized camera capture" : "Start synchronized camera capture");
           var canStopCamera = appState.cameraRunning || appState.cameraRequested;
           var selectedFormat = selectedCameraFormat();
-          var canStartCamera = !!selected && !!selectedFormat &&
+          var needsCapabilityProbe = !!selected &&
+            (appState.cameraFormat.capabilitiesCameraSymbolicLink !== selected ||
+             (!appState.cameraFormat.capabilitiesLoading &&
+              !appState.cameraFormat.modes.length &&
+              !appState.cameraFormat.capabilitiesError));
+          // A restored camera/format deliberately does not enumerate modes at
+          // launch. Keep Start usable outside the collapsed setup drawer: its
+          // explicit click is the privacy-respecting point at which we probe
+          // native modes, then continue with the same Start request.
+          var canStartCamera = !!selected &&
             !appState.cameraFormat.capabilitiesLoading &&
             !appState.cameraFormat.capabilitiesError &&
-            !cameraIntervalRestriction(selectedFormat);
+            (needsCapabilityProbe ||
+             (!!selectedFormat && !cameraIntervalRestriction(selectedFormat)));
           elements.cameraToggle.disabled = appState.cameraPending
             || (!canStopCamera && !canStartCamera);
           elements.cameraToggle.textContent = appState.cameraPending
