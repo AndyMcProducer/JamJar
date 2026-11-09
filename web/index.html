@@ -5516,9 +5516,15 @@
         }
 
         function setConnectionState(joined, joinRequested, source) {
-          var changed = appState.joined !== !!joined || appState.joinRequested !== !!joinRequested;
-          appState.joined = !!joined;
-          appState.joinRequested = !!joinRequested && !appState.joined;
+          var normalizedJoined = !!joined;
+          // A connected native room can still report that its original join
+          // request exists. Compare/render the normalized UI state instead,
+          // otherwise every periodic room event looks like a new connection.
+          var normalizedJoinRequested = !!joinRequested && !normalizedJoined;
+          var changed = appState.joined !== normalizedJoined
+            || appState.joinRequested !== normalizedJoinRequested;
+          appState.joined = normalizedJoined;
+          appState.joinRequested = normalizedJoinRequested;
           var status = appState.joined ? "JOINED" : (appState.joinRequested ? "CONNECTING" : "OFFLINE");
           var roomMode = appState.joined ? "joined" : (appState.joinRequested ? "connecting" : "offline");
           elements.joinButton.textContent = appState.joined ? "Leave" : (appState.joinRequested ? "Cancel" : "Join");

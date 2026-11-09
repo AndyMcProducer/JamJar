@@ -1033,10 +1033,12 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     }
 
     // A new connection has no authoritative clock until its validated welcome
-    // snapshot arrives. Mute immediately rather than carrying a prior room's
-    // click through signalling reconnection.
+    // snapshot arrives. Arm the click now, but keep it silent until that
+    // snapshot makes the BPM/BPI epoch authoritative. This starts the
+    // metronome on the first shared beat rather than making a newly created
+    // room wait for an extra manual toggle.
     hasAuthoritativeRoomClock = false;
-    metronomeEnabled = false;
+    metronomeEnabled = true;
     syncMetronomeClock();
 
 #if NINJAM_HAS_OPUS_CODEC
