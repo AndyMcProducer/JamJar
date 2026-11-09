@@ -101,12 +101,12 @@ juce::DynamicObject& objectFor (juce::var& value)
     return *value.getDynamicObject();
 }
 
-std::int64_t roomNowMicros() noexcept
+std::int64_t wallClockNowMicros() noexcept
 {
     return static_cast<std::int64_t> (juce::Time::getCurrentTime().toMilliseconds()) * 1'000;
 }
 
-std::int64_t roomNowMilliseconds() noexcept
+std::int64_t wallClockNowMilliseconds() noexcept
 {
     return static_cast<std::int64_t> (juce::Time::getCurrentTime().toMilliseconds());
 }
@@ -635,7 +635,8 @@ juce::var CompanionEngine::getState()
     roomObject.setProperty ("joinRequested", roomJoinRequested);
     roomObject.setProperty ("connected", nativeTransportStatus.joined);
     roomObject.setProperty ("clockState", nativeTransportStatus.joined
-                                ? (hasServerClockOffset ? "synchronized" : "authoritative-clock")
+                                ? (hasServerClockOffset.load (std::memory_order_acquire)
+                                       ? "synchronized" : "authoritative-clock")
                                 : (nativeTransportStatus.signalingOpen ? "joining" : "not-started"));
     roomObject.setProperty ("hostPeerId", hostPeerId);
     roomObject.setProperty ("peerId", peerId);
@@ -976,7 +977,7 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     // An initial timing proposal matters only if this creates the room. The
     // server ignores it when joining an existing room and responds with that
     // room's authoritative BPM/BPI/epoch instead.
-    const auto startEpochMs = roomNowMilliseconds() + 10'000;
+    const auto startEpochMs = wallClockNowMilliseconds() + 10'000;
     RoomIntervalClock proposedClock;
     proposedClock.roomEpochMicros = startEpochMs * 1'000;
     proposedClock.bpm = roomClock.isValid() ? roomClock.bpm : 120.0;
@@ -1065,8 +1066,8 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 #endif
     roomClock = proposedClock;
     pendingTimingChange.reset();
-    hasServerClockOffset = false;
-    serverClockOffsetMicros = 0;
+    hasServerClockOffset.store (false, std::memory_order_release);
+    serverClockOffsetMicros.store (0, std::memory_order_release);
     lastNetworkError.clear();
     lastNetworkDetail = "Opening native signalling connection…";
 
@@ -1801,31 +1802,29 @@ void CompanionEngine::pollTransportEvents()
 
 void CompanionEngine::updateServerClockOffset (const juce::DynamicObject& message)
 {
-    // Every room clock retained by the media worker and camera bridge must
-    // live in one immutable local-time domain. A receive-time estimate is
-    // deliberately coarse, but replacing it later would silently move the
-    // UI clock while the already-configured codecs kept the old epoch. Freeze
-    // this room-session offset until a future protocol revision carries an
-    // explicit, shared clock correction.
-    if (hasServerClockOffset)
+    // Keep every RoomIntervalClock in the signalling server's time domain.
+    // Converting the shared epoch to an independently estimated local epoch
+    // on each peer makes an exact manifest-boundary check fail by a few ms.
+    // The frozen offset is instead applied only when asking "what time is it
+    // now?", leaving serialized room epochs and boundaries byte-identical.
+    if (hasServerClockOffset.load (std::memory_order_acquire))
         return;
 
     const auto serverNowMs = positiveIntegerProperty (message, "serverNowMs");
     if (! serverNowMs.has_value())
         return;
 
-    const auto localNowMs = roomNowMilliseconds();
+    const auto localNowMs = wallClockNowMilliseconds();
     if (*serverNowMs > static_cast<std::int64_t> (std::numeric_limits<std::int64_t>::max() / 1'000)
         || localNowMs > static_cast<std::int64_t> (std::numeric_limits<std::int64_t>::max() / 1'000))
         return;
 
-    // The server timestamp arrives over a reliable control connection. This
-    // first implementation uses the receive-time estimate; the later NTP
-    // ping refinement can replace it without changing interval IDs or BPM/BPI
-    // semantics. The only purpose here is converting server epochMs into the
-    // local wall-clock domain used by RoomIntervalClock.
-    serverClockOffsetMicros = (*serverNowMs - localNowMs) * 1'000;
-    hasServerClockOffset = true;
+    // The receive-time estimate is deliberately frozen while a room is
+    // active: refining it mid-session would move capture/planned-output time
+    // beneath already-configured codec state.
+    serverClockOffsetMicros.store ((*serverNowMs - localNowMs) * 1'000,
+                                   std::memory_order_release);
+    hasServerClockOffset.store (true, std::memory_order_release);
 }
 
 std::optional<RoomIntervalClock> CompanionEngine::parseRoomClock (
@@ -1845,22 +1844,10 @@ std::optional<RoomIntervalClock> CompanionEngine::parseRoomClock (
     }
 
     const auto serverEpochMicros = *epochMs * 1'000;
-    std::int64_t localEpochMicros = serverEpochMicros;
-    if (hasServerClockOffset)
-    {
-        if ((serverClockOffsetMicros > 0 && serverEpochMicros < serverClockOffsetMicros)
-            || (serverClockOffsetMicros < 0
-                && serverEpochMicros > std::numeric_limits<std::int64_t>::max() + serverClockOffsetMicros))
-        {
-            return std::nullopt;
-        }
-
-        localEpochMicros = serverEpochMicros - serverClockOffsetMicros;
-    }
 
     RoomIntervalClock clock;
     clock.firstIntervalId = *firstInterval;
-    clock.roomEpochMicros = localEpochMicros;
+    clock.roomEpochMicros = serverEpochMicros;
     clock.bpm = *bpm;
     clock.beatsPerInterval = static_cast<std::uint32_t> (*bpi);
     clock.revision = *revision;
@@ -2355,6 +2342,20 @@ bool CompanionEngine::isValidRoomId (const juce::String& value)
     return isNetworkIdentifier (value);
 }
 
+std::int64_t CompanionEngine::roomNowMicros() const noexcept
+{
+    const auto localNow = wallClockNowMicros();
+    if (! hasServerClockOffset.load (std::memory_order_acquire))
+        return localNow;
+
+    const auto offset = serverClockOffsetMicros.load (std::memory_order_acquire);
+    if (offset > 0 && localNow > std::numeric_limits<std::int64_t>::max() - offset)
+        return std::numeric_limits<std::int64_t>::max();
+    if (offset < 0 && localNow < std::numeric_limits<std::int64_t>::min() - offset)
+        return std::numeric_limits<std::int64_t>::min();
+    return localNow + offset;
+}
+
 std::uint64_t CompanionEngine::currentIntervalId() const noexcept
 {
     return roomClock.intervalIdAtMicros (roomNowMicros());
@@ -2449,7 +2450,7 @@ bool CompanionEngine::startMediaWorker()
     settings.playoutRequirements.requireVideo = false;
     settings.playoutDelayIntervals = 2;
     settings.playoutPreparationLookaheadMicros = 4'000'000;
-    settings.roomNowMicros = [] { return roomNowMicros(); };
+    settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.monotonicNowMicros = [] { return monotonicNowMicros(); };
 
     settings.callbacks.sendIntervalWire = [this] (std::span<const std::uint8_t> wire,
@@ -2601,7 +2602,7 @@ bool CompanionEngine::startCameraPreflight (
     video::CameraIntervalBridgeSettings settings;
     settings.capture = requestedSettings;
     settings.initialClock = preflightClock;
-    settings.roomNowMicros = [] { return roomNowMicros(); };
+    settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.callbacks.submitAccessUnit = [] (media::H264CaptureAccessUnit&&,
                                               std::string*)
     {
@@ -2649,7 +2650,7 @@ bool CompanionEngine::startCameraBridge (
     video::CameraIntervalBridgeSettings settings;
     settings.capture = requestedSettings;
     settings.initialClock = roomClock;
-    settings.roomNowMicros = [] { return roomNowMicros(); };
+    settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.callbacks.submitAccessUnit = [this] (media::H264CaptureAccessUnit&& accessUnit,
                                                   std::string* reason)
     {

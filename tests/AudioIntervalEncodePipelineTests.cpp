@@ -89,6 +89,14 @@ int main()
         return 1;
     }
 
+    if (! expect (validateManifestAgainstRoomClock (decodedManifest, settings.assembler.clock,
+                                                    12'000'000, 240, &reason),
+                 "encoded manifest is accepted by a peer using the canonical room clock"))
+    {
+        std::cerr << reason << '\n';
+        return 1;
+    }
+
     AudioIntervalPayloadView payload;
     const auto expectedPackets = static_cast<std::uint32_t> (
         (sampleCount + opusSamplesPerFrame - 1) / opusSamplesPerFrame);

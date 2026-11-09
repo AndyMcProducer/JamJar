@@ -161,6 +161,11 @@ private:
     static juce::String stringProperty (const juce::var& object, const char* name);
     static double numberProperty (const juce::var& object, const char* name, double fallback);
     static bool isValidRoomId (const juce::String& roomId);
+    // RoomIntervalClock is stored in the signalling server's time domain so
+    // every peer serializes exactly the same epoch/boundaries in manifests.
+    // This maps the local wall clock into that domain using the frozen
+    // receive-time server offset established before media starts.
+    [[nodiscard]] std::int64_t roomNowMicros() const noexcept;
     std::uint64_t currentIntervalId() const noexcept;
     void applyDueTimingChange();
     void syncMetronomeClock();
@@ -239,8 +244,8 @@ private:
         RoomIntervalClock clock;
     };
     std::optional<AppliedMetronomeClock> appliedMetronomeClock;
-    std::int64_t serverClockOffsetMicros = 0;
-    bool hasServerClockOffset = false;
+    std::atomic<std::int64_t> serverClockOffsetMicros { 0 };
+    std::atomic<bool> hasServerClockOffset { false };
     bool roomJoinRequested = false;
 
     // A single owned snapshot prevents the native renderer from retaining a
