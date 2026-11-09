@@ -529,6 +529,101 @@
         to { opacity: 1; transform: translateY(0); }
       }
 
+      /* Camera selection and format are configured before a take, then need
+         to get out of the way. Mirror the Audio Setup rack disclosure so the
+         two native hardware modules read as one deliberate console system. */
+      .camera-setup-toggle {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        width: 100%;
+        min-height: 29px;
+        margin: 0;
+        padding: 2px 0;
+        border: 0;
+        border-bottom: 1px solid transparent;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        text-align: left;
+        transition: border-color 140ms ease, background-color 140ms ease;
+      }
+
+      .camera-setup-toggle:hover {
+        border-bottom-color: rgba(102, 224, 212, 0.45);
+        background: rgba(102, 224, 212, 0.035);
+      }
+
+      .camera-setup-toggle:focus-visible {
+        outline: 1px solid var(--lime);
+        outline-offset: 3px;
+        border-bottom-color: var(--lime);
+      }
+
+      .camera-setup-toggle-main,
+      .camera-setup-toggle-end {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+      }
+
+      .camera-setup-toggle-main { gap: 8px; }
+      .camera-setup-toggle-end { gap: 9px; justify-content: flex-end; }
+
+      .camera-setup-toggle .field-label {
+        margin: 0;
+        color: var(--text);
+      }
+
+      .camera-setup-summary {
+        min-width: 0;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .camera-setup-chevron {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 13px;
+        color: var(--lime);
+        font-family: var(--mono);
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1;
+        transform: translateY(-1px);
+        transition: transform 160ms ease, color 140ms ease;
+      }
+
+      .camera-device[data-camera-setup-open="true"] .camera-setup-chevron {
+        transform: translateY(1px) rotate(180deg);
+      }
+
+      .camera-device[data-camera-setup-open="true"] .camera-setup-toggle {
+        border-bottom-color: rgba(102, 224, 212, 0.23);
+      }
+
+      .camera-setup-body {
+        display: grid;
+        gap: 10px;
+        padding-top: 1px;
+        animation: camera-setup-reveal 160ms ease-out both;
+      }
+
+      .camera-setup-body[hidden] { display: none; }
+
+      @keyframes camera-setup-reveal {
+        from { opacity: 0; transform: translateY(-3px); }
+        to { opacity: 1; transform: translateY(0); }
+      }
+
       .hardware-state {
         min-width: 0;
         color: var(--dim);
@@ -2337,8 +2432,10 @@
         .input-section,
         .camera-device { padding-top: 10px; }
         .hardware-rack { gap: 7px; }
-        .audio-setup-body { gap: 7px; }
-        .audio-setup-toggle { min-height: 25px; }
+        .audio-setup-body,
+        .camera-setup-body { gap: 7px; }
+        .audio-setup-toggle,
+        .camera-setup-toggle { min-height: 25px; }
         .hardware-grid { gap: 6px; }
         .hardware-field .field-label { margin-bottom: 4px; }
         .device-select,
@@ -2553,9 +2650,12 @@
         .header-join-button { min-width: 48px; padding: 0 7px; }
         .connection-pill { display: none; }
         .input-section { grid-template-columns: minmax(0, 1fr) auto; }
-        .audio-setup-toggle-main { gap: 6px; }
-        .audio-setup-toggle-end { gap: 6px; }
-        .audio-setup-summary { max-width: 74px; }
+        .audio-setup-toggle-main,
+        .camera-setup-toggle-main { gap: 6px; }
+        .audio-setup-toggle-end,
+        .camera-setup-toggle-end { gap: 6px; }
+        .audio-setup-summary,
+        .camera-setup-summary { max-width: 74px; }
         .hardware-grid.is-paired { grid-template-columns: 1fr; }
         .camera-controls { grid-template-columns: 1fr; }
         .camera-controls .device-action { width: 100%; }
@@ -2703,44 +2803,53 @@
               </div>
             </div>
 
-            <section class="camera-device hardware-rack" id="cameraHardwareRack" aria-labelledby="cameraHardwareLabel">
-              <div class="hardware-heading">
-                <span class="field-label" id="cameraHardwareLabel">Camera capture</span>
-                <strong class="hardware-state" id="cameraHardwareState">AWAITING NATIVE</strong>
-              </div>
-              <div class="camera-controls">
-                <div class="hardware-field">
-                  <label class="field-label" for="cameraDevice">Camera</label>
-                  <select class="device-select" id="cameraDevice" disabled>
-                    <option value="" selected>Awaiting native cameras</option>
-                  </select>
-                </div>
-                <button class="device-action" id="cameraToggle" type="button" aria-pressed="false" disabled>Start</button>
-              </div>
+            <section class="camera-device hardware-rack" id="cameraHardwareRack" aria-labelledby="cameraHardwareLabel" data-camera-setup-open="false">
+              <button class="camera-setup-toggle" id="cameraSetupToggle" type="button" aria-expanded="false" aria-controls="cameraSetupBody" aria-label="Expand camera setup">
+                <span class="camera-setup-toggle-main">
+                  <span class="field-label" id="cameraHardwareLabel">Camera setup</span>
+                  <span class="camera-setup-summary" id="cameraSetupSummary">AWAITING NATIVE</span>
+                </span>
+                <span class="camera-setup-toggle-end">
+                  <strong class="hardware-state" id="cameraHardwareState">AWAITING NATIVE</strong>
+                  <span class="camera-setup-chevron" aria-hidden="true">⌄</span>
+                </span>
+              </button>
 
-              <div class="camera-format-rack" aria-labelledby="cameraFormatLabel">
-                <div class="camera-format-heading">
-                  <span class="field-label" id="cameraFormatLabel">Video format</span>
-                  <strong class="camera-format-state" id="cameraFormatState">SET BEFORE START</strong>
-                </div>
-                <div class="camera-format-controls">
+              <div class="camera-setup-body" id="cameraSetupBody" hidden>
+                <div class="camera-controls">
                   <div class="hardware-field">
-                    <label class="field-label" for="cameraResolution">Resolution</label>
-                    <select class="device-select" id="cameraResolution" disabled>
-                      <option value="">Choose camera first</option>
+                    <label class="field-label" for="cameraDevice">Camera</label>
+                    <select class="device-select" id="cameraDevice" disabled>
+                      <option value="" selected>Awaiting native cameras</option>
                     </select>
                   </div>
-                  <div class="hardware-field">
-                    <label class="field-label" for="cameraFrameRate">FPS</label>
-                    <select class="device-select" id="cameraFrameRate" disabled>
-                      <option value="">Choose resolution first</option>
-                    </select>
-                  </div>
+                  <button class="device-action" id="cameraToggle" type="button" aria-pressed="false" disabled>Start</button>
                 </div>
-                <p class="camera-format-note" id="cameraFormatDetail" aria-live="polite">Choose a camera to read its native capture modes.</p>
-              </div>
 
-              <p class="device-note" id="cameraHardwareDetail" aria-live="polite">Choose a native camera before starting capture.</p>
+                <div class="camera-format-rack" aria-labelledby="cameraFormatLabel">
+                  <div class="camera-format-heading">
+                    <span class="field-label" id="cameraFormatLabel">Video format</span>
+                    <strong class="camera-format-state" id="cameraFormatState">SET BEFORE START</strong>
+                  </div>
+                  <div class="camera-format-controls">
+                    <div class="hardware-field">
+                      <label class="field-label" for="cameraResolution">Resolution</label>
+                      <select class="device-select" id="cameraResolution" disabled>
+                        <option value="">Choose camera first</option>
+                      </select>
+                    </div>
+                    <div class="hardware-field">
+                      <label class="field-label" for="cameraFrameRate">FPS</label>
+                      <select class="device-select" id="cameraFrameRate" disabled>
+                        <option value="">Choose resolution first</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p class="camera-format-note" id="cameraFormatDetail" aria-live="polite">Choose a camera to read its native capture modes.</p>
+                </div>
+
+                <p class="device-note" id="cameraHardwareDetail" aria-live="polite">Choose a native camera before starting capture.</p>
+              </div>
             </section>
 
             <section class="local-preview" id="localPreview" aria-labelledby="localPreviewLabel" data-preview-state="off">
@@ -2932,10 +3041,21 @@
         "use strict";
 
         var audioSetupStorageKey = "jamjar.audioSetupExpanded";
+        var cameraSetupStorageKey = "jamjar.cameraSetupExpanded";
 
         function readPersistedAudioSetupOpen() {
           try {
             return window.localStorage.getItem(audioSetupStorageKey) === "true";
+          } catch (error) {
+            // WebView profiles can be configured without persistent storage.
+            // The in-memory default remains collapsed in that case.
+            return false;
+          }
+        }
+
+        function readPersistedCameraSetupOpen() {
+          try {
+            return window.localStorage.getItem(cameraSetupStorageKey) === "true";
           } catch (error) {
             // WebView profiles can be configured without persistent storage.
             // The in-memory default remains collapsed in that case.
@@ -2970,6 +3090,7 @@
           audioHardwareError: "",
           audioRequestSequence: 0,
           audioSetupOpen: readPersistedAudioSetupOpen(),
+          cameraSetupOpen: readPersistedCameraSetupOpen(),
           cameraDevices: [],
           cameraSelectedSymbolicLink: "",
           cameraRequested: false,
@@ -3043,6 +3164,9 @@
           audioInputChannels: document.getElementById("audioInputChannels"),
           audioOutputChannels: document.getElementById("audioOutputChannels"),
           cameraHardwareRack: document.getElementById("cameraHardwareRack"),
+          cameraSetupToggle: document.getElementById("cameraSetupToggle"),
+          cameraSetupBody: document.getElementById("cameraSetupBody"),
+          cameraSetupSummary: document.getElementById("cameraSetupSummary"),
           cameraHardwareState: document.getElementById("cameraHardwareState"),
           cameraHardwareDetail: document.getElementById("cameraHardwareDetail"),
           cameraDevice: document.getElementById("cameraDevice"),
@@ -3418,6 +3542,69 @@
 
           elements.audioSetupSummary.textContent = summary;
           elements.audioSetupSummary.title = summary;
+        }
+
+        function setCameraSetupOpen(open, persist) {
+          var expanded = open === true;
+          appState.cameraSetupOpen = expanded;
+          if (elements.cameraHardwareRack) {
+            elements.cameraHardwareRack.dataset.cameraSetupOpen = String(expanded);
+          }
+          if (elements.cameraSetupBody) {
+            elements.cameraSetupBody.hidden = !expanded;
+          }
+          if (elements.cameraSetupToggle) {
+            elements.cameraSetupToggle.setAttribute("aria-expanded", String(expanded));
+            elements.cameraSetupToggle.setAttribute("aria-label", expanded
+              ? "Collapse camera setup" : "Expand camera setup");
+          }
+          if (persist === true) {
+            try {
+              window.localStorage.setItem(cameraSetupStorageKey, String(expanded));
+            } catch (error) {
+              // The controls remain fully usable when the WebView profile has
+              // no writable local storage; persistence is only a convenience.
+            }
+          }
+        }
+
+        function renderCameraSetupSummary() {
+          if (!elements.cameraSetupSummary) { return; }
+          var options = cameraOptions();
+          var selected = nativeText(appState.cameraSelectedSymbolicLink);
+          var selectedLabel = "";
+          options.some(function (option) {
+            if (option.id !== selected) { return false; }
+            selectedLabel = nativeText(option.label) || selected;
+            return true;
+          });
+
+          var format = appState.cameraFormat;
+          var actual = cameraFormatReadout(format.width, format.height, format.frameRate);
+          var selectedFormat = selectedCameraFormat();
+          var selectedReadout = selectedFormat
+            ? cameraFormatReadout(selectedFormat.width, selectedFormat.height, selectedFormat.frameRate)
+            : "";
+          var cameraError = appState.cameraCaptureError || appState.cameraHardwareError;
+          var summary = "AWAITING NATIVE";
+
+          if (appState.cameraPending) {
+            summary = appState.cameraPendingTarget ? "STARTING — EXPAND" : "STOPPING — EXPAND";
+          } else if (cameraError) {
+            summary = "CAPTURE ERROR — EXPAND";
+          } else if (appState.cameraRunning) {
+            summary = selectedLabel || "CAMERA LIVE";
+            summary += " · " + (actual || selectedReadout || "LIVE");
+          } else if (appState.cameraRequested) {
+            summary = (selectedLabel || "CAMERA") + " · PREPARING";
+          } else if (selectedLabel) {
+            summary = selectedLabel + " · " + (selectedReadout || "MODE READY");
+          } else if (options.length) {
+            summary = "SELECT CAMERA";
+          }
+
+          elements.cameraSetupSummary.textContent = summary;
+          elements.cameraSetupSummary.title = summary;
         }
 
         function setNativeSelectOptions(element, options, selectedValue, emptyLabel, enabled) {
@@ -4362,6 +4549,7 @@
               || "Choose a native camera before starting synchronized capture.";
           }
           renderCameraFormat(captureActive);
+          renderCameraSetupSummary();
           updateLocalCameraSlate();
           renderLocalPreview();
         }
@@ -5289,6 +5477,7 @@
         installNativeEventReceiver();
 
         setAudioSetupOpen(appState.audioSetupOpen, false);
+        setCameraSetupOpen(appState.cameraSetupOpen, false);
         renderTiming();
         renderMeter(null);
         renderPeers([], "");
@@ -5346,6 +5535,10 @@
 
         elements.audioSetupToggle.addEventListener("click", function () {
           setAudioSetupOpen(!appState.audioSetupOpen, true);
+        });
+
+        elements.cameraSetupToggle.addEventListener("click", function () {
+          setCameraSetupOpen(!appState.cameraSetupOpen, true);
         });
 
         elements.cameraToggle.addEventListener("click", function () {
