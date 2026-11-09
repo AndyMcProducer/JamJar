@@ -318,11 +318,23 @@ void CompanionEngine::setNativeGpuPreviewAvailable (const bool available)
     const auto previouslyAvailable = nativeGpuPreviewAvailable.exchange (
         available, std::memory_order_acq_rel);
 
+    if (! available)
+        nativeGpuPreviewPresentationActive.store (false, std::memory_order_release);
+
     // Availability is established by Main before the user starts a camera.
     // If a D3D device is later torn down, immediately discard the raw frame
     // rather than leaving a stale image visible over the WebView fallback.
     if (! available && previouslyAvailable)
         clearNativeGpuPreview();
+}
+
+void CompanionEngine::setNativeGpuPreviewPresentationActive (const bool active)
+{
+    // A late present completion after D3D has been torn down must not cause
+    // the WebView to hide its JPEG safety image again.
+    const auto canPresent = nativeGpuPreviewAvailable.load (std::memory_order_acquire);
+    nativeGpuPreviewPresentationActive.store (active && canPresent,
+                                              std::memory_order_release);
 }
 
 std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>
@@ -674,7 +686,12 @@ juce::var CompanionEngine::getState()
     const auto remoteVideoStatus = remoteVideoPresenter.getStatus();
     const auto gpuPreview = getLatestNativeGpuPreviewFrame();
     const auto gpuPreviewAvailable = nativeGpuPreviewAvailable.load (std::memory_order_acquire);
-    const auto gpuPreviewActive = gpuPreviewAvailable && cameraStatus.gpuPreviewActive;
+    const auto gpuPreviewRouteActive = gpuPreviewAvailable && cameraStatus.gpuPreviewActive;
+    // Do not let the embedded UI cover its JPEG safety image with a native
+    // child HWND until the renderer has actually presented a raw camera frame.
+    // A configured D3D device or a queued mailbox snapshot is not enough.
+    const auto gpuPreviewActive = gpuPreviewRouteActive && gpuPreview != nullptr
+        && nativeGpuPreviewPresentationActive.load (std::memory_order_acquire);
     std::shared_ptr<const LocalCameraPreviewSnapshot> localPreview;
     {
         const std::lock_guard lock { localCameraPreviewMutex };
@@ -715,6 +732,12 @@ juce::var CompanionEngine::getState()
         videoObject.setProperty (
             "gpuPreviewDetail",
             "Native Direct3D preview is receiving bounded NV12 frames; camera interval H.264 remains separate.");
+    }
+    else if (gpuPreviewRouteActive && cameraStatus.running)
+    {
+        videoObject.setProperty (
+            "gpuPreviewDetail",
+            "Native Direct3D preview is waiting for its first camera frame; the JPEG safety preview remains visible.");
     }
     else if (gpuPreviewAvailable && cameraStatus.running && cameraStatus.previewFrameRate != 0)
     {

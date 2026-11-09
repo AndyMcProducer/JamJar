@@ -164,7 +164,7 @@ struct NativeGpuCameraPreview::Impl final
             {
                 PAINTSTRUCT paint {};
                 BeginPaint (hwnd, &paint);
-                self->render();
+                (void) self->render();
                 EndPaint (hwnd, &paint);
                 return 0;
             }
@@ -215,7 +215,10 @@ struct NativeGpuCameraPreview::Impl final
             return false;
         }
 
-        window = CreateWindowExW (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        // HTTRANSPARENT below already preserves click-through behaviour. Do
+        // not also use WS_EX_TRANSPARENT: that extended style can defer child
+        // painting behind WebView2 and leave the newly shown swap chain black.
+        window = CreateWindowExW (WS_EX_NOACTIVATE,
                                   implementationClassName,
                                   L"",
                                   WS_POPUP,
@@ -535,13 +538,13 @@ struct NativeGpuCameraPreview::Impl final
         return frame->nv12Bytes.size() == yBytes + yBytes / 2u;
     }
 
-    void render()
+    [[nodiscard]] bool render()
     {
         if (! hardwareAvailable || deviceLost || context == nullptr || renderTarget == nullptr)
-            return;
+            return false;
 
         if (! uploadLatestFrame())
-            return;
+            return false;
 
         const float black[] { 0.0f, 0.0f, 0.0f, 1.0f };
         context->ClearRenderTargetView (renderTarget.Get(), black);
@@ -551,7 +554,7 @@ struct NativeGpuCameraPreview::Impl final
         const auto outputWidth = static_cast<float> (targetWidth);
         const auto outputHeight = static_cast<float> (targetHeight);
         if (frameWidth <= 0.0f || frameHeight <= 0.0f || outputWidth <= 0.0f || outputHeight <= 0.0f)
-            return;
+            return false;
 
         const auto scale = std::min (outputWidth / frameWidth, outputHeight / frameHeight);
         const auto viewportWidth = std::max (1.0f, frameWidth * scale);
@@ -581,33 +584,32 @@ struct NativeGpuCameraPreview::Impl final
 
         ID3D11ShaderResourceView* clearViews[] { nullptr, nullptr };
         context->PSSetShaderResources (0, 2, clearViews);
-        // The component is driven by Main's 30 Hz message-thread timer. Do
-        // not wait for v-sync here: a delayed GPU must simply drop this
-        // presentation, leaving the newer mailbox snapshot for the next
-        // timer turn rather than stalling UI, camera, or interval work.
-        const auto presentResult = swapChain->Present (0, DXGI_PRESENT_DO_NOT_WAIT);
-        if (presentResult == DXGI_ERROR_WAS_STILL_DRAWING)
-            return;
+        // The component is driven at 30 Hz on JUCE's message thread. Let
+        // DXGI queue a normal v-synchronised present instead of refusing an
+        // initial child-window frame with DXGI_ERROR_WAS_STILL_DRAWING. That
+        // first refusal previously left a visible, black overlay despite a
+        // valid camera mailbox. At this modest cadence the short present is
+        // isolated from the camera and interval workers.
+        const auto presentResult = swapChain->Present (1, 0);
 
         if (FAILED (presentResult))
+        {
             handleRuntimeFailure ("GPU preview present", presentResult);
-    }
+            return false;
+        }
 
-    [[nodiscard]] static bool isDeviceLostResult (const HRESULT result) noexcept
-    {
-        return result == DXGI_ERROR_DEVICE_REMOVED
-            || result == DXGI_ERROR_DEVICE_RESET
-            || result == DXGI_ERROR_DEVICE_HUNG
-            || result == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+        return true;
     }
 
     void handleRuntimeFailure (const char* operation, const HRESULT result)
     {
         auto reason = hresultDetail (operation, result);
-        if (isDeviceLostResult (result))
-            markDeviceUnavailable (std::move (reason));
-        else
-            detail = std::move (reason);
+        // A renderer that cannot resize, create its planes, or present is no
+        // longer a usable preview path even when DXGI does not classify the
+        // HRESULT as a device-lost code. Mark it unavailable so Main removes
+        // the opaque child overlay and lets the concurrent JPEG safety image
+        // show instead of retaining a black rectangle.
+        markDeviceUnavailable (std::move (reason));
     }
 
     void markDeviceUnavailable (juce::String reason)
@@ -695,10 +697,11 @@ juce::String NativeGpuCameraPreview::getDetail() const
     return impl != nullptr ? impl->detail : "GPU preview renderer is unavailable.";
 }
 
-void NativeGpuCameraPreview::submitFrame (std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> frame)
+bool NativeGpuCameraPreview::submitFrame (
+    std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> frame)
 {
     if (impl == nullptr || ! isHardwareAvailable())
-        return;
+        return false;
 
     if (! Impl::hasValidPackedNv12Frame (frame))
     {
@@ -706,14 +709,22 @@ void NativeGpuCameraPreview::submitFrame (std::shared_ptr<const video::MediaFoun
         // only available input is invalid. The engine validates too, but this
         // keeps the native overlay's failure mode self-contained.
         clearFrame();
-        return;
+        return false;
     }
 
     // MainComponent calls this from JUCE's message thread. Replacing the
     // pointer avoids a queue and bounds renderer latency to the newest frame.
     impl->latestFrame = std::move (frame);
     if (impl->window != nullptr && impl->requestedVisible)
-        InvalidateRect (impl->window, nullptr, FALSE);
+    {
+        // Rendering directly from Main's message-thread timer avoids relying
+        // on a future WM_PAINT for the first frame of an HWNDComponent above
+        // WebView2. WM_PAINT remains a harmless repaint path for resize or
+        // exposure events.
+        return impl->render();
+    }
+
+    return false;
 }
 
 void NativeGpuCameraPreview::clearFrame()
@@ -768,7 +779,7 @@ NativeGpuCameraPreview::~NativeGpuCameraPreview() = default;
 bool NativeGpuCameraPreview::initialise() { return false; }
 bool NativeGpuCameraPreview::isHardwareAvailable() const noexcept { return false; }
 juce::String NativeGpuCameraPreview::getDetail() const { return "GPU preview is only available on Windows."; }
-void NativeGpuCameraPreview::submitFrame (std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>) {}
+bool NativeGpuCameraPreview::submitFrame (std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>) { return false; }
 void NativeGpuCameraPreview::clearFrame() {}
 void NativeGpuCameraPreview::setPreviewVisible (bool) {}
 

@@ -20,6 +20,12 @@ constexpr std::int64_t kMaximumKeyframeWindowMicros = 10 * kMicrosPerSecond;
 // unrelated old image to a future musical take.
 constexpr std::int64_t kMaximumEarlyKeyframeRetimingMicros = 250'000;
 constexpr auto kFailureBackoff = std::chrono::milliseconds { 25 };
+// Keep a very small JPEG safety path alive while the full-rate D3D overlay is
+// selected. A GPU device can be available yet fail to receive or present its
+// first raw camera frame; without this, the WebView would hide its known-good
+// preview and leave a black rectangle. Six fps is deliberately cheap enough
+// not to compete with the 30 fps raw overlay or interval H.264 encoder.
+constexpr std::uint32_t kGpuPreviewSafetyJpegFrameRate = 6;
 
 [[nodiscard]] bool fitsNativePreviewBound (
     const MediaFoundationNv12PreviewSettings& settings,
@@ -300,9 +306,9 @@ void CameraIntervalBridge::captureLoop()
         MediaFoundationH264Capture capture;
         // A Direct3D overlay registers a raw-NV12 mailbox. Its synchronous
         // capture copy is bounded before the source opens; if the selected
-        // format is too large, retain the existing 20 fps JPEG WebView route
-        // instead. The two paths never run together: JPEG conversion would
-        // only duplicate expensive CPU work while the overlay is live.
+        // format is too large, retain the JPEG WebView route instead. A small
+        // JPEG safety snapshot also stays active alongside the raw path so a
+        // failed first D3D presentation never produces a black preview pane.
         auto captureSettings = settings.capture;
         const auto requestedGpuPreview = settings.callbacks.submitGpuPreview != nullptr
             && fitsNativePreviewBound (captureSettings.nativePreview,
@@ -310,12 +316,19 @@ void CameraIntervalBridge::captureLoop()
         captureSettings.nativePreview.enabled = requestedGpuPreview;
         captureSettings.nativePreview.maxFrameRate = std::min (
             captureSettings.nativePreview.maxFrameRate, captureSettings.frameRate);
-        captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr
-            && ! requestedGpuPreview;
-        // The preview is a bounded native JPEG convenience, not a second
-        // video pipeline. Never ask it to work faster than its camera source.
+        // The raw D3D path is preferred, but availability alone is not proof
+        // that it has presented a camera frame. Retain a low-rate JPEG safety
+        // snapshot alongside it, so the page has a real fallback while the
+        // overlay warms up or if a driver rejects its raw presentation path.
+        captureSettings.localPreview.enabled = settings.callbacks.submitPreview != nullptr;
+        // The preview is a bounded native JPEG convenience, never a second
+        // full-rate video pipeline. Never ask it to work faster than its
+        // camera source, and keep it especially light while D3D is active.
         captureSettings.localPreview.maxFrameRate = std::min (
             captureSettings.localPreview.maxFrameRate, captureSettings.frameRate);
+        if (requestedGpuPreview)
+            captureSettings.localPreview.maxFrameRate = std::min (
+                captureSettings.localPreview.maxFrameRate, kGpuPreviewSafetyJpegFrameRate);
         auto startResult = capture.start (captureSettings);
         if (! startResult)
         {
@@ -417,6 +430,40 @@ void CameraIntervalBridge::captureLoop()
                                       ? "Camera H.264 capture switched to the software fallback."
                                       : "Camera H.264 encoder backend changed.");
             }
+
+            // A source sample can have yielded a perfectly good local preview
+            // before a later H.264 input/output step reports an error. The
+            // preview is observational, so publish it first instead of
+            // unnecessarily turning a transient encoder fault into a black
+            // local camera pane.
+            if (read.hasNativePreviewFrame && settings.callbacks.submitGpuPreview)
+            {
+                try
+                {
+                    settings.callbacks.submitGpuPreview (std::move (read.nativePreviewFrame));
+                }
+                catch (...)
+                {
+                    // The raw overlay mailbox is observational. A renderer
+                    // fault must never affect H.264 interval capture.
+                    reportDiagnostic ("Dropped a native GPU camera preview after its consumer threw.");
+                }
+            }
+
+            if (read.hasPreviewFrame && settings.callbacks.submitPreview)
+            {
+                try
+                {
+                    settings.callbacks.submitPreview (std::move (read.previewFrame));
+                }
+                catch (...)
+                {
+                    // Preview is intentionally observational. Do not convert
+                    // a consumer/UI fault into a camera or interval failure.
+                    reportDiagnostic ("Dropped a native camera preview after its consumer threw.");
+                }
+            }
+
             if (! read.result)
             {
                 ++consecutiveFailures;
@@ -448,34 +495,6 @@ void CameraIntervalBridge::captureLoop()
 
             applyPendingTimingChanges (nowAfterRead);
             updateBoundaryTarget (capture, nowAfterRead);
-
-            if (read.hasNativePreviewFrame && settings.callbacks.submitGpuPreview)
-            {
-                try
-                {
-                    settings.callbacks.submitGpuPreview (std::move (read.nativePreviewFrame));
-                }
-                catch (...)
-                {
-                    // The raw overlay mailbox is observational. A renderer
-                    // fault must never affect H.264 interval capture.
-                    reportDiagnostic ("Dropped a native GPU camera preview after its consumer threw.");
-                }
-            }
-
-            if (read.hasPreviewFrame && settings.callbacks.submitPreview)
-            {
-                try
-                {
-                    settings.callbacks.submitPreview (std::move (read.previewFrame));
-                }
-                catch (...)
-                {
-                    // Preview is intentionally observational. Do not convert
-                    // a consumer/UI fault into a camera or interval failure.
-                    reportDiagnostic ("Dropped a native camera preview after its consumer threw.");
-                }
-            }
 
             if (read.hasAccessUnit)
                 handleAccessUnit (std::move (read.accessUnit), nowAfterRead);

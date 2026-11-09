@@ -3774,6 +3774,11 @@
           var encoderDescription = format.encoderKind === "hardware"
             ? "Hardware H.264 encoder"
             : (format.encoderKind === "software" ? "Software H.264 fallback" : "H.264 encoder");
+          var previewDescription = format.previewFrameRate
+            ? (appState.nativeGpuPreview.available
+              ? "; JPEG safety preview " + format.previewFrameRate + " FPS max."
+              : "; preview " + format.previewFrameRate + " FPS max.")
+            : ".";
 
           setNativeSelectOptions(elements.cameraResolution, resolutionOptions, format.selectedSize,
                                  format.capabilitiesLoading ? "Reading native modes…" : "Choose a native resolution",
@@ -3791,7 +3796,7 @@
           } else if (appState.cameraRunning && actual) {
             setCameraFormatState("NEGOTIATED", "ready");
             elements.cameraFormatDetail.textContent = "Native capture " + actual + "; " + encoderDescription +
-              (format.previewFrameRate ? "; preview " + format.previewFrameRate + " FPS max." : ".") +
+              previewDescription +
               " Stop capture to change it.";
           } else if (captureActive) {
             setCameraFormatState("FORMAT LOCKED", "pending");
@@ -3904,7 +3909,11 @@
             width: nativeOverlayExtent(rect.width),
             height: nativeOverlayExtent(rect.height),
             deviceScale: Math.max(0.25, Math.min(8, Number(window.devicePixelRatio) || 1)),
-            visible: gpu.available === true && gpu.active === true && captureVisible &&
+            // Keep reporting the viewport while D3D is warming up. Native
+            // code keeps its child HWND hidden until it has actually
+            // presented a frame, but it still needs this geometry to attempt
+            // that first present while the JPEG safety preview remains shown.
+            visible: gpu.available === true && captureVisible &&
               rect.width >= 8 && rect.height >= 8
           };
           var key = [payload.x.toFixed(2), payload.y.toFixed(2), payload.width.toFixed(2),

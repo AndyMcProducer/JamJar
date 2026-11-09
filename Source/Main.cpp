@@ -116,8 +116,14 @@ private:
 
     void hideNativeGpuPreview()
     {
+        // The WebView must expose its JPEG safety image whenever the native
+        // child is hidden, including the period before a first D3D present.
+        engine.setNativeGpuPreviewPresentationActive (false);
         if (! gpuPreviewShowing)
+        {
+            gpuPreview.clearFrame();
             return;
+        }
 
         gpuPreview.setPreviewVisible (false);
         gpuPreview.clearFrame();
@@ -167,8 +173,23 @@ private:
         gpuPreview.setBounds (bounds);
         gpuPreview.toFront (false);
         gpuPreview.setPreviewVisible (true);
+        if (! gpuPreview.submitFrame (frame))
+        {
+            // Do not leave an opaque HWND over the WebView until a real
+            // frame has reached the swap chain. The low-rate JPEG preview is
+            // still being produced by the capture worker underneath.
+            gpuPreview.setPreviewVisible (false);
+            gpuPreviewShowing = false;
+            engine.setNativeGpuPreviewPresentationActive (false);
+            // A Direct3D runtime failure can make the renderer unavailable
+            // during submitFrame(). Publish that change immediately rather
+            // than waiting for the next UI tick to reveal the JPEG fallback.
+            publishGpuPreviewAvailability();
+            return;
+        }
+
         gpuPreviewShowing = true;
-        gpuPreview.submitFrame (frame);
+        engine.setNativeGpuPreviewPresentationActive (true);
     }
 
     CompanionEngine engine;

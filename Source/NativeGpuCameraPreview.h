@@ -35,7 +35,11 @@ public:
 
     // Message-thread only. The newest frame replaces the previous one; there
     // is no preview queue, so presentation can never stall camera capture.
-    void submitFrame (std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> frame);
+    // Returns true only when the D3D child has successfully queued a present
+    // for this frame, allowing Main to keep the JPEG safety preview visible
+    // until the overlay is genuinely ready.
+    [[nodiscard]] bool submitFrame (
+        std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> frame);
     void clearFrame();
     void setPreviewVisible (bool shouldBeVisible);
 

@@ -107,6 +107,11 @@ public:
     // Main sets availability before a camera starts so the capture bridge can
     // choose the raw 30 fps route or retain its JPEG fallback.
     void setNativeGpuPreviewAvailable (bool available);
+    // Main updates this only after the D3D child window has successfully
+    // presented an actual raw camera frame. The WebView must keep its JPEG
+    // safety image visible until then instead of treating device discovery as
+    // proof of a live GPU preview.
+    void setNativeGpuPreviewPresentationActive (bool active);
     [[nodiscard]] std::shared_ptr<const video::MediaFoundationNv12PreviewFrame>
         getLatestNativeGpuPreviewFrame() const;
     [[nodiscard]] NativeGpuPreviewOverlayBounds getNativeGpuPreviewOverlayBounds() const;
@@ -220,6 +225,7 @@ private:
     // WebView. The capture worker swaps this quickly; Main reads it on its UI
     // timer and performs all D3D11 work there.
     std::atomic<bool> nativeGpuPreviewAvailable { false };
+    std::atomic<bool> nativeGpuPreviewPresentationActive { false };
     mutable std::mutex nativeGpuPreviewMutex;
     std::shared_ptr<const video::MediaFoundationNv12PreviewFrame> latestNativeGpuPreviewFrame;
     mutable std::mutex nativeGpuPreviewOverlayMutex;
