@@ -685,6 +685,10 @@ juce::var CompanionEngine::getState()
     roomObject.setProperty ("currentIntervalStartMicros",
                             static_cast<juce::int64> (roomClock.intervalStartMicros (currentIntervalId())));
     roomObject.setProperty ("roomEpochMicros", static_cast<juce::int64> (roomClock.roomEpochMicros));
+    // Keep the UI's phase/counter view in the same server-time domain as the
+    // interval manifests and native audio worker. A browser-local wall clock
+    // may differ slightly from the server epoch used above.
+    roomObject.setProperty ("nowMicros", static_cast<juce::int64> (roomNowMicros()));
     roomObject.setProperty ("timingRevision", static_cast<juce::int64> (roomClock.revision));
 
     if (pendingTimingChange.has_value())

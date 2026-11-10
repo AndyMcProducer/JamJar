@@ -576,7 +576,10 @@ void WebViewHost::publishState()
 
             const auto intervalSeconds = static_cast<double> (room->getProperty ("intervalDurationSeconds"));
             const auto intervalStart = static_cast<juce::int64> (room->getProperty ("currentIntervalStartMicros"));
-            const auto nowMicros = juce::Time::getCurrentTime().toMilliseconds() * static_cast<juce::int64> (1'000);
+            const auto nowMicros = static_cast<juce::int64> (room->getProperty ("nowMicros"));
+            const auto preRollSeconds = intervalStart > nowMicros
+                ? static_cast<double> (intervalStart - nowMicros) / 1'000'000.0
+                : 0.0;
             const auto phase = juce::jlimit (0.0, intervalSeconds,
                                              static_cast<double> (nowMicros - intervalStart) / 1'000'000.0);
 
@@ -585,6 +588,7 @@ void WebViewHost::publishState()
             transport.setProperty ("phase", phase);
             transport.setProperty ("intervalSeconds", intervalSeconds);
             transport.setProperty ("interval", room->getProperty ("currentInterval"));
+            transport.setProperty ("preRollSeconds", preRollSeconds);
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("transport", transportPayload));
         }
 

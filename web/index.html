@@ -3357,6 +3357,7 @@
           bpi: null,
           intervalSeconds: 0,
           phase: 0,
+          preRollSeconds: 0,
           currentInterval: null,
           hasRoomTiming: false,
           pendingTiming: null,
@@ -5483,6 +5484,26 @@
             return;
           }
 
+          var preRoll = Number(appState.preRollSeconds);
+          if (Number.isFinite(preRoll) && preRoll > 0.001) {
+            var beatDuration = 60 / appState.tempo;
+            var remainingBeats = Math.max(1, Math.ceil(preRoll / beatDuration));
+            var beatProgress = beatDuration > 0
+              ? 1 - ((preRoll % beatDuration) / beatDuration) : 0;
+            Array.prototype.forEach.call(elements.beatLane.children, function (beat) {
+              beat.classList.remove("complete", "current");
+            });
+            elements.transportRing.style.setProperty("--progress", (beatProgress * 100).toFixed(2) + "%");
+            elements.transportRing.setAttribute("aria-label", "Room count-in: " + remainingBeats + " beats until start");
+            elements.loopTime.textContent = "−" + preRoll.toFixed(1);
+            elements.handoffTime.innerHTML = preRoll.toFixed(2) + "<b>SEC TO START</b>";
+            elements.beatReadout.textContent = "COUNT-IN · " + remainingBeats + " BEATS";
+            elements.topClock.textContent = "COUNT-IN";
+            elements.currentInterval.textContent = "0";
+            elements.takeIntervalLabel.textContent = "ROOM START / " + remainingBeats + "-BEAT COUNT-IN";
+            return;
+          }
+
           var phase = Math.max(0, Math.min(appState.intervalSeconds, appState.phase));
           var progress = phase / appState.intervalSeconds;
           var handoff = appState.intervalSeconds - phase;
@@ -5548,6 +5569,7 @@
           if (!appState.joined && changed) {
             appState.hasRoomTiming = false;
             appState.phase = 0;
+            appState.preRollSeconds = 0;
             appState.currentInterval = null;
             renderTiming();
             setIntervalVideo({ clear: true });
@@ -6264,6 +6286,9 @@
             } else if (type === "transport") {
               if (!appState.joined || !appState.hasRoomTiming) { return; }
               if (typeof payload.phase === "number") { appState.phase = payload.phase; }
+              if (typeof payload.preRollSeconds === "number") {
+                appState.preRollSeconds = Math.max(0, payload.preRollSeconds);
+              }
               if (typeof payload.intervalSeconds === "number" && payload.intervalSeconds > 0) {
                 appState.intervalSeconds = payload.intervalSeconds;
               }
