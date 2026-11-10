@@ -1,0 +1,34 @@
+services:
+  jamjar-signaling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: jamjar-signaling:local
+    container_name: jamjar-signaling
+    restart: unless-stopped
+    environment:
+      # A container must listen on all interfaces.  The service is exposed
+      # solely to cloudflared through the shared internal Docker network.
+      SIGNAL_HOST: 0.0.0.0
+      SIGNAL_PORT: "8787"
+    expose:
+      - "8787"
+    networks:
+      ohm_tunnel:
+        aliases:
+          - jamjar-signaling
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "require('http').get('http://127.0.0.1:8787/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+networks:
+  ohm_tunnel:
+    external: true
+    name: server-node_default

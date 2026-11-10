@@ -30,6 +30,26 @@ service as `wss://…`. This prototype deliberately has no authentication or
 room authorization; do not expose it as an open public service without adding
 those controls and TURN credentials appropriate to the deployment.
 
+## Docker with the existing Cloudflare tunnel
+
+`docker-compose.yml` runs the service as `jamjar-signaling` and joins the
+existing external Docker network `server-node_default`, which is also used by
+the OHM Cloudflare tunnel. It intentionally does **not** publish a host port.
+
+From WSL:
+
+```bash
+cd "/mnt/e/Web stuff/NINJAM-P2P/signaling"
+docker compose up -d --build
+docker compose ps
+```
+
+Create a Cloudflare Tunnel public-hostname route with the service URL
+`http://jamjar-signaling:8787`. Cloudflare handles the external TLS and WebSocket
+upgrade, so JamJar clients use `wss://<your-hostname>` as their signalling URL.
+The tunnel carries signalling only; configure a TURN server separately for
+peers that cannot establish a direct WebRTC connection.
+
 ## Interval-clock model
 
 The first peer in a room becomes the host. The server creates (or validates
