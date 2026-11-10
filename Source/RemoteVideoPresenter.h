@@ -58,12 +58,17 @@ struct RemoteVideoPresenterSettings
     // presentation so a remote peer cannot make an unbounded UI asset.
     std::uint32_t maxPresentationWidth = 1'280;
     std::uint32_t maxPresentationHeight = 720;
+    // H.264 remains at the selected native camera rate; this only bounds the
+    // JPEG display sequence generated for an interval. At 720p, converting
+    // every 30 fps frame for an eight-second take can exceed both the
+    // preparation window and UI memory budget.
+    std::uint32_t maxPresentationFrameRate = 15;
     std::uint32_t jpegQuality = 82; // WIC's 1..100 quality scale.
     std::size_t maxRgbBytes = 16 * 1024 * 1024;
     std::size_t maxSnapshotBytes = 4 * 1024 * 1024; // one JPEG frame
     std::size_t maxFramesPerPresentation = kMaximumNativeVideoPresentationFrames;
-    std::size_t maxPresentationBytes = 16 * 1024 * 1024;
-    std::size_t maxRetainedPresentations = 3;
+    std::size_t maxPresentationBytes = 32 * 1024 * 1024;
+    std::size_t maxRetainedPresentations = 2;
 
     [[nodiscard]] bool isValid() const noexcept;
 };

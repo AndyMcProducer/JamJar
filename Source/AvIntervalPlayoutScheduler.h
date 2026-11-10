@@ -84,6 +84,13 @@ struct AvIntervalPlayoutSchedulerSettings
     std::uint64_t delayIntervals = 2;
     AvPlayoutRequirements requirements;
 
+    // When video is room-optional but a peer announced it for this take, keep
+    // audio briefly for a matching A/V pair. If video still is not complete
+    // by this many microseconds before the boundary, release audio alone so a
+    // slow camera stream never mutes the musical interval. Zero preserves
+    // strict A/V waiting until the boundary.
+    std::int64_t optionalVideoGraceMicros = 0;
+
     // Limits apply across all peers.  `maxBufferedBytes` counts opaque
     // payload storage only; the unit cap also bounds map/string overhead.
     std::size_t maxPendingUnits = 128;

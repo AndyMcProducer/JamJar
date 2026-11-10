@@ -3307,7 +3307,17 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
 
     const auto targetQueuedSamples = static_cast<int> (std::llround (desiredSamples));
     const auto alreadyQueuedSamples = juce::jmax (0, audioStatus.queuedRemotePlayoutSamples);
-    if (alreadyQueuedSamples > targetQueuedSamples)
+    // The worker observes the SPSC output ring between ASIO callbacks. The
+    // ready count can therefore be ahead of the room-clock target by one or
+    // two device blocks even when consecutive interval plans are perfectly
+    // ordered. Dropping the entire next take in that normal race produced the
+    // audible every-other-interval failure. Preserve continuity for that
+    // bounded amount; only reject a material overlap, which would really
+    // mean an out-of-order plan cannot fit in the sequential FIFO.
+    const auto handoffToleranceSamples = juce::jmax (
+        960, 2 * juce::jmax (1, audioStatus.blockSize)); // at least 20 ms at 48 kHz
+    if (alreadyQueuedSamples > targetQueuedSamples
+        && alreadyQueuedSamples - targetQueuedSamples > handoffToleranceSamples)
     {
         // A plan arriving out of order cannot be inserted into a sequential
         // FIFO without moving an already-scheduled interval. Drop it rather
@@ -3315,7 +3325,7 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
         return;
     }
 
-    const auto silenceSamples = targetQueuedSamples - alreadyQueuedSamples;
+    const auto silenceSamples = juce::jmax (0, targetQueuedSamples - alreadyQueuedSamples);
     if (silenceSamples > 0)
     {
         const auto writtenSilence = audio.queueRemotePlayoutSilence (silenceSamples);

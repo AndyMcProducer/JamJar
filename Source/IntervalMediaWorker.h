@@ -158,6 +158,10 @@ struct IntervalMediaWorkerSettings
     // boundary. Keep it below the native FIFO duration; four seconds leaves
     // room for callback jitter while avoiding a large future audio queue.
     std::int64_t playoutPreparationLookaheadMicros = 4'000'000;
+    // A camera interval gets until this close to its boundary to complete.
+    // After that, audio must release by itself rather than skipping a whole
+    // musical take because H.264 fragments are slow or absent.
+    std::int64_t optionalVideoGraceMicros = 750'000;
     playout::AvPlayoutRequirements playoutRequirements {};
     receive::IntervalReceivePipelineSettings receiveSettings {};
 

@@ -204,6 +204,39 @@ int main()
                  "an audio-only peer is not muted waiting for an unannounced video stream"))
         return 1;
 
+    // A camera may announce video yet fail to complete its H.264 fragments in
+    // time. Keep the normal short preparation window for a matching A/V pair,
+    // then release audio alone shortly before the exact boundary instead of
+    // skipping the whole musical interval.
+    auto fallbackSettings = mixedSettings;
+    fallbackSettings.optionalVideoGraceMicros = 250'000;
+    AvIntervalPlayoutScheduler fallback;
+    if (! expect (fallback.configure (fallbackSettings) == AvPlayoutSchedulerError::none
+                 && fallback.expectStream ("slow-camera-peer", 0, initialClock.revision,
+                                           AvPlayoutStream::audio, 1'000'000)
+                 && fallback.expectStream ("slow-camera-peer", 0, initialClock.revision,
+                                           AvPlayoutStream::video, 1'000'000)
+                 && fallback.submit (makeSegment ("slow-camera-peer", initialClock, 0,
+                                                   AvPlayoutStream::audio, { 8 }),
+                                     1'000'000),
+                 "a camera peer can retain audio while its video is still incomplete"))
+        return 1;
+
+    released.clear();
+    issues.clear();
+    static_cast<void> (fallback.prepare (2'500'000, 500'000, released, issues));
+    if (! expect (released.empty() && issues.empty(),
+                 "optional video receives its configured grace period before audio fallback"))
+        return 1;
+
+    static_cast<void> (fallback.prepare (2'750'000, 250'000, released, issues));
+    if (! expect (released.size() == 1
+                 && released.front().audio.has_value()
+                 && ! released.front().video.has_value()
+                 && issues.empty(),
+                 "a missing optional camera stream cannot suppress its matching audio interval"))
+        return 1;
+
     released.clear();
     issues.clear();
     if (! expect (scheduler.expectInterval ("quiet-peer", 1, initialClock.revision, 1'000'000).accepted(),

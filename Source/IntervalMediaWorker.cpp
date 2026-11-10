@@ -112,6 +112,8 @@ bool IntervalMediaWorkerSettings::isValid() const noexcept
         || maxQueuedOutboundBytes > transport::kMaxVideoEncodedBytes
         || maxOutboundPacketsPerIteration == 0 || maxOutboundPacketsPerIteration > 256
         || playoutPreparationLookaheadMicros < 0
+        || optionalVideoGraceMicros < 0
+        || optionalVideoGraceMicros > playoutPreparationLookaheadMicros
         || ! playoutRequirements.isValid()
         || roomNowMicros == nullptr || monotonicNowMicros == nullptr)
         return false;
@@ -472,6 +474,7 @@ bool IntervalMediaWorker::initialisePipelines (std::string* reason)
     schedulerSettings.initialClock = settings.initialClock;
     schedulerSettings.delayIntervals = settings.playoutDelayIntervals;
     schedulerSettings.requirements = settings.playoutRequirements;
+    schedulerSettings.optionalVideoGraceMicros = settings.optionalVideoGraceMicros;
     if (const auto schedulerError = playoutScheduler.configure (schedulerSettings);
         schedulerError != playout::AvPlayoutSchedulerError::none)
     {

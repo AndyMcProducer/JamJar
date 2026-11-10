@@ -495,6 +495,8 @@ bool RemoteVideoPresenterSettings::isValid() const noexcept
         && maxPresentationHeight >= kMinimumPresentationDimension
         && maxPresentationWidth <= kMaximumPresentationDimension
         && maxPresentationHeight <= kMaximumPresentationDimension
+        && maxPresentationFrameRate > 0
+        && maxPresentationFrameRate <= 60
         && jpegQuality >= 1 && jpegQuality <= 100
         && checkedMultiply (kMinimumPresentationDimension,
                             kMinimumPresentationDimension * std::size_t { 3 },
@@ -657,19 +659,53 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
         std::string presentationDetail;
         const auto appendDecodedFrame = [&] (DecodedNv12VideoFrame&& decodedFrame) -> bool
         {
-            if (snapshot->frames.size() >= settings.maxFramesPerPresentation)
-            {
-                presentationError = RemoteVideoPresenterError::snapshotTooLarge;
-                presentationDetail = "The remote interval exceeds the configured presentation-frame limit.";
-                return false;
-            }
-
             if (decodedFrame.timestamp100ns < 0
                 || decodedFrame.timestamp100ns / 10 > maximumFrameOffset)
             {
                 presentationError = RemoteVideoPresenterError::decodedFrameInvalid;
                 presentationDetail = "A decoded video frame has a PTS outside its interval.";
                 return false;
+            }
+
+            const auto frameOffsetMicros = decodedFrame.timestamp100ns / 10;
+            const auto frameDurationMicros = decodedFrame.durationMicros != 0
+                ? decodedFrame.durationMicros
+                : std::max (std::uint32_t { 1 },
+                            std::uint32_t { 1'000'000 } / playout.metadata.videoFrameRate);
+            const auto extendLastFrameTo = [&] ()
+            {
+                if (snapshot->frames.empty())
+                    return;
+
+                auto& previous = snapshot->frames.back();
+                const auto end = frameOffsetMicros + static_cast<std::int64_t> (frameDurationMicros);
+                const auto previousOffset = previous.presentationOffsetMicros;
+                if (end > previousOffset)
+                {
+                    const auto span = static_cast<std::uint64_t> (end - previousOffset);
+                    previous.presentationDurationMicros = static_cast<std::uint32_t> (
+                        std::min<std::uint64_t> (span, std::numeric_limits<std::uint32_t>::max()));
+                }
+            };
+
+            // The encoded video still has every native camera frame. This
+            // receiver-side display decimation keeps the interval preview
+            // feasible at a 30 fps/720p capture rate and preserves timeline
+            // duration by extending the preceding JPEG frame.
+            const auto minimumPresentationSpacing = std::max<std::int64_t> (
+                1, 1'000'000 / static_cast<std::int64_t> (settings.maxPresentationFrameRate));
+            if (! snapshot->frames.empty()
+                && frameOffsetMicros < snapshot->frames.back().presentationOffsetMicros
+                                        + minimumPresentationSpacing)
+            {
+                extendLastFrameTo();
+                return true;
+            }
+
+            if (snapshot->frames.size() >= settings.maxFramesPerPresentation)
+            {
+                extendLastFrameTo();
+                return true;
             }
 
             std::vector<std::uint8_t> bgr;
@@ -697,18 +733,23 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
             if (! checkedAdd (presentationBytes, jpeg.size(), nextPresentationBytes)
                 || nextPresentationBytes > settings.maxPresentationBytes)
             {
+                // Keep a valid earlier sequence visible through its original
+                // musical duration rather than rejecting the whole interval
+                // after a late high-detail JPEG crosses the UI budget.
+                if (! snapshot->frames.empty())
+                {
+                    extendLastFrameTo();
+                    return true;
+                }
                 presentationError = RemoteVideoPresenterError::snapshotTooLarge;
-                presentationDetail = "The remote interval exceeds the bounded JPEG presentation budget.";
+                presentationDetail = "The first remote JPEG frame exceeds the bounded presentation budget.";
                 return false;
             }
 
             RemoteVideoFrame frame;
             frame.jpegBytes = std::move (jpeg);
-            frame.presentationOffsetMicros = decodedFrame.timestamp100ns / 10;
-            frame.presentationDurationMicros = decodedFrame.durationMicros != 0
-                ? decodedFrame.durationMicros
-                : std::max (std::uint32_t { 1 },
-                            std::uint32_t { 1'000'000 } / playout.metadata.videoFrameRate);
+            frame.presentationOffsetMicros = frameOffsetMicros;
+            frame.presentationDurationMicros = frameDurationMicros;
             frame.width = outputWidth;
             frame.height = outputHeight;
             snapshot->frames.push_back (std::move (frame));

@@ -88,6 +88,7 @@ bool AvIntervalPlayoutSchedulerSettings::isValid() const noexcept
 {
     return initialClock.isValid()
         && requirements.isValid()
+        && optionalVideoGraceMicros >= 0
         && maxPendingUnits > 0
         && maxBufferedBytes > 0;
 }
@@ -651,8 +652,17 @@ AvIntervalPlayoutPollResult AvIntervalPlayoutScheduler::pollWithLookahead (
     {
         const auto& key = iterator->first;
         auto& unit = iterator->second;
-        if (hasCompleteRequiredStreams (unit)
-            && unit.playoutBoundaryRoomMicros <= preparationCutoff)
+        const auto audioFallbackBoundary = unit.playoutBoundaryRoomMicros
+                                          - std::min (unit.playoutBoundaryRoomMicros,
+                                                      settings_.optionalVideoGraceMicros);
+        const auto audioFallbackDue = ! settings_.requirements.requireVideo
+                                   && settings_.optionalVideoGraceMicros > 0
+                                   && unit.audioExpected && unit.videoExpected
+                                   && unit.audio.has_value() && ! unit.video.has_value()
+                                   && nowRoomMicros >= audioFallbackBoundary;
+        if ((hasCompleteRequiredStreams (unit)
+             && unit.playoutBoundaryRoomMicros <= preparationCutoff)
+            || audioFallbackDue)
         {
             const auto bytes = payloadBytes (unit);
             SynchronizedAvInterval ready;
