@@ -125,8 +125,9 @@ cmake -S . -B build -G Ninja -DCMAKE_MAKE_PROGRAM=C:/SDKs/ninja/ninja.exe -DCMAK
 
 ## Local signalling service
 
-The companion defaults to `ws://127.0.0.1:8787`. Start the self-hosted control
-plane before joining a local room:
+The companion defaults to `wss://jamjar.connectall.cc`. For a local development
+room, start the self-hosted control plane and pass
+`ws://127.0.0.1:8787` as the explicit `signalingUrl` in the `room.join` command:
 
 ```powershell
 cd signaling

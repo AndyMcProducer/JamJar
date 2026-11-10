@@ -211,7 +211,10 @@ private:
     juce::String roomId;
     juce::String peerId;
     juce::String displayName;
-    juce::String signalingUrl { "ws://127.0.0.1:8787" };
+    // Production rooms use the Cloudflare Tunnel hostname. A caller may still
+    // supply an explicit signallingUrl in room.join for a local/self-hosted
+    // development server.
+    juce::String signalingUrl { "wss://jamjar.connectall.cc" };
     juce::String hostPeerId;
     juce::String lastChatPreview;
     juce::String startupError;

@@ -46,7 +46,9 @@ docker compose ps
 
 Create a Cloudflare Tunnel public-hostname route with the service URL
 `http://jamjar-signaling:8787`. Cloudflare handles the external TLS and WebSocket
-upgrade, so JamJar clients use `wss://<your-hostname>` as their signalling URL.
+upgrade, so JamJar clients use `wss://jamjar.connectall.cc` as their signalling
+URL. For a local development server, pass an explicit `signalingUrl` of
+`ws://127.0.0.1:8787` in the `room.join` command.
 The tunnel carries signalling only; configure a TURN server separately for
 peers that cannot establish a direct WebRTC connection.
 

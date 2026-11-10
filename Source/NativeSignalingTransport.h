@@ -39,7 +39,7 @@ public:
 
     struct Config
     {
-        std::string signalingUrl = "ws://127.0.0.1:8787";
+        std::string signalingUrl = "wss://jamjar.connectall.cc";
         std::string roomId;
         std::string peerId;
         std::string displayName;
