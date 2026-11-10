@@ -82,6 +82,18 @@ struct CameraIntervalBridgeSettings
     std::function<std::int64_t()> roomNowMicros;
     CameraIntervalBridgeCallbacks callbacks;
 
+    // Live rooms retain the same native Media Foundation capture/encoder and
+    // preview path, but must never wait for a musical boundary or discard
+    // P-frames between interval keyframes. With this enabled every complete
+    // H.264 access unit is delivered promptly with a local media timestamp.
+    bool realtimePassthrough = false;
+
+    // Direct P2P RTP has no musical boundary on which to request an IDR. A
+    // bounded periodic request lets a peer that joins after capture begins
+    // initialise its decoder promptly, without turning every video frame
+    // into an expensive IDR.
+    std::int64_t realtimeKeyframeIntervalMicros = 1'000'000;
+
     // Request an IDR shortly ahead of each interval boundary. A synchronous
     // MFT can only honour that request on a later input frame, so the bridge
     // accepts a nearby random-access AU and gives that one AU the exact

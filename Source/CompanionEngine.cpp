@@ -357,6 +357,25 @@ CompanionEngine::getLocalCameraPreviewFrame (const std::uint64_t generation,
 #endif
 }
 
+std::optional<CompanionEngine::RealtimeVideoFrame>
+CompanionEngine::getRealtimeVideoFrame (const std::uint64_t generation) const
+{
+#if NINJAM_HAS_OPUS_CODEC
+    const auto snapshot = realtimeVideoPresenter.getLatestSnapshot();
+    if (generation == 0 || snapshot == nullptr || snapshot->generation != generation
+        || snapshot->jpegBytes.empty())
+        return std::nullopt;
+
+    RealtimeVideoFrame result;
+    result.generation = snapshot->generation;
+    result.jpeg = snapshot->jpegBytes;
+    return result;
+#else
+    juce::ignoreUnused (generation);
+    return std::nullopt;
+#endif
+}
+
 void CompanionEngine::setNativeGpuPreviewAvailable (const bool available)
 {
     const auto previouslyAvailable = nativeGpuPreviewAvailable.exchange (
@@ -593,7 +612,9 @@ juce::var CompanionEngine::getState()
     metronomeObject.setProperty ("gain", metronomeStatus.gain);
     metronomeObject.setProperty ("bpm", metronomeStatus.bpm);
     metronomeObject.setProperty ("bpi", static_cast<int> (metronomeStatus.beatsPerInterval));
-    if (! metronomeStatus.available)
+    if (roomMode == network::NativeSignalingTransport::RoomMode::realtime)
+        metronomeObject.setProperty ("detail", "Realtime rooms do not use a BPM/BPI metronome.");
+    else if (! metronomeStatus.available)
         metronomeObject.setProperty ("detail", "Select an audio output before using the native metronome.");
     else if (! metronomeClockAuthoritative)
         metronomeObject.setProperty ("detail", "Join a room and wait for its authoritative BPM/BPI clock before using the native metronome.");
@@ -605,8 +626,11 @@ juce::var CompanionEngine::getState()
 
     auto transportState = makeObject();
     auto& transportObject = objectFor (transportState);
-    transportObject.setProperty ("kind", "native-webrtc-datachannel");
-    transportObject.setProperty ("implementation", "native-signaling-and-datachannels");
+    transportObject.setProperty ("kind", roomMode == network::NativeSignalingTransport::RoomMode::realtime
+                                             ? "native-webrtc-rtp" : "native-webrtc-datachannel");
+    transportObject.setProperty ("implementation", roomMode == network::NativeSignalingTransport::RoomMode::realtime
+                                                       ? "native-signaling-and-direct-rtp"
+                                                       : "native-signaling-and-datachannels");
 #if NINJAM_HAS_LIBDATACHANNEL
     transportObject.setProperty ("linked", true);
     transportObject.setProperty ("signalingOpen", nativeTransportStatus.signalingOpen);
@@ -615,6 +639,8 @@ juce::var CompanionEngine::getState()
                                  static_cast<juce::int64> (nativeTransportStatus.peerConnectionCount));
     transportObject.setProperty ("readyDataChannelPeerCount",
                                  static_cast<juce::int64> (nativeTransportStatus.readyDataChannelPeerCount));
+    transportObject.setProperty ("readyRealtimeMediaPeerCount",
+                                 static_cast<juce::int64> (nativeTransportStatus.readyRealtimeMediaPeerCount));
     transportObject.setProperty ("droppedEventCount",
                                  static_cast<juce::int64> (nativeTransportStatus.droppedEventCount));
     transportObject.setProperty ("signalingUrl", signalingUrl);
@@ -632,9 +658,14 @@ juce::var CompanionEngine::getState()
     auto roomState = makeObject();
     auto& roomObject = objectFor (roomState);
     roomObject.setProperty ("id", roomId);
+    roomObject.setProperty ("mode", roomMode == network::NativeSignalingTransport::RoomMode::realtime
+                                      ? "realtime" : "interval");
     roomObject.setProperty ("joinRequested", roomJoinRequested);
     roomObject.setProperty ("connected", nativeTransportStatus.joined);
-    roomObject.setProperty ("clockState", nativeTransportStatus.joined
+    roomObject.setProperty ("clockState", roomMode == network::NativeSignalingTransport::RoomMode::realtime
+                                ? (nativeTransportStatus.joined ? "not-applicable"
+                                                                : (nativeTransportStatus.signalingOpen ? "joining" : "not-started"))
+                                : nativeTransportStatus.joined
                                 ? (hasServerClockOffset.load (std::memory_order_acquire)
                                        ? "synchronized" : "authoritative-clock")
                                 : (nativeTransportStatus.signalingOpen ? "joining" : "not-started"));
@@ -678,13 +709,15 @@ juce::var CompanionEngine::getState()
         peers.add (peerState);
     }
     roomObject.setProperty ("peers", juce::var { peers });
-    roomObject.setProperty ("bpm", roomClock.bpm);
-    roomObject.setProperty ("beatsPerInterval", static_cast<int> (roomClock.beatsPerInterval));
-    roomObject.setProperty ("intervalDurationSeconds", roomClock.intervalDurationSeconds());
-    roomObject.setProperty ("currentInterval", static_cast<juce::int64> (currentIntervalId()));
-    roomObject.setProperty ("currentIntervalStartMicros",
-                            static_cast<juce::int64> (roomClock.intervalStartMicros (currentIntervalId())));
-    roomObject.setProperty ("roomEpochMicros", static_cast<juce::int64> (roomClock.roomEpochMicros));
+    const auto intervalRoom = roomMode == network::NativeSignalingTransport::RoomMode::interval;
+    roomObject.setProperty ("bpm", intervalRoom ? roomClock.bpm : 0.0);
+    roomObject.setProperty ("beatsPerInterval", intervalRoom ? static_cast<int> (roomClock.beatsPerInterval) : 0);
+    roomObject.setProperty ("intervalDurationSeconds", intervalRoom ? roomClock.intervalDurationSeconds() : 0.0);
+    roomObject.setProperty ("currentInterval", static_cast<juce::int64> (intervalRoom ? currentIntervalId() : 0));
+    roomObject.setProperty ("currentIntervalStartMicros", static_cast<juce::int64> (
+                                intervalRoom ? roomClock.intervalStartMicros (currentIntervalId()) : 0));
+    roomObject.setProperty ("roomEpochMicros", static_cast<juce::int64> (
+                                intervalRoom ? roomClock.roomEpochMicros : 0));
     // Keep the UI's phase/counter view in the same server-time domain as the
     // interval manifests and native audio worker. A browser-local wall clock
     // may differ slightly from the server epoch used above.
@@ -713,11 +746,16 @@ juce::var CompanionEngine::getState()
 #if NINJAM_HAS_OPUS_CODEC
     const auto mediaStatus = mediaWorker != nullptr ? mediaWorker->getStatus()
                                                      : media::IntervalMediaWorkerStatus {};
+    const auto realtimeStatus = realtimeMediaWorker != nullptr ? realtimeMediaWorker->getStatus()
+                                                                : media::RealtimeMediaWorkerStatus {};
+    const auto realtimeRoom = roomMode == network::NativeSignalingTransport::RoomMode::realtime;
     mediaObject.setProperty ("available", true);
-    mediaObject.setProperty ("configured", mediaStatus.configured);
-    mediaObject.setProperty ("running", mediaStatus.running);
-    mediaObject.setProperty ("strictAv", cameraCaptureEnabled);
-    mediaObject.setProperty ("captureFormatAccepted", mediaStatus.captureFormatAccepted);
+    mediaObject.setProperty ("mode", realtimeRoom ? "realtime" : "interval");
+    mediaObject.setProperty ("configured", realtimeRoom ? realtimeStatus.configured : mediaStatus.configured);
+    mediaObject.setProperty ("running", realtimeRoom ? realtimeStatus.running : mediaStatus.running);
+    mediaObject.setProperty ("strictAv", ! realtimeRoom && cameraCaptureEnabled);
+    mediaObject.setProperty ("captureFormatAccepted", realtimeRoom ? realtimeStatus.captureFormatAccepted
+                                                                     : mediaStatus.captureFormatAccepted);
     mediaObject.setProperty ("activeTimingRevision",
                              static_cast<juce::int64> (mediaStatus.activeTimingRevision));
     mediaObject.setProperty ("pendingPlayoutUnits",
@@ -755,8 +793,19 @@ juce::var CompanionEngine::getState()
     mediaObject.setProperty ("playoutIssues",
                              static_cast<juce::int64> (mediaStatus.playoutIssues));
     mediaObject.setProperty ("lastError",
-                             juce::String::fromUTF8 (describeIntervalMediaWorkerError (mediaStatus.lastError)));
-    mediaObject.setProperty ("detail", juce::String::fromUTF8 (mediaStatus.lastDetail.c_str()));
+                             realtimeRoom ? juce::String::fromUTF8 (realtimeStatus.lastError.c_str())
+                                          : juce::String::fromUTF8 (describeIntervalMediaWorkerError (mediaStatus.lastError)));
+    mediaObject.setProperty ("detail", realtimeRoom
+                                  ? "Direct RTP Opus is active; realtime H.264 presentation is being completed."
+                                  : juce::String::fromUTF8 (mediaStatus.lastDetail.c_str()));
+    mediaObject.setProperty ("realtimeEncodedPackets",
+                             static_cast<juce::int64> (realtimeStatus.encodedPackets));
+    mediaObject.setProperty ("realtimeSentPackets",
+                             static_cast<juce::int64> (realtimeStatus.sentPackets));
+    mediaObject.setProperty ("realtimeReceivedPackets",
+                             static_cast<juce::int64> (realtimeStatus.receivedPackets));
+    mediaObject.setProperty ("realtimeDecodedPackets",
+                             static_cast<juce::int64> (realtimeStatus.decodedPackets));
 #else
     mediaObject.setProperty ("available", false);
     mediaObject.setProperty ("detail", "This build has no native Opus media worker.");
@@ -921,6 +970,21 @@ juce::var CompanionEngine::getState()
         videoObject.setProperty ("remoteFrameWidth", static_cast<int> (snapshot->width));
         videoObject.setProperty ("remoteFrameHeight", static_cast<int> (snapshot->height));
     }
+
+    if (const auto snapshot = realtimeVideoPresenter.getLatestSnapshot(); snapshot != nullptr)
+    {
+        videoObject.setProperty ("realtimePresentationAvailable", true);
+        videoObject.setProperty ("realtimePresentationGeneration",
+                                 static_cast<juce::int64> (snapshot->generation));
+        videoObject.setProperty ("realtimePeerId",
+                                 juce::String::fromUTF8 (snapshot->peerId.c_str()));
+        videoObject.setProperty ("realtimeFrameWidth", static_cast<int> (snapshot->width));
+        videoObject.setProperty ("realtimeFrameHeight", static_cast<int> (snapshot->height));
+    }
+    else
+    {
+        videoObject.setProperty ("realtimePresentationAvailable", false);
+    }
 #else
     videoObject.setProperty ("available", false);
     videoObject.setProperty ("encoderKind", "none");
@@ -960,6 +1024,18 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 
     if (! isValidRoomId (requestedRoom))
         return makeResponse (false, "Room IDs must be 3-64 characters, start with a letter or number, and use only letters, numbers, underscores, or hyphens.");
+
+    const auto requestedModeText = stringProperty (payload, "mode").trim().toLowerCase();
+    const auto requestedRoomMode = requestedModeText.isEmpty() || requestedModeText == "interval"
+        ? network::NativeSignalingTransport::RoomMode::interval
+        : requestedModeText == "realtime"
+            ? network::NativeSignalingTransport::RoomMode::realtime
+            : static_cast<network::NativeSignalingTransport::RoomMode> (255);
+    if (requestedRoomMode != network::NativeSignalingTransport::RoomMode::interval
+        && requestedRoomMode != network::NativeSignalingTransport::RoomMode::realtime)
+    {
+        return makeResponse (false, "Room mode must be either interval or realtime.");
+    }
 
     auto requestedSignalingUrl = stringProperty (payload, "signalingUrl").trim();
     if (requestedSignalingUrl.isEmpty())
@@ -1001,11 +1077,15 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     config.roomId = requestedRoom.toStdString();
     config.peerId = requestedPeerId.toStdString();
     config.displayName = requestedDisplayName.toStdString();
-    config.initialTiming = network::NativeSignalingTransport::InitialTiming {
-        proposedClock.bpm,
-        proposedClock.beatsPerInterval,
-        startEpochMs,
-    };
+    config.roomMode = requestedRoomMode;
+    if (requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval)
+    {
+        config.initialTiming = network::NativeSignalingTransport::InitialTiming {
+            proposedClock.bpm,
+            proposedClock.beatsPerInterval,
+            startEpochMs,
+        };
+    }
 
     // Relay credentials are accepted only as explicit join configuration.
     // They are passed directly to the native WebRTC layer and deliberately
@@ -1050,7 +1130,7 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     // metronome on the first shared beat rather than making a newly created
     // room wait for an extra manual toggle.
     hasAuthoritativeRoomClock = false;
-    metronomeEnabled = true;
+    metronomeEnabled = requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval;
     syncMetronomeClock();
 
 #if NINJAM_HAS_OPUS_CODEC
@@ -1070,6 +1150,7 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     peerId = requestedPeerId;
     displayName = requestedDisplayName;
     signalingUrl = requestedSignalingUrl;
+    roomMode = requestedRoomMode;
     hostPeerId.clear();
     roomPeers.clear();
 #if NINJAM_HAS_OPUS_CODEC
@@ -1099,7 +1180,10 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     auto payloadState = makeObject();
     objectFor (payloadState).setProperty ("accepted", true);
     objectFor (payloadState).setProperty ("networkStarted", true);
-    objectFor (payloadState).setProperty ("detail", "Opening the native signalling connection. The room clock will be replaced by the server-authoritative BPM/BPI epoch on welcome.");
+    objectFor (payloadState).setProperty (
+        "detail", requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval
+            ? "Opening the native signalling connection. The room clock will be replaced by the server-authoritative BPM/BPI epoch on welcome."
+            : "Opening the native realtime room. Direct RTP media starts after native peer tracks open; this room has no BPM/BPI clock.");
     return makeResponse (true, {}, payloadState);
 }
 
@@ -1129,6 +1213,9 @@ juce::var CompanionEngine::handleRoomLeave()
 
 juce::var CompanionEngine::handleRoomScheduleTempo (const juce::var& payload)
 {
+    if (roomMode == network::NativeSignalingTransport::RoomMode::realtime)
+        return makeResponse (false, "Realtime rooms have no BPM/BPI interval clock.");
+
     const auto bpm = numberProperty (payload, "bpm", 0.0);
     const auto rawBpi = numberProperty (payload, "bpi", 0.0);
 
@@ -1472,7 +1559,10 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
     // capture FIFO with no worker to drain, encode, or send it until the user
     // left and rejoined. A successful hardware selection is the natural
     // native transition point to begin room media without reconnecting.
-    if (transport.getStatus().joined && hasAuthoritativeRoomClock && mediaWorker == nullptr)
+    const auto needsJoinedMedia = roomMode == network::NativeSignalingTransport::RoomMode::realtime
+        ? realtimeMediaWorker == nullptr
+        : hasAuthoritativeRoomClock && mediaWorker == nullptr;
+    if (transport.getStatus().joined && needsJoinedMedia)
     {
         if (ensureJoinedRoomMedia())
             lastNetworkError.clear();
@@ -1615,7 +1705,8 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     clearLocalCameraPreview();
     clearNativeGpuPreview();
 
-    if (! roomClock.isValid())
+    const auto realtimeRoom = roomMode == network::NativeSignalingTransport::RoomMode::realtime;
+    if (! roomClock.isValid() && (! realtimeRoom || ! transport.getStatus().joined))
     {
         constexpr auto message = "The local BPM/BPI clock is invalid, so camera capture cannot start.";
         setCameraCaptureFailure (message);
@@ -1656,10 +1747,11 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
         return makeResponse (false, message);
     }
 
-    const auto expectedFrames = std::ceil (roomClock.intervalDurationSeconds()
-                                           * static_cast<double> (requested.frameRate));
-    if (! std::isfinite (expectedFrames)
-        || expectedFrames > static_cast<double> (kMaximumNativeVideoPresentationFrames))
+    const auto expectedFrames = realtimeRoom ? 0.0
+                                             : std::ceil (roomClock.intervalDurationSeconds()
+                                                          * static_cast<double> (requested.frameRate));
+    if (! realtimeRoom && (! std::isfinite (expectedFrames)
+        || expectedFrames > static_cast<double> (kMaximumNativeVideoPresentationFrames)))
     {
         constexpr auto message = "That camera frame rate and BPM/BPI interval would exceed the 240-frame native presentation limit. Lower the frame rate or shorten the interval.";
         setCameraCaptureFailure (message);
@@ -1711,7 +1803,8 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     }
 
     juce::String error;
-    if (! startCameraBridge (requested, &error))
+    if (! (realtimeRoom ? startRealtimeCameraBridge (requested, &error)
+                        : startCameraBridge (requested, &error)))
     {
         stopMediaWorker();
         cameraCaptureEnabled = false;
@@ -1731,7 +1824,9 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     object.setProperty ("width", static_cast<int> (requested.width));
     object.setProperty ("height", static_cast<int> (requested.height));
     object.setProperty ("frameRate", static_cast<int> (requested.frameRate));
-    object.setProperty ("detail", "Opening the selected camera on its dedicated worker. The first complete H.264 interval will be forced to a future BPM/BPI boundary.");
+    object.setProperty ("detail", realtimeRoom
+        ? "Opening the selected camera on its dedicated worker for direct RTP H.264 delivery."
+        : "Opening the selected camera on its dedicated worker. The first complete H.264 interval will be forced to a future BPM/BPI boundary.");
     return makeResponse (true, {}, result);
 }
 
@@ -1955,8 +2050,31 @@ bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
         return false;
     }
 
-    if (! applyTimingMessage (room, true))
+    const auto receivedMode = room.getProperty ("mode").toString().trim().toLowerCase();
+    const auto receivedRoomMode = receivedMode == "interval"
+        ? network::NativeSignalingTransport::RoomMode::interval
+        : receivedMode == "realtime"
+            ? network::NativeSignalingTransport::RoomMode::realtime
+            : static_cast<network::NativeSignalingTransport::RoomMode> (255);
+    if (receivedRoomMode != roomMode)
+    {
+        lastNetworkError = "The signalling service returned a room with a different transport mode.";
         return false;
+    }
+
+    if (receivedRoomMode == network::NativeSignalingTransport::RoomMode::interval)
+    {
+        if (! applyTimingMessage (room, true))
+            return false;
+    }
+    else
+    {
+        roomClock = {};
+        pendingTimingChange.reset();
+        hasServerClockOffset.store (false, std::memory_order_release);
+        serverClockOffsetMicros.store (0, std::memory_order_release);
+        metronomeEnabled = false;
+    }
 
     std::vector<RoomPeer> receivedPeers;
     const auto peersValue = room.getProperty ("peers");
@@ -1997,7 +2115,7 @@ bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
     // All room identity, peer, and timing fields above have passed native
     // validation. This is the sole transition that makes the shared clock
     // eligible to drive an audible metronome.
-    hasAuthoritativeRoomClock = true;
+    hasAuthoritativeRoomClock = receivedRoomMode == network::NativeSignalingTransport::RoomMode::interval;
     syncMetronomeClock();
     return true;
 }
@@ -2302,7 +2420,107 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             lastNetworkDetail = "Received a bounded interval transport packet for the native media worker.";
             return;
 
+        case EventKind::realtimeAudio:
+#if NINJAM_HAS_OPUS_CODEC
+            if (realtimeMediaWorker != nullptr)
+            {
+                std::string reason;
+                if (! realtimeMediaWorker->submitInboundOpus (event.peerId, event.binary,
+                                                              event.mediaTimestampMicros, &reason)
+                    && ! reason.empty())
+                {
+                    lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+                    lastNetworkDetail = "A direct realtime Opus packet was rejected before decode.";
+                    return;
+                }
+            }
+#endif
+            lastNetworkDetail = "Received direct realtime Opus audio.";
+            return;
+
+        case EventKind::realtimeVideo:
+        {
+#if NINJAM_HAS_OPUS_CODEC
+            const auto format = realtimeVideoFormats.find (event.peerId);
+            if (format != realtimeVideoFormats.end())
+            {
+                std::string reason;
+                if (! realtimeVideoPresenter.submit (event.peerId, event.binary,
+                                                      format->second.width, format->second.height,
+                                                      format->second.frameRate,
+                                                      event.mediaTimestampMicros, event.mediaKeyFrame,
+                                                      &reason)
+                    && event.mediaKeyFrame && ! reason.empty())
+                {
+                    lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+                }
+            }
+            else if (event.mediaKeyFrame && ! event.binary.empty()
+                     && event.binary.size() <= transport::kMaxVideoEncodedBytes)
+            {
+                // The control DataChannel is reliable and RTP is independent,
+                // so a keyframe can beat its format metadata to us. One
+                // bounded keyframe is enough to initialise the decoder after
+                // the format message arrives; newer IDRs replace older ones.
+                pendingRealtimeVideoKeyframes[event.peerId] = {
+                    event.binary,
+                    event.mediaTimestampMicros,
+                };
+            }
+#endif
+            lastNetworkDetail = "Received direct realtime H.264 video.";
+            return;
+        }
+
+        case EventKind::realtimeTrackOpened:
+            lastNetworkDetail = "Direct realtime RTP tracks opened with "
+                              + juce::String::fromUTF8 (event.peerId.c_str()) + ".";
+            return;
+
         case EventKind::peerControl:
+        {
+            if (parsePayload() && message->getProperty ("type").toString() == "realtime-video-format")
+            {
+                const auto width = positiveIntegerProperty (*message, "width");
+                const auto height = positiveIntegerProperty (*message, "height");
+                const auto frameRate = positiveIntegerProperty (*message, "frameRate");
+                if (width.has_value() && height.has_value() && frameRate.has_value()
+                    && *width >= 16 && *height >= 16 && *width <= 7'680 && *height <= 7'680
+                    && (*width & 1u) == 0 && (*height & 1u) == 0 && *frameRate <= 120)
+                {
+#if NINJAM_HAS_OPUS_CODEC
+                    realtimeVideoFormats[event.peerId] = {
+                        static_cast<std::uint32_t> (*width),
+                        static_cast<std::uint32_t> (*height),
+                        static_cast<std::uint32_t> (*frameRate),
+                    };
+                    if (const auto pending = pendingRealtimeVideoKeyframes.find (event.peerId);
+                        pending != pendingRealtimeVideoKeyframes.end())
+                    {
+                        std::string reason;
+                        if (! realtimeVideoPresenter.submit (
+                                event.peerId, pending->second.bytes,
+                                static_cast<std::uint32_t> (*width),
+                                static_cast<std::uint32_t> (*height),
+                                static_cast<std::uint32_t> (*frameRate),
+                                pending->second.timestampMicros, true, &reason)
+                            && ! reason.empty())
+                        {
+                            lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+                        }
+                        pendingRealtimeVideoKeyframes.erase (pending);
+                    }
+#endif
+                    lastNetworkDetail = "Received direct realtime H.264 format metadata.";
+                    return;
+                }
+            }
+            if (event.detail.empty())
+                return;
+            lastNetworkDetail = juce::String::fromUTF8 (event.detail.c_str());
+            return;
+        }
+
         case EventKind::relayAccepted:
         case EventKind::diagnostic:
             if (event.detail.empty())
@@ -2424,6 +2642,9 @@ void CompanionEngine::applyDueTimingChange()
 
 bool CompanionEngine::startMediaWorker()
 {
+    if (roomMode == network::NativeSignalingTransport::RoomMode::realtime)
+        return startRealtimeMediaWorker();
+
     if (mediaWorker != nullptr)
         return true;
 
@@ -2513,8 +2734,90 @@ bool CompanionEngine::startMediaWorker()
     return true;
 }
 
+bool CompanionEngine::startRealtimeMediaWorker()
+{
+    if (realtimeMediaWorker != nullptr)
+        return true;
+
+    const auto audioStatus = audio.getStatus();
+    if (! audioStatus.running
+        || std::abs (audioStatus.sampleRate - static_cast<double> (opusIntervalSampleRate)) >= 0.5)
+    {
+        lastNetworkError = "Select an audio device running at 48 kHz before starting realtime media.";
+        lastNetworkDetail = "Native realtime Opus uses the same fixed 48 kHz ASIO/device clock.";
+        return false;
+    }
+
+    auto worker = std::make_unique<media::RealtimeMediaWorker>();
+    media::RealtimeMediaWorkerSettings settings;
+    settings.audioEngine = &audio;
+    settings.captureChannels = 2;
+    settings.opusBitrateBps = 96'000;
+    settings.callbacks.sendOpusPacket = [this] (std::span<const std::uint8_t> packet,
+                                                const std::int64_t timestampMicros,
+                                                std::string* reason)
+    {
+        // The capture timeline remains active when alone in a room, but no
+        // bytes are retained or routed until a direct SRTP track is open.
+        if (transport.getStatus().peerConnectionCount == 0)
+            return true;
+
+        return transport.sendRealtimeAudioToAll (packet, timestampMicros, reason) != 0;
+    };
+
+    std::string reason;
+    if (! worker->configure (std::move (settings), &reason) || ! worker->start (&reason))
+    {
+        lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+        lastNetworkDetail = "The native realtime Opus worker could not start.";
+        return false;
+    }
+
+    realtimeMediaWorker = std::move (worker);
+    lastNetworkDetail = "Native realtime Opus capture and direct SRTP delivery are active.";
+    return true;
+}
+
 bool CompanionEngine::ensureJoinedRoomMedia()
 {
+    if (roomMode == network::NativeSignalingTransport::RoomMode::realtime)
+    {
+        if (! startRealtimeMediaWorker())
+            return false;
+
+        // A camera can be started before a room exists for native preview.
+        // Once this room is realtime, replace that local-only bridge with the
+        // direct H.264/RTP bridge exactly once. Do not restart a bridge that
+        // is already publishing direct media on later presence events.
+        if (! cameraCaptureEnabled || (cameraBridge != nullptr && ! cameraPreflightActive))
+            return true;
+
+        const auto resumeCameraSettings = cameraCaptureSettings;
+        if (cameraBridge != nullptr)
+        {
+            stopCameraBridge();
+            cameraCaptureEnabled = true;
+            cameraCaptureSettings = resumeCameraSettings;
+        }
+
+        juce::String cameraError;
+        if (startRealtimeCameraBridge (resumeCameraSettings, &cameraError))
+            return true;
+
+        // Losing camera setup must not also lose direct audio. Recreate the
+        // audio worker after stopMediaWorker's safe camera-thread join.
+        stopMediaWorker();
+        cameraCaptureEnabled = false;
+        (void) startRealtimeMediaWorker();
+        const auto failure = cameraError.isNotEmpty()
+            ? cameraError
+            : "The native camera worker could not begin direct realtime capture.";
+        setCameraCaptureFailure (failure);
+        lastNetworkError = failure;
+        lastNetworkDetail = "Camera preflight ended; direct audio-only media was restored.";
+        return false;
+    }
+
     if (mediaWorker != nullptr)
     {
         schedulePendingMediaTiming();
@@ -2584,7 +2887,11 @@ void CompanionEngine::stopMediaWorker()
     if (mediaWorker != nullptr)
         mediaWorker->stop();
 
+    if (realtimeMediaWorker != nullptr)
+        realtimeMediaWorker->stop();
+
     mediaWorker.reset();
+    realtimeMediaWorker.reset();
     mediaWorkerScheduledRevision = 0;
     lastQueuedRemoteAudioBoundaryMicros = 0;
     {
@@ -2592,6 +2899,10 @@ void CompanionEngine::stopMediaWorker()
         remotePeerIntervalMeters.clear();
     }
     remoteVideoPresenter.clearSnapshot();
+    realtimeVideoPresenter.clear();
+    realtimeVideoFormats.clear();
+    pendingRealtimeVideoKeyframes.clear();
+    lastRealtimeVideoFormatAnnouncementMicros.store (0, std::memory_order_release);
     audio.clearRemotePlayout();
 }
 
@@ -2703,6 +3014,99 @@ bool CompanionEngine::startCameraBridge (
     cameraBridgeScheduledRevision = roomClock.revision;
     schedulePendingMediaTiming();
     return true;
+}
+
+bool CompanionEngine::startRealtimeCameraBridge (
+    const video::MediaFoundationVideoCaptureSettings& requestedSettings,
+    juce::String* error)
+{
+    if (realtimeMediaWorker == nullptr || ! realtimeMediaWorker->getStatus().running)
+    {
+        if (error != nullptr)
+            *error = "The realtime audio worker is not running.";
+        return false;
+    }
+
+    // CameraIntervalBridge also owns the proven Media Foundation encoder and
+    // bounded native preview route. A short synthetic clock only anchors its
+    // local timestamp mapping; realtimePassthrough disables every boundary
+    // gate and BPM/BPI keyframe rule.
+    RoomIntervalClock localClock;
+    localClock.roomEpochMicros = roomNowMicros();
+    localClock.bpm = 120.0;
+    localClock.beatsPerInterval = 16;
+    localClock.revision = 1;
+
+    auto bridge = std::make_unique<video::CameraIntervalBridge>();
+    video::CameraIntervalBridgeSettings settings;
+    settings.capture = requestedSettings;
+    settings.initialClock = localClock;
+    settings.realtimePassthrough = true;
+    settings.roomNowMicros = [this] { return roomNowMicros(); };
+    settings.callbacks.submitAccessUnit = [this] (media::H264CaptureAccessUnit&& accessUnit,
+                                                  std::string* reason)
+    {
+        if (transport.getStatus().peerConnectionCount == 0)
+            return true;
+        announceRealtimeVideoFormat (accessUnit);
+        return transport.sendRealtimeVideoToAll (accessUnit.bytes,
+                                                 accessUnit.captureRoomPtsMicros,
+                                                 accessUnit.randomAccess,
+                                                 reason) != 0;
+    };
+    settings.callbacks.submitPreview = [this] (video::MediaFoundationJpegPreviewFrame&& preview)
+    {
+        publishLocalCameraPreview (std::move (preview));
+    };
+    if (nativeGpuPreviewAvailable.load (std::memory_order_acquire))
+    {
+        settings.callbacks.submitGpuPreview = [this] (video::MediaFoundationNv12PreviewFrame&& preview)
+        {
+            publishNativeGpuPreview (std::move (preview));
+        };
+    }
+    settings.callbacks.onDiagnostic = [] (std::string_view) {};
+
+    std::string reason;
+    if (! bridge->start (std::move (settings), &reason))
+    {
+        if (error != nullptr)
+            *error = juce::String::fromUTF8 (reason.c_str());
+        return false;
+    }
+
+    cameraBridge = std::move (bridge);
+    cameraPreflightActive = false;
+    cameraBridgeScheduledRevision = 0;
+    return true;
+}
+
+void CompanionEngine::announceRealtimeVideoFormat (const media::H264CaptureAccessUnit& accessUnit)
+{
+    if (accessUnit.width < 16 || accessUnit.height < 16 || accessUnit.frameRate == 0
+        || ! accessUnit.randomAccess)
+        return;
+
+    // Format metadata is a small direct-control message, never a media
+    // payload. Repeating it only on IDRs means a newly connected peer can
+    // initialize its native decoder before the next independently decodable
+    // H.264 access unit without a signalling-server dependency.
+    const auto timestamp = accessUnit.captureRoomPtsMicros;
+    auto last = lastRealtimeVideoFormatAnnouncementMicros.load (std::memory_order_acquire);
+    if (last != 0 && timestamp > last && timestamp - last < 500'000)
+        return;
+    if (! lastRealtimeVideoFormatAnnouncementMicros.compare_exchange_strong (
+            last, timestamp, std::memory_order_acq_rel, std::memory_order_acquire))
+        return;
+
+    auto message = makeObject();
+    auto& object = objectFor (message);
+    object.setProperty ("type", "realtime-video-format");
+    object.setProperty ("width", static_cast<int> (accessUnit.width));
+    object.setProperty ("height", static_cast<int> (accessUnit.height));
+    object.setProperty ("frameRate", static_cast<int> (accessUnit.frameRate));
+    std::string reason;
+    (void) transport.sendPeerControlToAll (juce::JSON::toString (message, true).toStdString(), &reason);
 }
 
 void CompanionEngine::stopCameraBridge()

@@ -10,6 +10,7 @@
 #if NINJAM_HAS_OPUS_CODEC
  #include "CameraIntervalBridge.h"
  #include "IntervalMediaWorker.h"
+ #include "RealtimeMediaWorker.h"
  #include "RemoteVideoPresenter.h"
 #endif
 
@@ -88,6 +89,12 @@ public:
         std::vector<std::uint8_t> jpeg;
     };
 
+    struct RealtimeVideoFrame
+    {
+        std::uint64_t generation = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+
     CompanionEngine();
     ~CompanionEngine();
 
@@ -104,6 +111,8 @@ public:
     [[nodiscard]] std::optional<LocalCameraPreviewFrame> getLocalCameraPreviewFrame (
         std::uint64_t generation,
         std::uint32_t frameIndex) const;
+    [[nodiscard]] std::optional<RealtimeVideoFrame> getRealtimeVideoFrame (
+        std::uint64_t generation) const;
 
     // Native-only Direct3D preview handoff. The renderer reads a shared,
     // latest-frame snapshot; no raw camera bytes ever pass through WebView2.
@@ -184,6 +193,7 @@ private:
 
 #if NINJAM_HAS_OPUS_CODEC
     bool startMediaWorker();
+    bool startRealtimeMediaWorker();
     // Starts the interval worker once an already-joined room has a usable
     // native audio route. This is also the safe transition point from an
     // offline camera preflight to room-clock capture.
@@ -191,6 +201,8 @@ private:
     void stopMediaWorker();
     bool startCameraBridge (const video::MediaFoundationVideoCaptureSettings& settings,
                             juce::String* error = nullptr);
+    bool startRealtimeCameraBridge (const video::MediaFoundationVideoCaptureSettings& settings,
+                                    juce::String* error = nullptr);
     bool startCameraPreflight (const video::MediaFoundationVideoCaptureSettings& settings,
                                juce::String* error = nullptr);
     void stopCameraBridge();
@@ -201,6 +213,7 @@ private:
                                   const juce::String& detail = {});
     void schedulePendingMediaTiming();
     void queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan);
+    void announceRealtimeVideoFormat (const media::H264CaptureAccessUnit& accessUnit);
 #endif
 
     AudioEngine audio;
@@ -234,6 +247,8 @@ private:
         juce::String displayName;
     };
     std::vector<RoomPeer> roomPeers;
+    network::NativeSignalingTransport::RoomMode roomMode =
+        network::NativeSignalingTransport::RoomMode::interval;
     RoomIntervalClock roomClock;
     std::optional<ScheduledRoomTimingChange> pendingTimingChange;
     bool metronomeEnabled = false;
@@ -267,8 +282,10 @@ private:
     // transport/audio members are torn down. The WebView never receives media
     // bytes; it sees only the counters published by getState().
     std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
+    std::unique_ptr<media::RealtimeMediaWorker> realtimeMediaWorker;
     std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
     video::RemoteVideoPresenter remoteVideoPresenter;
+    video::RealtimeVideoPresenter realtimeVideoPresenter;
     // The interval worker admits decoded sources to the native output FIFO on
     // its own thread, while getState() reads the result from the message/UI
     // thread. These are deliberately interval peaks, not a browser-derived
@@ -311,6 +328,23 @@ private:
     std::uint64_t mediaWorkerScheduledRevision = 0;
     std::uint64_t cameraBridgeScheduledRevision = 0;
     std::int64_t lastQueuedRemoteAudioBoundaryMicros = 0;
+    struct RealtimeVideoFormat
+    {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t frameRate = 0;
+    };
+    // RTP media and its small reliable format-control message can arrive in
+    // either order. Retain at most one independently decodable AU per peer
+    // until its format arrives, rather than losing the only useful IDR.
+    struct PendingRealtimeVideoKeyframe
+    {
+        std::vector<std::uint8_t> bytes;
+        std::int64_t timestampMicros = 0;
+    };
+    std::unordered_map<std::string, RealtimeVideoFormat> realtimeVideoFormats;
+    std::unordered_map<std::string, PendingRealtimeVideoKeyframe> pendingRealtimeVideoKeyframes;
+    std::atomic<std::int64_t> lastRealtimeVideoFormatAnnouncementMicros { 0 };
 #endif
 };
 

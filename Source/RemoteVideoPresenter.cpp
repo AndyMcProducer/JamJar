@@ -907,4 +907,146 @@ void RemoteVideoPresenter::recordSuccess (const RemoteVideoSnapshot& snapshot) n
     }
 }
 
+struct RealtimeVideoPresenter::DecoderState
+{
+    MediaFoundationH264Decoder decoder;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t frameRate = 0;
+    bool configured = false;
+};
+
+RealtimeVideoPresenter::RealtimeVideoPresenter() = default;
+RealtimeVideoPresenter::~RealtimeVideoPresenter() = default;
+
+bool RealtimeVideoPresenter::submit (std::string peerId,
+                                     const std::span<const std::uint8_t> accessUnit,
+                                     const std::uint32_t width,
+                                     const std::uint32_t height,
+                                     const std::uint32_t frameRate,
+                                     const std::int64_t timestampMicros,
+                                     const bool keyFrame,
+                                     std::string* reason)
+{
+    if (peerId.empty() || peerId.size() > 64 || accessUnit.empty()
+        || accessUnit.size() > transport::kMaxVideoEncodedBytes
+        || width < kMinimumPresentationDimension || height < kMinimumPresentationDimension
+        || (width & 1u) != 0 || (height & 1u) != 0 || frameRate == 0 || frameRate > 120
+        || timestampMicros < 0)
+    {
+        return setReason (reason, "Realtime H.264 frame metadata is invalid.");
+    }
+
+    try
+    {
+        const std::lock_guard lock (mutex);
+        auto& state = decoders[peerId];
+        if (state == nullptr)
+            state = std::make_unique<DecoderState>();
+
+        const auto needsConfiguration = ! state->configured || state->width != width
+                                     || state->height != height || state->frameRate != frameRate;
+        if (needsConfiguration)
+        {
+            // Until an IDR carries SPS/PPS, decoding would be speculative and
+            // could poison the persistent native MFT state. Wait for that
+            // self-describing first frame instead.
+            if (! keyFrame)
+                return setReason (reason, "Waiting for a realtime H.264 keyframe with SPS/PPS.");
+
+            const auto codecConfig = extractAnnexBParameterSets (accessUnit);
+            if (codecConfig.empty())
+                return setReason (reason, "Realtime H.264 keyframe did not include SPS/PPS configuration.");
+
+            MediaFoundationH264DecoderSettings decoderSettings;
+            decoderSettings.width = width;
+            decoderSettings.height = height;
+            decoderSettings.frameRate = frameRate;
+            const auto decodedBytes = static_cast<std::uint64_t> (width)
+                                    * static_cast<std::uint64_t> (height) * 3ULL / 2ULL;
+            if (decodedBytes == 0 || decodedBytes > 64ULL * 1024ULL * 1024ULL)
+                return setReason (reason, "Realtime H.264 dimensions exceed the native decoder limit.");
+            decoderSettings.maxDecodedFrameBytes = static_cast<std::size_t> (decodedBytes);
+
+            const auto configured = state->decoder.configure (decoderSettings, codecConfig);
+            if (! configured)
+            {
+                return setReason (reason, configured.detail.empty()
+                                       ? std::string { "Could not configure the realtime H.264 decoder." }
+                                       : configured.detail);
+            }
+            state->width = width;
+            state->height = height;
+            state->frameRate = frameRate;
+            state->configured = true;
+        }
+
+        transport::VideoAccessUnitView frame;
+        frame.ptsDeltaMicros = 0;
+        frame.durationMicros = std::max (std::uint32_t { 1 }, 1'000'000u / frameRate);
+        frame.randomAccess = keyFrame;
+        frame.bytes = accessUnit;
+        std::vector<DecodedNv12VideoFrame> decodedFrames;
+        const auto decoded = state->decoder.decode (frame, decodedFrames);
+        if (! decoded)
+        {
+            state->configured = false;
+            return setReason (reason, decoded.detail.empty()
+                                   ? std::string { "Realtime H.264 decoder rejected an access unit." }
+                                   : decoded.detail);
+        }
+
+        for (auto& decodedFrame : decodedFrames)
+        {
+            std::vector<std::uint8_t> bgr;
+            std::uint32_t outputWidth = 0;
+            std::uint32_t outputHeight = 0;
+            if (! convertNv12ToBgr (decodedFrame, settings, bgr, outputWidth, outputHeight))
+                continue;
+
+            std::vector<std::uint8_t> jpeg;
+            RemoteVideoPresenterError jpegError = RemoteVideoPresenterError::none;
+            std::string jpegDetail;
+            if (! encodeBgrJpegWithWic (bgr, outputWidth, outputHeight, settings, jpeg,
+                                        jpegError, jpegDetail))
+                return setReason (reason, jpegDetail.empty()
+                                       ? std::string { "Could not encode the realtime video preview." }
+                                       : jpegDetail);
+
+            auto snapshot = std::make_shared<RealtimeVideoSnapshot>();
+            snapshot->peerId = peerId;
+            snapshot->generation = ++nextGeneration;
+            snapshot->timestampMicros = timestampMicros;
+            snapshot->width = outputWidth;
+            snapshot->height = outputHeight;
+            snapshot->jpegBytes = std::move (jpeg);
+            latestSnapshot = std::move (snapshot);
+        }
+
+        return true;
+    }
+    catch (const std::exception& exception)
+    {
+        return setReason (reason, std::string { "Realtime video presentation failed: " } + exception.what());
+    }
+    catch (...)
+    {
+        return setReason (reason, "Realtime video presentation failed.");
+    }
+}
+
+std::shared_ptr<const RealtimeVideoSnapshot> RealtimeVideoPresenter::getLatestSnapshot() const
+{
+    const std::lock_guard lock (mutex);
+    return latestSnapshot;
+}
+
+void RealtimeVideoPresenter::clear()
+{
+    const std::lock_guard lock (mutex);
+    latestSnapshot.reset();
+    decoders.clear();
+    nextGeneration = 0;
+}
+
 } // namespace ninjam::video

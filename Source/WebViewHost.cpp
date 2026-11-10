@@ -20,6 +20,7 @@ struct WebViewHost::ResourceProviderState
     std::mutex mutex;
     IntervalVideoFrameProvider intervalVideoFrameProvider;
     LocalCameraPreviewFrameProvider localCameraPreviewFrameProvider;
+    RealtimeVideoFrameProvider realtimeVideoFrameProvider;
 };
 
 namespace
@@ -29,8 +30,10 @@ constexpr auto commandEventId = "ninjam-command";
 constexpr auto nativeEventId = "ninjam-event";
 constexpr auto intervalVideoResourcePath = "interval-video/frame.jpg";
 constexpr auto localCameraPreviewResourcePath = "local-video/frame.jpg";
+constexpr auto realtimeVideoResourcePath = "realtime-video/frame.jpg";
 constexpr std::size_t maxIntervalVideoBytes = 4U * 1024U * 1024U;
 constexpr std::size_t maxLocalCameraPreviewBytes = 1U * 1024U * 1024U;
+constexpr std::size_t maxRealtimeVideoBytes = 4U * 1024U * 1024U;
 
 juce::var makeObject()
 {
@@ -168,6 +171,16 @@ std::optional<IntervalVideoFrameRequest> parseIntervalVideoFrameRequest (const j
     return IntervalVideoFrameRequest { *generation, static_cast<std::uint32_t> (*frame) };
 }
 
+std::optional<std::uint64_t> parseRealtimeVideoFrameRequest (const juce::String& query)
+{
+    const auto text = query.toStdString();
+    constexpr auto prefix = "?g=";
+    constexpr std::size_t prefixLength = 3;
+    if (text.size() <= prefixLength || text.rfind (prefix, 0) != 0)
+        return std::nullopt;
+    return parseUnsignedQueryValue (std::string_view { text }.substr (prefixLength));
+}
+
 bool looksLikeCompleteJpeg (const std::vector<std::uint8_t>& bytes)
 {
     return bytes.size() >= 4
@@ -205,6 +218,7 @@ WebViewHost::~WebViewHost()
         const std::lock_guard lock (resourceProviderState->mutex);
         resourceProviderState->intervalVideoFrameProvider = {};
         resourceProviderState->localCameraPreviewFrameProvider = {};
+        resourceProviderState->realtimeVideoFrameProvider = {};
     }
 }
 
@@ -224,6 +238,15 @@ void WebViewHost::setLocalCameraPreviewFrameProvider (LocalCameraPreviewFramePro
 
     const std::lock_guard lock (resourceProviderState->mutex);
     resourceProviderState->localCameraPreviewFrameProvider = std::move (provider);
+}
+
+void WebViewHost::setRealtimeVideoFrameProvider (RealtimeVideoFrameProvider provider)
+{
+    if (resourceProviderState == nullptr)
+        return;
+
+    const std::lock_guard lock (resourceProviderState->mutex);
+    resourceProviderState->realtimeVideoFrameProvider = std::move (provider);
 }
 
 juce::WebBrowserComponent::Options WebViewHost::makeOptions (
@@ -360,6 +383,9 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::resourceForPath 
     if (path == localCameraPreviewResourcePath)
         return localCameraPreviewResourceForPath (query, resourceProviderState);
 
+    if (path == realtimeVideoResourcePath)
+        return realtimeVideoResourceForPath (query, resourceProviderState);
+
     // Web assets in this bundle do not need query parameters. Rejecting them
     // makes the dynamic image route the only cache-busting URL surface.
     if (query.isNotEmpty())
@@ -481,6 +507,34 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::localCameraPrevi
     return resource;
 }
 
+std::optional<juce::WebBrowserComponent::Resource> WebViewHost::realtimeVideoResourceForPath (
+    const juce::String& query,
+    const std::shared_ptr<ResourceProviderState>& resourceProviderState)
+{
+    const auto generation = parseRealtimeVideoFrameRequest (query);
+    if (! generation.has_value() || *generation == 0 || resourceProviderState == nullptr)
+        return std::nullopt;
+
+    RealtimeVideoFrameProvider provider;
+    {
+        const std::lock_guard lock (resourceProviderState->mutex);
+        provider = resourceProviderState->realtimeVideoFrameProvider;
+    }
+    if (! provider)
+        return std::nullopt;
+
+    const auto frame = provider (*generation);
+    if (! frame.has_value() || frame->generation != *generation
+        || frame->jpeg.size() > maxRealtimeVideoBytes || ! looksLikeCompleteJpeg (frame->jpeg))
+        return std::nullopt;
+
+    juce::WebBrowserComponent::Resource resource;
+    resource.data.resize (frame->jpeg.size());
+    std::memcpy (resource.data.data(), frame->jpeg.data(), frame->jpeg.size());
+    resource.mimeType = "image/jpeg";
+    return resource;
+}
+
 juce::String WebViewHost::mimeTypeFor (const juce::String& path)
 {
     const auto extension = juce::File { path }.getFileExtension().toLowerCase();
@@ -542,6 +596,7 @@ void WebViewHost::publishState()
         auto payload = makeObject();
         auto& object = objectFor (payload);
         object.setProperty ("room", room->getProperty ("id"));
+        object.setProperty ("mode", room->getProperty ("mode"));
         // Keep the WebView's presence display tied to the native signalling
         // state. A submitted join command is not the same thing as actually
         // being accepted into a room.
@@ -558,12 +613,19 @@ void WebViewHost::publishState()
         object.setProperty ("readyDataChannelPeerCount", nativeTransport != nullptr
                                                             ? nativeTransport->getProperty ("readyDataChannelPeerCount")
                                                             : juce::var { 0 });
+        object.setProperty ("readyRealtimeMediaPeerCount", nativeTransport != nullptr
+                                                            ? nativeTransport->getProperty ("readyRealtimeMediaPeerCount")
+                                                            : juce::var { 0 });
+        object.setProperty ("signalingUrl", nativeTransport != nullptr
+                                            ? nativeTransport->getProperty ("signalingUrl")
+                                            : juce::var {});
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("room", payload));
 
         // Before server acceptance, the engine has a locally seeded fallback
         // clock. It must never be presented as a live room clock in the UI.
         const auto roomConnected = static_cast<bool> (room->getProperty ("connected"));
-        if (roomConnected)
+        const auto roomMode = room->getProperty ("mode").toString();
+        if (roomConnected && roomMode == "interval")
         {
             auto timingPayload = makeObject();
             auto& timing = objectFor (timingPayload);
@@ -605,7 +667,7 @@ void WebViewHost::publishState()
                                         "remotePresentationGeneration"))
                                     : 0;
 
-        if (roomConnected && remotePresentationAvailable && remoteGeneration > 0
+        if (roomConnected && roomMode == "interval" && remotePresentationAvailable && remoteGeneration > 0
             && static_cast<std::uint64_t> (remoteGeneration)
                    != lastPublishedIntervalVideoGeneration)
         {
@@ -657,7 +719,7 @@ void WebViewHost::publishState()
             }
         }
         else if (lastPublishedIntervalVideoGeneration != 0
-                 && (! roomConnected || ! remotePresentationAvailable))
+                 && (! roomConnected || roomMode != "interval" || ! remotePresentationAvailable))
         {
             auto videoPayload = makeObject();
             auto& video = objectFor (videoPayload);
@@ -666,6 +728,42 @@ void WebViewHost::publishState()
             video.setProperty ("sourceHint", "NATIVE A/V PIPELINE — REMOTE INTERVAL CLEARED");
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
             lastPublishedIntervalVideoGeneration = 0;
+        }
+
+        // A direct room's receiver publishes a single current native JPEG
+        // snapshot. This is not a WebView camera stream and carries no
+        // interval schedule: the page only fetches the bounded local resource
+        // when its native generation advances.
+        const auto realtimePresentationAvailable = nativeVideo != nullptr
+                                                && static_cast<bool> (nativeVideo->getProperty (
+                                                    "realtimePresentationAvailable"));
+        const auto realtimeGeneration = nativeVideo != nullptr
+                                      ? static_cast<juce::int64> (nativeVideo->getProperty (
+                                          "realtimePresentationGeneration"))
+                                      : 0;
+        if (roomConnected && roomMode == "realtime" && realtimePresentationAvailable
+            && realtimeGeneration > 0
+            && static_cast<std::uint64_t> (realtimeGeneration)
+                   != lastPublishedRealtimeVideoGeneration)
+        {
+            auto videoPayload = makeObject();
+            auto& video = objectFor (videoPayload);
+            video.setProperty ("available", true);
+            video.setProperty ("resource", realtimeVideoResourcePath);
+            video.setProperty ("generation", realtimeGeneration);
+            video.setProperty ("peerName", nativeVideo->getProperty ("realtimePeerId"));
+            video.setProperty ("width", nativeVideo->getProperty ("realtimeFrameWidth"));
+            video.setProperty ("height", nativeVideo->getProperty ("realtimeFrameHeight"));
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
+            lastPublishedRealtimeVideoGeneration = static_cast<std::uint64_t> (realtimeGeneration);
+        }
+        else if (lastPublishedRealtimeVideoGeneration != 0
+                 && (! roomConnected || roomMode != "realtime" || ! realtimePresentationAvailable))
+        {
+            auto videoPayload = makeObject();
+            objectFor (videoPayload).setProperty ("clear", true);
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
+            lastPublishedRealtimeVideoGeneration = 0;
         }
     }
 
@@ -847,6 +945,7 @@ void WebViewHost::publishState()
         {
             auto mediaPayload = makeObject();
             auto& media = objectFor (mediaPayload);
+            media.setProperty ("mode", nativeMedia->getProperty ("mode"));
             media.setProperty ("running", nativeMedia->getProperty ("running"));
             media.setProperty ("captureFormatAccepted",
                                nativeMedia->getProperty ("captureFormatAccepted"));
@@ -865,6 +964,14 @@ void WebViewHost::publishState()
             media.setProperty ("playoutIssues", nativeMedia->getProperty ("playoutIssues"));
             media.setProperty ("lastError", nativeMedia->getProperty ("lastError"));
             media.setProperty ("detail", nativeMedia->getProperty ("detail"));
+            media.setProperty ("realtimeEncodedPackets",
+                               nativeMedia->getProperty ("realtimeEncodedPackets"));
+            media.setProperty ("realtimeSentPackets",
+                               nativeMedia->getProperty ("realtimeSentPackets"));
+            media.setProperty ("realtimeReceivedPackets",
+                               nativeMedia->getProperty ("realtimeReceivedPackets"));
+            media.setProperty ("realtimeDecodedPackets",
+                               nativeMedia->getProperty ("realtimeDecodedPackets"));
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("media", mediaPayload));
         }
 
@@ -901,6 +1008,7 @@ void WebViewHost::pageFinishedLoading (const juce::String& url)
     // prepared interval even if this host announced it before the reload.
     lastPublishedIntervalVideoGeneration = 0;
     lastPublishedLocalCameraPreviewGeneration = 0;
+    lastPublishedRealtimeVideoGeneration = 0;
     lastPublishedHardwareRevision = 0;
     lastHardwareCatalogPublishMilliseconds = 0;
     publishState();

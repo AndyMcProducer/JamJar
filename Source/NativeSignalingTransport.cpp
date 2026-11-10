@@ -31,6 +31,22 @@ constexpr std::size_t kMinimumQueuedEvents = 16;
 constexpr std::size_t kMaximumQueuedEvents = 4096;
 constexpr char kControlChannelLabel[] = "ninjam-control-v1";
 constexpr char kIntervalChannelLabel[] = "ninjam-interval-v1";
+constexpr char kRealtimeAudioMid[] = "jamjar-audio";
+constexpr char kRealtimeVideoMid[] = "jamjar-video";
+constexpr std::uint8_t kRealtimeOpusPayloadType = 111;
+constexpr std::uint8_t kRealtimeH264PayloadType = 96;
+constexpr std::size_t kMaximumRealtimeAudioBytes = 1'275;
+constexpr std::size_t kMaximumRealtimeVideoAccessUnitBytes = 4 * 1024 * 1024;
+
+[[nodiscard]] const char* roomModeName (const NativeSignalingTransport::RoomMode mode) noexcept
+{
+    return mode == NativeSignalingTransport::RoomMode::realtime ? "realtime" : "interval";
+}
+
+[[nodiscard]] bool isRealtimeMode (const NativeSignalingTransport::Config& config) noexcept
+{
+    return config.roomMode == NativeSignalingTransport::RoomMode::realtime;
+}
 
 [[nodiscard]] juce::String asJuceString (std::string_view text)
 {
@@ -187,6 +203,12 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         std::shared_ptr<rtc::PeerConnection> connection;
         std::shared_ptr<rtc::DataChannel> control;
         std::shared_ptr<rtc::DataChannel> interval;
+        // Realtime rooms use one bidirectional Opus and one bidirectional
+        // H.264 RTP track per peer connection. The packetizer and depacketizer
+        // form a single handler chain so a track can send and receive without
+        // exposing a socket or media object to the WebView.
+        std::shared_ptr<rtc::Track> realtimeAudio;
+        std::shared_ptr<rtc::Track> realtimeVideo;
         bool announcedReady = false;
     };
 
@@ -196,6 +218,7 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
     std::unordered_map<std::string, Peer> peers;
     std::vector<Event> events;
     std::atomic<std::uint64_t> requestSequence { 0 };
+    std::atomic<std::uint32_t> nextRealtimeSsrc { 10'000 };
     std::uint64_t generation = 0;
     std::uint64_t droppedEventCount = 0;
     bool signalingOpen = false;
@@ -340,8 +363,9 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         object.setProperty ("roomId", asJuceString (currentConfig.roomId));
         object.setProperty ("peerId", asJuceString (currentConfig.peerId));
         object.setProperty ("displayName", asJuceString (currentConfig.displayName));
+        object.setProperty ("mode", roomModeName (currentConfig.roomMode));
 
-        if (currentConfig.initialTiming.has_value())
+        if (currentConfig.roomMode == RoomMode::interval && currentConfig.initialTiming.has_value())
         {
             auto timing = makeObject();
             auto& timingObject = objectFor (timing);
@@ -434,10 +458,138 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         return peerConfiguration;
     }
 
+    [[nodiscard]] std::uint32_t allocateRealtimeSsrc() noexcept
+    {
+        // Zero is reserved/invalid in RTP. Wrapping is harmless here because
+        // a fresh peer connection is also a fresh SRTP association, but skip
+        // it explicitly so a long-lived process never emits an invalid SSRC.
+        auto value = nextRealtimeSsrc.fetch_add (1, std::memory_order_relaxed);
+        if (value == 0)
+            value = nextRealtimeSsrc.fetch_add (1, std::memory_order_relaxed);
+        return value;
+    }
+
+    void queueRealtimeFrame (std::uint64_t callbackGeneration,
+                             std::string peerId,
+                             const bool video,
+                             rtc::binary frame,
+                             rtc::FrameInfo info)
+    {
+        const auto maximumBytes = video ? kMaximumRealtimeVideoAccessUnitBytes
+                                        : kMaximumRealtimeAudioBytes;
+        if (frame.empty() || frame.size() > maximumBytes)
+        {
+            diagnosticForGeneration (callbackGeneration,
+                                     video ? "Dropped an invalid realtime H.264 access unit."
+                                           : "Dropped an invalid realtime Opus packet.",
+                                     std::move (peerId));
+            return;
+        }
+
+        Event event;
+        event.kind = video ? EventKind::realtimeVideo : EventKind::realtimeAudio;
+        event.peerId = std::move (peerId);
+        event.mediaKeyFrame = info.isKeyFrame;
+        if (info.timestampSeconds.has_value())
+            event.mediaTimestampMicros = std::chrono::duration_cast<std::chrono::microseconds> (
+                *info.timestampSeconds).count();
+        event.binary.reserve (frame.size());
+        for (const auto byte : frame)
+            event.binary.push_back (std::to_integer<std::uint8_t> (byte));
+        queueEventForGeneration (callbackGeneration, std::move (event));
+    }
+
+    [[nodiscard]] bool configureRealtimeTracks (
+        Peer& peer,
+        const std::uint64_t callbackGeneration,
+        const std::string& peerId,
+        const std::string& localPeerId)
+    {
+#if RTC_ENABLE_MEDIA
+        try
+        {
+            if (peer.connection == nullptr)
+                return false;
+
+            const auto audioSsrc = allocateRealtimeSsrc();
+            auto audioDescription = rtc::Description::Audio (
+                kRealtimeAudioMid, rtc::Description::Direction::SendRecv);
+            audioDescription.addOpusCodec (kRealtimeOpusPayloadType);
+            audioDescription.addSSRC (audioSsrc, "jamjar-audio-" + localPeerId);
+            peer.realtimeAudio = peer.connection->addTrack (audioDescription);
+
+            const auto audioRtp = std::make_shared<rtc::RtpPacketizationConfig> (
+                audioSsrc, "jamjar-audio-" + localPeerId, kRealtimeOpusPayloadType,
+                rtc::OpusRtpPacketizer::DefaultClockRate);
+            const auto audioPacketizer = std::make_shared<rtc::OpusRtpPacketizer> (audioRtp);
+            audioPacketizer->addToChain (std::make_shared<rtc::RtcpSrReporter> (audioRtp));
+            audioPacketizer->addToChain (std::make_shared<rtc::RtcpNackResponder>());
+            audioPacketizer->addToChain (std::make_shared<rtc::OpusRtpDepacketizer>());
+            audioPacketizer->addToChain (std::make_shared<rtc::RtcpReceivingSession>());
+            peer.realtimeAudio->setMediaHandler (audioPacketizer);
+
+            const auto videoSsrc = allocateRealtimeSsrc();
+            auto videoDescription = rtc::Description::Video (
+                kRealtimeVideoMid, rtc::Description::Direction::SendRecv);
+            videoDescription.addH264Codec (kRealtimeH264PayloadType);
+            videoDescription.addSSRC (videoSsrc, "jamjar-video-" + localPeerId);
+            peer.realtimeVideo = peer.connection->addTrack (videoDescription);
+
+            const auto videoRtp = std::make_shared<rtc::RtpPacketizationConfig> (
+                videoSsrc, "jamjar-video-" + localPeerId, kRealtimeH264PayloadType,
+                rtc::H264RtpPacketizer::ClockRate);
+            const auto videoPacketizer = std::make_shared<rtc::H264RtpPacketizer> (
+                rtc::NalUnit::Separator::StartSequence, videoRtp);
+            videoPacketizer->addToChain (std::make_shared<rtc::RtcpSrReporter> (videoRtp));
+            videoPacketizer->addToChain (std::make_shared<rtc::RtcpNackResponder>());
+            videoPacketizer->addToChain (std::make_shared<rtc::H264RtpDepacketizer> (
+                rtc::NalUnit::Separator::StartSequence));
+            videoPacketizer->addToChain (std::make_shared<rtc::RtcpReceivingSession>());
+            peer.realtimeVideo->setMediaHandler (videoPacketizer);
+
+            const auto weak = weak_from_this();
+            peer.realtimeAudio->onFrame ([weak, callbackGeneration, peerId]
+                                         (rtc::binary frame, rtc::FrameInfo info)
+            {
+                if (const auto state = weak.lock())
+                    state->queueRealtimeFrame (callbackGeneration, peerId, false,
+                                                std::move (frame), std::move (info));
+            });
+            peer.realtimeVideo->onFrame ([weak, callbackGeneration, peerId]
+                                         (rtc::binary frame, rtc::FrameInfo info)
+            {
+                if (const auto state = weak.lock())
+                    state->queueRealtimeFrame (callbackGeneration, peerId, true,
+                                                std::move (frame), std::move (info));
+            });
+            return peer.realtimeAudio != nullptr && peer.realtimeVideo != nullptr;
+        }
+        catch (const std::exception& error)
+        {
+            diagnosticForGeneration (callbackGeneration,
+                                     std::string ("Could not configure realtime RTP tracks: ") + error.what(),
+                                     peerId);
+        }
+#else
+        juce::ignoreUnused (peer, callbackGeneration, peerId, localPeerId);
+        diagnosticForGeneration (callbackGeneration,
+                                 "This libdatachannel build has RTP media tracks disabled.", peerId);
+#endif
+        return false;
+    }
+
     [[nodiscard]] std::shared_ptr<rtc::PeerConnection> makePeerConnection (
         const std::string& peerId,
         std::uint64_t callbackGeneration)
     {
+        Config currentConfig;
+        {
+            std::scoped_lock lock (mutex);
+            if (generation != callbackGeneration)
+                return {};
+            currentConfig = config;
+        }
+
         try
         {
             auto connection = std::make_shared<rtc::PeerConnection> (makePeerConfiguration());
@@ -468,13 +620,23 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
                     state->acceptRemoteDataChannel (callbackGeneration, peerId, std::move (channel));
             });
 
+            Peer peer;
+            peer.connection = connection;
+            if (isRealtimeMode (currentConfig))
+            {
+                if (! configureRealtimeTracks (peer, callbackGeneration, peerId, currentConfig.peerId))
+                {
+                    connection->resetCallbacks();
+                    connection->close();
+                    return {};
+                }
+            }
+
             {
                 std::scoped_lock lock (mutex);
                 if (generation != callbackGeneration || peers.contains (peerId))
                     return {};
 
-                Peer peer;
-                peer.connection = connection;
                 peers.emplace (peerId, std::move (peer));
             }
 
@@ -1264,7 +1426,12 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             setReason (reason, "Display name must be 1–48 printable characters.");
             return false;
         }
-        if (newConfig.initialTiming.has_value()
+        if (newConfig.roomMode != RoomMode::interval && newConfig.roomMode != RoomMode::realtime)
+        {
+            setReason (reason, "Room mode is invalid.");
+            return false;
+        }
+        if (newConfig.roomMode == RoomMode::interval && newConfig.initialTiming.has_value()
             && (! std::isfinite (newConfig.initialTiming->bpm)
                 || newConfig.initialTiming->bpm < 20.0
                 || newConfig.initialTiming->bpm > 400.0
@@ -1412,6 +1579,9 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             juce::ignoreUnused (peerId);
             if (bothChannelsOpen (peer))
                 ++status.readyDataChannelPeerCount;
+            if (peer.realtimeAudio != nullptr && peer.realtimeVideo != nullptr
+                && peer.realtimeAudio->isOpen() && peer.realtimeVideo->isOpen())
+                ++status.readyRealtimeMediaPeerCount;
         }
         status.droppedEventCount = droppedEventCount;
         status.roomId = config.roomId;
@@ -1480,6 +1650,35 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         return true;
     }
 
+    [[nodiscard]] std::size_t broadcastDirectControl (const std::string& json,
+                                                       std::string* reason)
+    {
+        std::vector<std::string> peerIds;
+        {
+            std::scoped_lock lock (mutex);
+            peerIds.reserve (peers.size());
+            for (const auto& [peerId, peer] : peers)
+            {
+                juce::ignoreUnused (peer);
+                peerIds.push_back (peerId);
+            }
+        }
+
+        std::size_t sent = 0;
+        std::string firstFailure;
+        for (const auto& peerId : peerIds)
+        {
+            std::string peerReason;
+            if (sendDirectControl (peerId, json, &peerReason))
+                ++sent;
+            else if (firstFailure.empty())
+                firstFailure = std::move (peerReason);
+        }
+        if (sent == 0 && ! firstFailure.empty())
+            setReason (reason, std::move (firstFailure));
+        return sent;
+    }
+
     [[nodiscard]] bool sendIntervalBytes (const std::string& peerId,
                                            std::span<const std::uint8_t> bytes,
                                            std::string* reason)
@@ -1546,6 +1745,73 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
 
         if (sent == 0 && ! firstFailure.empty())
             setReason (reason, std::move (firstFailure));
+        return sent;
+    }
+
+    [[nodiscard]] std::size_t broadcastRealtimeFrame (
+        const std::span<const std::uint8_t> bytes,
+        const std::int64_t timestampMicros,
+        const bool video,
+        const bool keyFrame,
+        std::string* reason)
+    {
+        const auto maximumBytes = video ? kMaximumRealtimeVideoAccessUnitBytes
+                                        : kMaximumRealtimeAudioBytes;
+        if (bytes.empty() || bytes.size() > maximumBytes || timestampMicros < 0)
+        {
+            setReason (reason, video ? "Realtime H.264 access unit is invalid or too large."
+                                    : "Realtime Opus packet is invalid or too large.");
+            return 0;
+        }
+
+        std::vector<std::shared_ptr<rtc::Track>> tracks;
+        {
+            std::scoped_lock lock (mutex);
+            if (! isRealtimeMode (config))
+            {
+                setReason (reason, "Realtime RTP media is available only in a realtime room.");
+                return 0;
+            }
+
+            tracks.reserve (peers.size());
+            for (const auto& [peerId, peer] : peers)
+            {
+                juce::ignoreUnused (peerId);
+                const auto& track = video ? peer.realtimeVideo : peer.realtimeAudio;
+                if (track != nullptr && track->isOpen())
+                    tracks.push_back (track);
+            }
+        }
+
+        if (tracks.empty())
+        {
+            setReason (reason, "No direct realtime RTP tracks are open yet.");
+            return 0;
+        }
+
+        const auto frameTime = std::chrono::duration<double, std::micro> (
+            static_cast<double> (timestampMicros));
+        std::size_t sent = 0;
+        std::string firstFailure;
+        for (const auto& track : tracks)
+        {
+            try
+            {
+                rtc::FrameInfo frameInfo { frameTime };
+                frameInfo.isKeyFrame = keyFrame;
+                track->sendFrame (reinterpret_cast<const rtc::byte*> (bytes.data()), bytes.size(),
+                                  std::move (frameInfo));
+                ++sent;
+            }
+            catch (const std::exception& error)
+            {
+                if (firstFailure.empty())
+                    firstFailure = error.what();
+            }
+        }
+
+        if (sent == 0)
+            setReason (reason, firstFailure.empty() ? "Realtime RTP send failed." : firstFailure);
         return sent;
     }
 
@@ -1646,6 +1912,18 @@ bool NativeSignalingTransport::sendPeerControl (const std::string& peerId,
 #endif
 }
 
+std::size_t NativeSignalingTransport::sendPeerControlToAll (const std::string& json,
+                                                             std::string* reason)
+{
+#if RTC_ENABLE_WEBSOCKET
+    return impl != nullptr ? impl->broadcastDirectControl (json, reason) : 0;
+#else
+    juce::ignoreUnused (json);
+    setReason (reason, "This libdatachannel build has WebSocket support disabled.");
+    return 0;
+#endif
+}
+
 bool NativeSignalingTransport::sendInterval (const std::string& peerId,
                                               std::span<const std::uint8_t> bytes,
                                               std::string* reason)
@@ -1672,6 +1950,39 @@ std::size_t NativeSignalingTransport::sendIntervalToAll (std::span<const std::ui
 #else
     juce::ignoreUnused (bytes);
     setReason (reason, "This libdatachannel build has WebSocket support disabled.");
+    return 0;
+#endif
+}
+
+std::size_t NativeSignalingTransport::sendRealtimeAudioToAll (
+    const std::span<const std::uint8_t> opusPacket,
+    const std::int64_t timestampMicros,
+    std::string* reason)
+{
+#if RTC_ENABLE_MEDIA
+    return impl != nullptr ? impl->broadcastRealtimeFrame (opusPacket, timestampMicros,
+                                                           false, false, reason)
+                           : 0;
+#else
+    juce::ignoreUnused (opusPacket, timestampMicros);
+    setReason (reason, "This libdatachannel build has RTP media tracks disabled.");
+    return 0;
+#endif
+}
+
+std::size_t NativeSignalingTransport::sendRealtimeVideoToAll (
+    const std::span<const std::uint8_t> h264AccessUnit,
+    const std::int64_t timestampMicros,
+    const bool keyFrame,
+    std::string* reason)
+{
+#if RTC_ENABLE_MEDIA
+    return impl != nullptr ? impl->broadcastRealtimeFrame (h264AccessUnit, timestampMicros,
+                                                           true, keyFrame, reason)
+                           : 0;
+#else
+    juce::ignoreUnused (h264AccessUnit, timestampMicros, keyFrame);
+    setReason (reason, "This libdatachannel build has RTP media tracks disabled.");
     return 0;
 #endif
 }

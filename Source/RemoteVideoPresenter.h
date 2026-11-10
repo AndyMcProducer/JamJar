@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ninjam::video
@@ -175,6 +176,51 @@ private:
     std::atomic<bool> hasSnapshot { false };
     mutable std::mutex detailMutex;
     std::string lastDetail;
+};
+
+// The realtime counterpart keeps one Media Foundation decoder per remote
+// peer. It accepts one already-depacketized Annex-B H.264 access unit at a
+// time and publishes only the latest bounded JPEG snapshot to the WebView
+// resource provider. No camera, RTP track, socket, or raw NV12 frame crosses
+// the page boundary.
+struct RealtimeVideoSnapshot
+{
+    std::string peerId;
+    std::uint64_t generation = 0;
+    std::int64_t timestampMicros = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> jpegBytes;
+};
+
+class RealtimeVideoPresenter final
+{
+public:
+    RealtimeVideoPresenter();
+    ~RealtimeVideoPresenter();
+
+    RealtimeVideoPresenter (const RealtimeVideoPresenter&) = delete;
+    RealtimeVideoPresenter& operator= (const RealtimeVideoPresenter&) = delete;
+
+    [[nodiscard]] bool submit (std::string peerId,
+                               std::span<const std::uint8_t> accessUnit,
+                               std::uint32_t width,
+                               std::uint32_t height,
+                               std::uint32_t frameRate,
+                               std::int64_t timestampMicros,
+                               bool keyFrame,
+                               std::string* reason = nullptr);
+    [[nodiscard]] std::shared_ptr<const RealtimeVideoSnapshot> getLatestSnapshot() const;
+    void clear();
+
+private:
+    struct DecoderState;
+
+    mutable std::mutex mutex;
+    std::unordered_map<std::string, std::unique_ptr<DecoderState>> decoders;
+    std::shared_ptr<const RealtimeVideoSnapshot> latestSnapshot;
+    std::uint64_t nextGeneration = 0;
+    RemoteVideoPresenterSettings settings;
 };
 
 } // namespace ninjam::video

@@ -104,6 +104,7 @@ bool CameraIntervalBridgeSettings::isValid() const noexcept
         && callbacks.submitAccessUnit != nullptr
         && isFinitePositiveMicros (keyframeLeadMicros)
         && isFinitePositiveMicros (keyframeGraceMicros)
+        && isFinitePositiveMicros (realtimeKeyframeIntervalMicros)
         && maxConsecutiveReadFailures != 0;
 }
 
@@ -375,6 +376,20 @@ void CameraIntervalBridge::captureLoop()
             return;
         }
 
+        // A live RTP receiver must be able to begin decode promptly, but it
+        // must not wait for a BPM/BPI boundary. Request an opening IDR and a
+        // modest periodic cadence so a peer which joins later gets a clean
+        // decoder entry point even when no RTCP PLI has been emitted yet.
+        std::int64_t nextRealtimeKeyframeRequestMicros = 0;
+        if (settings.realtimePassthrough)
+        {
+            capture.requestKeyFrame();
+            ++requestedKeyframes;
+            const auto now = settings.roomNowMicros();
+            if (now > 0)
+                nextRealtimeKeyframeRequestMicros = now + settings.realtimeKeyframeIntervalMicros;
+        }
+
         // Publish the source-reader format only after Media Foundation has
         // successfully negotiated it. A device is allowed to return a valid
         // actual type which differs from the requested selection.
@@ -412,8 +427,19 @@ void CameraIntervalBridge::captureLoop()
                 break;
             }
 
-            applyPendingTimingChanges (nowBeforeRead);
-            updateBoundaryTarget (capture, nowBeforeRead);
+            if (! settings.realtimePassthrough)
+            {
+                applyPendingTimingChanges (nowBeforeRead);
+                updateBoundaryTarget (capture, nowBeforeRead);
+            }
+            else if (nextRealtimeKeyframeRequestMicros > 0
+                     && nowBeforeRead >= nextRealtimeKeyframeRequestMicros)
+            {
+                capture.requestKeyFrame();
+                ++requestedKeyframes;
+                nextRealtimeKeyframeRequestMicros = nowBeforeRead
+                                                   + settings.realtimeKeyframeIntervalMicros;
+            }
 
             auto read = capture.readNext();
             // A D3D-aware MFT may only reveal that it rejects system-memory
@@ -493,8 +519,11 @@ void CameraIntervalBridge::captureLoop()
                 break;
             }
 
-            applyPendingTimingChanges (nowAfterRead);
-            updateBoundaryTarget (capture, nowAfterRead);
+            if (! settings.realtimePassthrough)
+            {
+                applyPendingTimingChanges (nowAfterRead);
+                updateBoundaryTarget (capture, nowAfterRead);
+            }
 
             if (read.hasAccessUnit)
                 handleAccessUnit (std::move (read.accessUnit), nowAfterRead);
@@ -623,6 +652,51 @@ void CameraIntervalBridge::handleAccessUnit (CapturedH264AccessUnit&& accessUnit
     {
         ++droppedAccessUnits;
         reportDiagnostic ("Dropped a camera access unit whose source timestamp cannot be mapped to room time.");
+        return;
+    }
+
+    if (settings.realtimePassthrough)
+    {
+        media::H264CaptureAccessUnit output;
+        output.captureRoomPtsMicros = rawRoomTimestamp;
+        output.durationMicros = accessUnit.durationMicros;
+        output.randomAccess = accessUnit.randomAccess;
+        output.bytes = std::move (accessUnit.bytes);
+        output.codecConfig = std::move (accessUnit.codecConfig);
+        output.width = accessUnit.width;
+        output.height = accessUnit.height;
+        output.frameRate = accessUnit.frameRate;
+
+        std::string deliveryReason;
+        bool delivered = false;
+        try
+        {
+            delivered = settings.callbacks.submitAccessUnit (std::move (output), &deliveryReason);
+        }
+        catch (const std::exception& exception)
+        {
+            reportError (CameraIntervalBridgeError::callbackFailed,
+                         std::string { "The realtime camera delivery callback threw: " } + exception.what());
+            return;
+        }
+        catch (...)
+        {
+            reportError (CameraIntervalBridgeError::callbackFailed,
+                         "The realtime camera delivery callback threw an unknown exception.");
+            return;
+        }
+
+        if (! delivered)
+        {
+            ++droppedAccessUnits;
+            reportError (CameraIntervalBridgeError::deliveryRejected,
+                         deliveryReason.empty() ? "The realtime RTP transport rejected an encoded camera access unit."
+                                                : deliveryReason);
+            return;
+        }
+
+        lastDeliveredRoomMicros = rawRoomTimestamp;
+        ++deliveredAccessUnits;
         return;
     }
 

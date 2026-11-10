@@ -44,6 +44,17 @@ public:
             result.jpeg = frame->jpeg;
             return std::optional<WebViewHost::LocalCameraPreviewFrame> { std::move (result) };
         });
+        browser.setRealtimeVideoFrameProvider ([this] (const std::uint64_t generation)
+        {
+            const auto frame = engine.getRealtimeVideoFrame (generation);
+            if (! frame.has_value())
+                return std::optional<WebViewHost::RealtimeVideoFrame> {};
+
+            WebViewHost::RealtimeVideoFrame result;
+            result.generation = frame->generation;
+            result.jpeg = frame->jpeg;
+            return std::optional<WebViewHost::RealtimeVideoFrame> { std::move (result) };
+        });
         setOpaque (true);
         addAndMakeVisible (browser);
 

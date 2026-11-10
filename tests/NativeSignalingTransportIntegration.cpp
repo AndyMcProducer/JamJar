@@ -21,13 +21,17 @@ struct ObservedEvents
     bool joined = false;
     bool channelsReady = false;
     bool receivedInterval = false;
+    bool realtimeTracksReady = false;
+    bool receivedRealtimeAudio = false;
+    bool receivedRealtimeVideo = false;
     bool timingScheduled = false;
     std::vector<std::string> failures;
 };
 
 void consumeEvents (Transport& transport,
                     ObservedEvents& observed,
-                    const std::vector<std::uint8_t>& expectedInterval)
+                    const std::vector<std::uint8_t>& expectedInterval,
+                    const std::vector<std::uint8_t>& expectedRealtimeAudio = {})
 {
     for (auto event : transport.drainEvents())
     {
@@ -47,6 +51,25 @@ void consumeEvents (Transport& transport,
                 observed.receivedInterval = event.binary == expectedInterval;
                 if (! observed.receivedInterval)
                     observed.failures.push_back ("received interval bytes differed from the sent fragment");
+                break;
+
+            case Transport::EventKind::realtimeAudio:
+                if (! expectedRealtimeAudio.empty())
+                {
+                    observed.receivedRealtimeAudio = event.binary == expectedRealtimeAudio;
+                    if (! observed.receivedRealtimeAudio)
+                        observed.failures.push_back ("received realtime Opus bytes differed from the sent packet");
+                }
+                break;
+
+            case Transport::EventKind::realtimeVideo:
+                if (! expectedRealtimeAudio.empty())
+                {
+                    // The test sender's tiny Annex-B IDR access unit is
+                    // intentionally not decoded here; this asserts native
+                    // RTP H.264 packetization/depacketization, not a codec.
+                    observed.receivedRealtimeVideo = ! event.binary.empty();
+                }
                 break;
 
             case Transport::EventKind::timingScheduled:
@@ -286,7 +309,127 @@ int main()
         return 1;
     }
 
-    std::cout << "NativeSignalingTransport localhost integration passed\n" << std::flush;
     cleanup();
+
+    // Realtime rooms deliberately omit timing and DataChannel traffic. This
+    // confirms the native peers negotiate direct SRTP tracks through the same
+    // signalling service, then preserve one depacketized 20 ms Opus payload.
+    Transport realtimeFirst;
+    Transport realtimeSecond;
+    ObservedEvents realtimeFirstObserved;
+    ObservedEvents realtimeSecondObserved;
+    const auto realtimeRoomId = "realtime-" + suffix;
+    const std::vector<std::uint8_t> realtimePacket { 0xf8, 0xff, 0xfe, 0x7f };
+    const std::vector<std::uint8_t> realtimeVideo { 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21 };
+
+    Transport::Config realtimeFirstConfig;
+    realtimeFirstConfig.roomId = realtimeRoomId;
+    realtimeFirstConfig.peerId = "live-a-" + suffix;
+    realtimeFirstConfig.displayName = "Realtime Alice";
+    realtimeFirstConfig.roomMode = Transport::RoomMode::realtime;
+
+    Transport::Config realtimeSecondConfig;
+    realtimeSecondConfig.roomId = realtimeRoomId;
+    realtimeSecondConfig.peerId = "live-b-" + suffix;
+    realtimeSecondConfig.displayName = "Realtime Bobby";
+    realtimeSecondConfig.roomMode = Transport::RoomMode::realtime;
+
+    if (! realtimeFirst.connect (realtimeFirstConfig, &reason))
+    {
+        std::cerr << "FAILED: first realtime transport could not connect: " << reason << '\n';
+        return 1;
+    }
+    const auto realtimeCleanup = [&]
+    {
+        realtimeFirst.disconnect();
+        realtimeSecond.disconnect();
+    };
+
+    const auto realtimeJoinDeadline = Clock::now() + std::chrono::seconds (5);
+    while (Clock::now() < realtimeJoinDeadline && ! realtimeFirst.getStatus().joined)
+    {
+        consumeEvents (realtimeFirst, realtimeFirstObserved, fragment);
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+    if (! realtimeFirst.getStatus().joined)
+    {
+        const auto ignored = failWithEvents (realtimeFirstObserved, realtimeSecondObserved,
+                                             "first peer did not join the realtime room");
+        static_cast<void> (ignored);
+        realtimeCleanup();
+        return 1;
+    }
+
+    if (! realtimeSecond.connect (realtimeSecondConfig, &reason))
+    {
+        std::cerr << "FAILED: second realtime transport could not connect: " << reason << '\n';
+        realtimeCleanup();
+        return 1;
+    }
+
+    const auto realtimeTrackDeadline = Clock::now() + std::chrono::seconds (15);
+    while (Clock::now() < realtimeTrackDeadline)
+    {
+        consumeEvents (realtimeFirst, realtimeFirstObserved, fragment, realtimePacket);
+        consumeEvents (realtimeSecond, realtimeSecondObserved, fragment, realtimePacket);
+        if (! realtimeFirstObserved.failures.empty() || ! realtimeSecondObserved.failures.empty())
+            break;
+        if (realtimeFirst.getStatus().joined && realtimeSecond.getStatus().joined
+            && realtimeFirst.getStatus().peerConnectionCount == 1
+            && realtimeSecond.getStatus().peerConnectionCount == 1
+            && realtimeFirst.getStatus().readyRealtimeMediaPeerCount == 1
+            && realtimeSecond.getStatus().readyRealtimeMediaPeerCount == 1)
+        {
+            realtimeFirstObserved.realtimeTracksReady = true;
+            realtimeSecondObserved.realtimeTracksReady = true;
+            break;
+        }
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+
+    if (! realtimeFirstObserved.realtimeTracksReady || ! realtimeSecondObserved.realtimeTracksReady)
+    {
+        const auto ignored = failWithEvents (realtimeFirstObserved, realtimeSecondObserved,
+                                             "native peers did not establish direct realtime RTP tracks");
+        static_cast<void> (ignored);
+        realtimeCleanup();
+        return 1;
+    }
+
+    if (realtimeFirst.sendRealtimeAudioToAll (realtimePacket, 20'000, &reason) != 1)
+    {
+        std::cerr << "FAILED: direct realtime Opus send failed: " << reason << '\n';
+        realtimeCleanup();
+        return 1;
+    }
+    if (realtimeFirst.sendRealtimeVideoToAll (realtimeVideo, 20'000, true, &reason) != 1)
+    {
+        std::cerr << "FAILED: direct realtime H.264 send failed: " << reason << '\n';
+        realtimeCleanup();
+        return 1;
+    }
+
+    const auto realtimeReceiveDeadline = Clock::now() + std::chrono::seconds (5);
+    while (Clock::now() < realtimeReceiveDeadline
+           && (! realtimeSecondObserved.receivedRealtimeAudio || ! realtimeSecondObserved.receivedRealtimeVideo))
+    {
+        consumeEvents (realtimeFirst, realtimeFirstObserved, fragment, realtimePacket);
+        consumeEvents (realtimeSecond, realtimeSecondObserved, fragment, realtimePacket);
+        if (! realtimeFirstObserved.failures.empty() || ! realtimeSecondObserved.failures.empty())
+            break;
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+    }
+
+    if (! realtimeSecondObserved.receivedRealtimeAudio || ! realtimeSecondObserved.receivedRealtimeVideo)
+    {
+        const auto ignored = failWithEvents (realtimeFirstObserved, realtimeSecondObserved,
+                                             "direct realtime Opus or H.264 packet did not arrive");
+        static_cast<void> (ignored);
+        realtimeCleanup();
+        return 1;
+    }
+
+    std::cout << "NativeSignalingTransport integration passed (interval DataChannel + realtime RTP)\n" << std::flush;
+    realtimeCleanup();
     return 0;
 }

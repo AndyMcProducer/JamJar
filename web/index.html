@@ -2929,6 +2929,394 @@
         }
         .peer-instrument { font-size: 8px; }
       }
+
+      /* Room routing is an instrument-panel overlay, not a separate app. */
+      .room-directory-layer {
+        position: fixed;
+        z-index: 8;
+        inset: 0;
+        display: none;
+        padding: clamp(12px, 3vw, 34px);
+        place-items: center;
+        background: rgba(2, 7, 8, 0.8);
+        backdrop-filter: blur(8px);
+      }
+
+      .room-directory-layer.is-open { display: grid; }
+
+      .room-directory {
+        display: grid;
+        grid-template-rows: auto auto minmax(0, 1fr);
+        width: min(760px, 100%);
+        max-height: min(720px, calc(100vh - 28px));
+        overflow: hidden;
+        border: 1px solid rgba(136, 231, 220, 0.4);
+        background:
+          linear-gradient(90deg, rgba(199, 250, 76, 0.06) 1px, transparent 1px),
+          linear-gradient(rgba(199, 250, 76, 0.04) 1px, transparent 1px),
+          #091213;
+        background-size: 24px 24px, 24px 24px, auto;
+        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), inset 0 0 0 1px rgba(199, 250, 76, 0.05);
+      }
+
+      .room-directory-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 20px;
+        align-items: start;
+        padding: 19px 20px 15px;
+        border-bottom: 1px solid var(--line-strong);
+        background: rgba(4, 12, 13, 0.84);
+      }
+
+      .room-directory-kicker,
+      .directory-heading-copy span,
+      .directory-feedback,
+      .directory-tab,
+      .directory-room-meta,
+      .directory-mode-tag,
+      .mode-path span,
+      .mode-path small,
+      .realtime-transport span,
+      .realtime-transport small {
+        font-family: var(--mono);
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+      }
+
+      .room-directory-kicker {
+        margin: 0 0 7px;
+        color: var(--lime);
+        font-size: 9px;
+      }
+
+      .directory-heading-copy h1 {
+        margin: 0;
+        font-size: clamp(20px, 3.2vw, 28px);
+        line-height: 1;
+        letter-spacing: -0.05em;
+      }
+
+      .directory-heading-copy span {
+        display: block;
+        margin-top: 9px;
+        color: var(--muted);
+        font-size: 9px;
+      }
+
+      .directory-close {
+        min-width: 37px;
+        height: 32px;
+        padding: 0 9px;
+        border: 1px solid var(--line-strong);
+        color: var(--muted);
+        background: rgba(255, 255, 255, 0.02);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .directory-close:hover { border-color: var(--coral); color: var(--coral); }
+
+      .directory-tabs {
+        display: flex;
+        gap: 0;
+        padding: 0 20px;
+        border-bottom: 1px solid var(--line);
+        background: rgba(7, 16, 17, 0.84);
+      }
+
+      .directory-tab {
+        position: relative;
+        min-height: 39px;
+        padding: 0 15px;
+        border: 0;
+        color: var(--dim);
+        background: transparent;
+        font-size: 9px;
+      }
+
+      .directory-tab::after {
+        position: absolute;
+        right: 15px;
+        bottom: -1px;
+        left: 15px;
+        height: 2px;
+        content: "";
+        background: var(--lime);
+        opacity: 0;
+        transform: scaleX(0.5);
+        transition: opacity 140ms ease, transform 140ms ease;
+      }
+
+      .directory-tab[aria-selected="true"] { color: var(--text); }
+      .directory-tab[aria-selected="true"]::after { opacity: 1; transform: scaleX(1); }
+
+      .room-directory-content {
+        min-height: 0;
+        overflow: auto;
+        padding: 16px 20px 20px;
+      }
+
+      .directory-view { display: grid; gap: 13px; }
+      .directory-view[hidden] { display: none; }
+
+      .directory-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .directory-feedback {
+        min-height: 16px;
+        color: var(--muted);
+        font-size: 9px;
+      }
+
+      .directory-feedback.is-error { color: var(--coral); }
+      .directory-feedback.is-loading { color: var(--amber); }
+
+      .directory-refresh {
+        flex: none;
+        min-width: 76px;
+        height: 29px;
+        padding: 0 10px;
+        border: 1px solid rgba(136, 231, 220, 0.36);
+        color: var(--cyan);
+        background: rgba(136, 231, 220, 0.045);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+      }
+
+      .directory-refresh:hover:not(:disabled) { border-color: var(--cyan); background: rgba(136, 231, 220, 0.1); }
+      .directory-refresh:disabled { cursor: wait; color: var(--dim); border-color: var(--line); }
+
+      .directory-room-list {
+        border-top: 1px solid var(--line-strong);
+        border-bottom: 1px solid var(--line-strong);
+      }
+
+      .directory-room {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 13px;
+        align-items: center;
+        padding: 13px 0;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .directory-room:last-child { border-bottom: 0; }
+
+      .directory-room-main {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 8px 10px;
+        align-items: center;
+      }
+
+      .directory-room-name {
+        min-width: 0;
+        overflow: hidden;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        text-overflow: ellipsis;
+        text-transform: uppercase;
+        white-space: nowrap;
+      }
+
+      .directory-mode-tag {
+        display: inline-flex;
+        min-height: 20px;
+        align-items: center;
+        padding: 0 6px;
+        border: 1px solid currentColor;
+        color: var(--amber);
+        font-size: 8px;
+        white-space: nowrap;
+      }
+
+      .directory-mode-tag.is-realtime { color: var(--cyan); }
+
+      .directory-room-meta {
+        grid-column: 1 / -1;
+        color: var(--muted);
+        font-size: 8px;
+      }
+
+      .directory-join {
+        min-width: 60px;
+        height: 30px;
+        padding: 0 9px;
+        border: 1px solid var(--line-strong);
+        color: var(--lime);
+        background: rgba(199, 250, 76, 0.04);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .directory-join:hover { border-color: var(--lime); background: rgba(199, 250, 76, 0.12); }
+
+      .directory-empty {
+        display: grid;
+        gap: 7px;
+        padding: 25px 0 10px;
+        color: var(--muted);
+      }
+
+      .directory-empty strong {
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .directory-empty span { font-size: 12px; line-height: 1.45; }
+
+      .directory-room-field { display: grid; gap: 7px; }
+      .directory-room-input { height: 44px; }
+
+      .mode-routing {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 5px;
+      }
+
+      .mode-path {
+        position: relative;
+        display: grid;
+        min-height: 132px;
+        padding: 14px;
+        border: 1px solid var(--line-strong);
+        color: var(--text);
+        background: rgba(3, 10, 11, 0.6);
+        text-align: left;
+        transition: border-color 150ms ease, background 150ms ease, transform 150ms ease;
+      }
+
+      .mode-path::before {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 27px;
+        height: 2px;
+        content: "";
+        background: var(--amber);
+      }
+
+      .mode-path[data-room-mode="realtime"]::before { background: var(--cyan); }
+      .mode-path:hover { border-color: rgba(199, 250, 76, 0.58); transform: translateY(-1px); }
+      .mode-path[aria-checked="true"] { border-color: var(--lime); background: rgba(199, 250, 76, 0.08); box-shadow: inset 3px 0 0 var(--lime); }
+
+      .mode-path span { align-self: start; color: var(--muted); font-size: 8px; }
+      .mode-path strong { align-self: center; font-family: var(--mono); font-size: 16px; line-height: 0.96; letter-spacing: -0.06em; }
+      .mode-path small { align-self: end; color: var(--muted); font-size: 8px; line-height: 1.35; }
+      .mode-path[aria-checked="true"] strong { color: var(--lime); }
+
+      .mode-brief {
+        min-height: 37px;
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.4;
+      }
+
+      .directory-create-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 9px;
+        margin-top: 2px;
+      }
+
+      .directory-create-actions .utility-button { min-width: 78px; }
+
+      .realtime-transport {
+        display: grid;
+        grid-template-columns: minmax(150px, 0.75fr) minmax(0, 1.25fr);
+        gap: clamp(18px, 4vw, 52px);
+        align-items: stretch;
+        padding: 19px clamp(17px, 2.6vw, 32px) 23px;
+      }
+
+      .realtime-transport[hidden] { display: none; }
+
+      .realtime-signal-mark {
+        display: grid;
+        align-content: center;
+        min-height: 142px;
+        padding: 17px;
+        border: 1px solid rgba(136, 231, 220, 0.42);
+        background:
+          repeating-linear-gradient(90deg, transparent 0 19px, rgba(136, 231, 220, 0.08) 20px),
+          linear-gradient(135deg, rgba(136, 231, 220, 0.13), rgba(7, 18, 19, 0.6));
+      }
+
+      .realtime-signal-mark span { color: var(--cyan); font-size: 9px; }
+      .realtime-signal-mark strong { margin: 9px 0 6px; color: var(--text); font-family: var(--mono); font-size: clamp(24px, 4vw, 39px); line-height: 0.85; letter-spacing: -0.1em; }
+      .realtime-signal-mark small { color: var(--lime); font-size: 8px; }
+
+      .realtime-detail-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 1px;
+        border: 1px solid var(--line);
+        background: var(--line);
+      }
+
+      .realtime-detail-grid > div {
+        min-height: 70px;
+        padding: 12px;
+        background: #091213;
+      }
+
+      .realtime-detail-grid span { display: block; color: var(--muted); font-size: 8px; }
+      .realtime-detail-grid strong { display: block; margin-top: 8px; overflow: hidden; color: var(--text); font-family: var(--mono); font-size: 12px; letter-spacing: -0.02em; text-overflow: ellipsis; white-space: nowrap; }
+      .realtime-detail-grid strong.is-live { color: var(--lime); }
+
+      .realtime-note {
+        grid-column: 1 / -1;
+        margin: 0;
+        padding: 12px 0 0;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1.4;
+      }
+
+      .transport-panel[data-transport-mode="realtime"] .panel-header { border-bottom-color: rgba(136, 231, 220, 0.38); }
+      .transport-panel[data-transport-mode="realtime"] .section-kicker { color: var(--cyan); }
+
+      @media (max-width: 620px) {
+        .room-directory-layer { padding: 9px; }
+        .room-directory-header { padding: 16px 15px 13px; }
+        .directory-tabs { padding: 0 9px; }
+        .directory-tab { padding: 0 10px; }
+        .room-directory-content { padding: 14px 15px 16px; }
+        .mode-routing,
+        .realtime-transport { grid-template-columns: 1fr; }
+        .mode-path { min-height: 113px; }
+        .realtime-signal-mark { min-height: 104px; }
+      }
+
+      @media (max-width: 430px) {
+        .directory-room { grid-template-columns: minmax(0, 1fr); }
+        .directory-join { width: 100%; }
+        .realtime-detail-grid { grid-template-columns: 1fr; }
+      }
     </style>
   </head>
   <body>
@@ -3147,10 +3535,10 @@
         <section class="panel transport-panel" aria-labelledby="interval-title">
           <header class="panel-header">
             <h1 class="section-kicker" id="interval-title">BPM / BPI interval deck</h1>
-            <span class="section-index">04 / CLOCK</span>
+            <span class="section-index" id="transportIndex">04 / CLOCK</span>
           </header>
 
-          <div class="transport-body">
+          <div class="transport-body" id="intervalTransportBody">
             <div class="transport-focus">
               <div class="transport-ring" id="transportRing" role="img" aria-label="No active room interval">
                 <div class="transport-core">
@@ -3190,7 +3578,7 @@
 
           </div>
 
-          <div class="interval-lane">
+          <div class="interval-lane" id="intervalLane">
             <div class="beat-labels"><span id="takeIntervalLabel">YOUR TAKE / AWAITING ROOM</span><span>NEXT A/V PLAYBACK</span></div>
             <div class="beat-lane" id="beatLane" aria-label="Room interval progress"></div>
             <p class="handoff-note">Native room timing is required before interval capture and synchronized A/V playback begin.</p>
@@ -3207,6 +3595,33 @@
               <p class="pending-tempo" id="pendingTempo" hidden></p>
             </div>
           </div>
+
+          <section class="realtime-transport" id="realtimeTransport" aria-live="polite" hidden>
+            <div class="realtime-signal-mark">
+              <span>Native media path</span>
+              <strong>DIRECT<br>RTP</strong>
+              <small>NO INTERVAL CLOCK</small>
+            </div>
+            <div class="realtime-detail-grid">
+              <div>
+                <span>Room</span>
+                <strong id="realtimeRoomName">ROOM —</strong>
+              </div>
+              <div>
+                <span>Remote tracks</span>
+                <strong id="realtimePeerReadout">AWAITING PEERS</strong>
+              </div>
+              <div>
+                <span>Native route</span>
+                <strong class="is-live" id="realtimePathReadout">RTP STANDBY</strong>
+              </div>
+              <div>
+                <span>Clock</span>
+                <strong>NOT APPLICABLE</strong>
+              </div>
+              <p class="realtime-note">Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.</p>
+            </div>
+          </section>
         </section>
 
         <aside class="panel diagnostics-panel" aria-labelledby="network-title">
@@ -3237,7 +3652,7 @@
               <strong id="queueSize">—</strong>
             </div>
             <div class="diagnostic-row">
-              <span>Interval I/O</span>
+              <span id="mediaIoLabel">Interval I/O</span>
               <strong id="intervalIo">TX 0 / RX 0 / PLAY 0</strong>
             </div>
 
@@ -3301,6 +3716,63 @@
       </main>
     </div>
 
+    <div class="room-directory-layer" id="roomDirectoryLayer" aria-hidden="true">
+      <section class="room-directory" role="dialog" aria-modal="true" aria-labelledby="roomDirectoryTitle">
+        <header class="room-directory-header">
+          <div class="directory-heading-copy">
+            <p class="room-directory-kicker">Room signal / native routing</p>
+            <h1 id="roomDirectoryTitle">Find a public room</h1>
+            <span id="roomDirectorySubtitle">Live listings from the configured signalling endpoint</span>
+          </div>
+          <button class="directory-close" id="roomDirectoryClose" type="button" aria-label="Close room chooser">Close</button>
+        </header>
+
+        <div class="directory-tabs" role="tablist" aria-label="Room chooser">
+          <button class="directory-tab" id="roomDirectoryBrowseTab" type="button" role="tab" aria-selected="true" aria-controls="roomDirectoryBrowseView">Public rooms</button>
+          <button class="directory-tab" id="roomDirectoryCreateTab" type="button" role="tab" aria-selected="false" aria-controls="roomDirectoryCreateView">New or named room</button>
+        </div>
+
+        <div class="room-directory-content">
+          <section class="directory-view" id="roomDirectoryBrowseView" role="tabpanel" aria-labelledby="roomDirectoryBrowseTab">
+            <div class="directory-toolbar">
+              <span class="directory-feedback" id="roomDirectoryFeedback" aria-live="polite">Choose a live room or create a named route.</span>
+              <button class="directory-refresh" id="roomDirectoryRefresh" type="button">Refresh</button>
+            </div>
+            <div class="directory-room-list" id="roomDirectoryList" aria-live="polite"></div>
+          </section>
+
+          <form class="directory-view" id="roomDirectoryCreateView" role="tabpanel" aria-labelledby="roomDirectoryCreateTab" hidden>
+            <label class="directory-room-field" for="directoryRoomCode">
+              <span class="field-label">Room name</span>
+              <input class="room-input directory-room-input" id="directoryRoomCode" maxlength="18" autocomplete="off" spellcheck="false" placeholder="name your room" required>
+            </label>
+
+            <div>
+              <span class="field-label">Engage signal path</span>
+              <div class="mode-routing" role="radiogroup" aria-label="Room transport mode">
+                <button class="mode-path" id="intervalModePath" type="button" role="radio" aria-checked="true" data-room-mode="interval">
+                  <span>Interval path</span>
+                  <strong>INTERVAL<br>BPM + BPI</strong>
+                  <small>Delayed-loop jamming with an authoritative room clock.</small>
+                </button>
+                <button class="mode-path" id="realtimeModePath" type="button" role="radio" aria-checked="false" data-room-mode="realtime">
+                  <span>Direct path</span>
+                  <strong>REALTIME<br>DIRECT RTP</strong>
+                  <small>Native audio and video tracks. No BPI counter or loop handoff.</small>
+                </button>
+              </div>
+            </div>
+
+            <p class="mode-brief" id="roomModeBrief">Interval engages the BPM/BPI delayed-loop path for synchronized takes.</p>
+            <div class="directory-create-actions">
+              <button class="utility-button" id="roomDirectoryBack" type="button">Browse</button>
+              <button class="primary-button" id="roomDirectoryJoin" type="submit">Arm room</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+
     <div class="state-layer" id="stateLayer" aria-live="assertive" aria-modal="true" role="dialog" aria-labelledby="stateTitle">
       <div class="state-card">
         <p id="stateKicker">ENGINE STATUS</p>
@@ -3353,6 +3825,16 @@
           metronomePending: false,
           metronomeGainRequestSequence: 0,
           room: "",
+          roomMode: "interval",
+          signalingUrl: "",
+          roomDirectory: {
+            rooms: [],
+            loading: false,
+            error: "",
+            requestSequence: 0,
+            selectedMode: "interval",
+            lastFocused: null
+          },
           tempo: null,
           bpi: null,
           intervalSeconds: 0,
@@ -3446,6 +3928,14 @@
           roomStatusLabel: document.getElementById("roomStatusLabel"),
           headerSession: document.getElementById("headerSession"),
           topRoomName: document.getElementById("topRoomName"),
+          transportTitle: document.getElementById("interval-title"),
+          transportIndex: document.getElementById("transportIndex"),
+          intervalTransportBody: document.getElementById("intervalTransportBody"),
+          intervalLane: document.getElementById("intervalLane"),
+          realtimeTransport: document.getElementById("realtimeTransport"),
+          realtimeRoomName: document.getElementById("realtimeRoomName"),
+          realtimePeerReadout: document.getElementById("realtimePeerReadout"),
+          realtimePathReadout: document.getElementById("realtimePathReadout"),
           monitorToggle: document.getElementById("monitorToggle"),
           metronomeToggle: document.getElementById("metronomeToggle"),
           metronomeGain: document.getElementById("metronomeGain"),
@@ -3543,6 +4033,24 @@
           channelState: document.getElementById("channelState"),
           queueSize: document.getElementById("queueSize"),
           intervalIo: document.getElementById("intervalIo")
+          ,mediaIoLabel: document.getElementById("mediaIoLabel")
+          ,roomDirectoryLayer: document.getElementById("roomDirectoryLayer")
+          ,roomDirectoryTitle: document.getElementById("roomDirectoryTitle")
+          ,roomDirectorySubtitle: document.getElementById("roomDirectorySubtitle")
+          ,roomDirectoryClose: document.getElementById("roomDirectoryClose")
+          ,roomDirectoryBrowseTab: document.getElementById("roomDirectoryBrowseTab")
+          ,roomDirectoryCreateTab: document.getElementById("roomDirectoryCreateTab")
+          ,roomDirectoryBrowseView: document.getElementById("roomDirectoryBrowseView")
+          ,roomDirectoryCreateView: document.getElementById("roomDirectoryCreateView")
+          ,roomDirectoryFeedback: document.getElementById("roomDirectoryFeedback")
+          ,roomDirectoryRefresh: document.getElementById("roomDirectoryRefresh")
+          ,roomDirectoryList: document.getElementById("roomDirectoryList")
+          ,directoryRoomCode: document.getElementById("directoryRoomCode")
+          ,intervalModePath: document.getElementById("intervalModePath")
+          ,realtimeModePath: document.getElementById("realtimeModePath")
+          ,roomModeBrief: document.getElementById("roomModeBrief")
+          ,roomDirectoryBack: document.getElementById("roomDirectoryBack")
+          ,roomDirectoryJoin: document.getElementById("roomDirectoryJoin")
         };
 
         /* Desktop workspace geometry is deliberately kept apart from the
@@ -4092,6 +4600,260 @@
           appState.toastTimer = window.setTimeout(function () {
             elements.toast.classList.remove("is-visible");
           }, 2600);
+        }
+
+        function normaliseRoomMode(mode) {
+          return typeof mode === "string" && mode.trim().toLowerCase() === "realtime"
+            ? "realtime" : "interval";
+        }
+
+        function isRealtimeRoom() {
+          return appState.roomMode === "realtime";
+        }
+
+        function remotePeerCount() {
+          return Array.isArray(appState.roomPeers) ? appState.roomPeers.filter(function (peer) {
+            return peer && !peer.self && peer.id !== appState.selfPeerId;
+          }).length : 0;
+        }
+
+        function renderRoomMode() {
+          var realtime = isRealtimeRoom();
+          if (elements.transportPanel) { elements.transportPanel.dataset.transportMode = realtime ? "realtime" : "interval"; }
+          if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = realtime ? "RTP media I/O" : "Interval I/O"; }
+          if (elements.transportTitle) { elements.transportTitle.textContent = realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"; }
+          if (elements.transportIndex) { elements.transportIndex.textContent = realtime ? "04 / DIRECT" : "04 / CLOCK"; }
+          if (elements.intervalTransportBody) { elements.intervalTransportBody.hidden = realtime; }
+          if (elements.intervalLane) { elements.intervalLane.hidden = realtime; }
+          if (elements.realtimeTransport) { elements.realtimeTransport.hidden = !realtime; }
+          if (elements.realtimeRoomName) { elements.realtimeRoomName.textContent = "ROOM " + (appState.room || "—"); }
+          if (elements.realtimePeerReadout) {
+            var peerCount = remotePeerCount();
+            elements.realtimePeerReadout.textContent = peerCount > 0
+              ? String(peerCount) + (peerCount === 1 ? " PEER READY" : " PEERS READY")
+              : "AWAITING PEERS";
+          }
+          if (elements.realtimePathReadout) {
+            elements.realtimePathReadout.textContent = appState.joined
+              ? (remotePeerCount() ? "RTP TRACKS OPEN" : "RTP ROOM READY")
+              : (appState.joinRequested ? "OPENING RTP PATH" : "RTP STANDBY");
+          }
+          if (elements.topClock && realtime) {
+            elements.topClock.textContent = appState.joined ? "DIRECT RTP" : (appState.joinRequested ? "OPENING RTP" : "RTP STANDBY");
+          }
+        }
+
+        function setRoomMode(mode) {
+          appState.roomMode = normaliseRoomMode(mode);
+          if (isRealtimeRoom()) {
+            appState.hasRoomTiming = false;
+            appState.pendingTiming = null;
+            appState.intervalSeconds = 0;
+            appState.phase = 0;
+            appState.preRollSeconds = 0;
+            appState.currentInterval = null;
+          }
+          renderRoomMode();
+        }
+
+        function setRoomDirectoryView(view) {
+          var create = view === "create";
+          elements.roomDirectoryBrowseTab.setAttribute("aria-selected", String(!create));
+          elements.roomDirectoryCreateTab.setAttribute("aria-selected", String(create));
+          elements.roomDirectoryBrowseView.hidden = create;
+          elements.roomDirectoryCreateView.hidden = !create;
+          elements.roomDirectoryTitle.textContent = create ? "Arm a room route" : "Find a public room";
+          elements.roomDirectorySubtitle.textContent = create
+            ? "Choose exactly one native transport before joining this room."
+            : "Live listings from the configured signalling endpoint";
+          if (create) {
+            window.setTimeout(function () { elements.directoryRoomCode.focus(); }, 0);
+          }
+        }
+
+        function setDirectoryMode(mode) {
+          var selected = normaliseRoomMode(mode);
+          appState.roomDirectory.selectedMode = selected;
+          elements.intervalModePath.setAttribute("aria-checked", String(selected === "interval"));
+          elements.realtimeModePath.setAttribute("aria-checked", String(selected === "realtime"));
+          elements.roomModeBrief.textContent = selected === "realtime"
+            ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
+            : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.";
+          elements.roomDirectoryJoin.textContent = selected === "realtime" ? "Arm direct room" : "Arm interval room";
+        }
+
+        function setRoomDirectoryFeedback(message, kind) {
+          elements.roomDirectoryFeedback.textContent = message;
+          elements.roomDirectoryFeedback.classList.toggle("is-error", kind === "error");
+          elements.roomDirectoryFeedback.classList.toggle("is-loading", kind === "loading");
+        }
+
+        function configuredRoomDirectoryUrl() {
+          var signaling = typeof appState.signalingUrl === "string" ? appState.signalingUrl.trim() : "";
+          if (!/^wss?:\/\//i.test(signaling)) { return ""; }
+          try {
+            var endpoint = new URL(signaling);
+            endpoint.protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
+            endpoint.hash = "";
+            endpoint.search = "";
+            endpoint.pathname = endpoint.pathname.replace(/\/+$/, "") + "/rooms";
+            return endpoint.toString();
+          } catch (error) {
+            return "";
+          }
+        }
+
+        function roomDirectoryEntry(value, index) {
+          value = value && typeof value === "object" ? value : {};
+          var room = typeof value.room === "string" ? value.room.trim()
+            : (typeof value.roomId === "string" ? value.roomId.trim()
+              : (typeof value.id === "string" ? value.id.trim() : (typeof value.name === "string" ? value.name.trim() : "")));
+          if (!room || room.length > 80) { return null; }
+          var peers = Number(value.peerCount);
+          if (!Number.isFinite(peers)) { peers = Number(value.peers); }
+          if (!Number.isFinite(peers) && Array.isArray(value.members)) { peers = value.members.length; }
+          peers = Number.isFinite(peers) && peers >= 0 ? Math.round(peers) : 0;
+          var bpm = Number(value.bpm);
+          if (!Number.isFinite(bpm)) { bpm = Number(value.tempo); }
+          var bpi = Number(value.bpi);
+          return {
+            id: room + "-" + index,
+            room: room,
+            mode: normaliseRoomMode(value.mode),
+            peers: peers,
+            bpm: Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : null,
+            bpi: Number.isFinite(bpi) && bpi > 0 ? Math.round(bpi) : null
+          };
+        }
+
+        function renderRoomDirectoryList() {
+          var directory = appState.roomDirectory;
+          elements.roomDirectoryList.textContent = "";
+          if (directory.loading) {
+            var loading = document.createElement("div");
+            loading.className = "directory-empty";
+            loading.innerHTML = "<strong>Scanning public rooms</strong><span>Reading the current room manifest…</span>";
+            elements.roomDirectoryList.appendChild(loading);
+            return;
+          }
+          if (directory.error) {
+            var error = document.createElement("div");
+            error.className = "directory-empty";
+            error.innerHTML = "<strong>Directory unavailable</strong><span>Refresh when the signalling endpoint is reachable.</span>";
+            elements.roomDirectoryList.appendChild(error);
+            return;
+          }
+          if (!directory.rooms.length) {
+            var empty = document.createElement("div");
+            empty.className = "directory-empty";
+            empty.innerHTML = "<strong>No public rooms right now</strong><span>Create a named room and choose its signal path to start a session.</span>";
+            elements.roomDirectoryList.appendChild(empty);
+            return;
+          }
+          directory.rooms.forEach(function (entry) {
+            var row = document.createElement("article");
+            row.className = "directory-room";
+            var main = document.createElement("div");
+            main.className = "directory-room-main";
+            var tag = document.createElement("span");
+            tag.className = "directory-mode-tag" + (entry.mode === "realtime" ? " is-realtime" : "");
+            tag.textContent = entry.mode === "realtime" ? "REALTIME" : "INTERVAL";
+            var name = document.createElement("strong");
+            name.className = "directory-room-name";
+            name.textContent = entry.room;
+            var meta = document.createElement("span");
+            meta.className = "directory-room-meta";
+            meta.textContent = entry.mode === "realtime"
+              ? String(entry.peers) + (entry.peers === 1 ? " PEER / DIRECT NATIVE RTP" : " PEERS / DIRECT NATIVE RTP")
+              : String(entry.peers) + (entry.peers === 1 ? " PEER" : " PEERS") + " / " +
+                (entry.bpm ? entry.bpm + " BPM" : "BPM PENDING") + " / " + (entry.bpi ? entry.bpi + " BPI" : "BPI PENDING");
+            var join = document.createElement("button");
+            join.className = "directory-join";
+            join.type = "button";
+            join.textContent = "Join";
+            join.addEventListener("click", function () { requestRoomJoin(entry.room, entry.mode); });
+            main.appendChild(tag);
+            main.appendChild(name);
+            main.appendChild(meta);
+            row.appendChild(main);
+            row.appendChild(join);
+            elements.roomDirectoryList.appendChild(row);
+          });
+        }
+
+        function loadRoomDirectory() {
+          var url = configuredRoomDirectoryUrl();
+          if (!url) {
+            appState.roomDirectory.loading = false;
+            appState.roomDirectory.error = "No configured signalling URL yet.";
+            setRoomDirectoryFeedback("Waiting for the native signalling endpoint.", "error");
+            renderRoomDirectoryList();
+            return;
+          }
+          var directory = appState.roomDirectory;
+          var request = ++directory.requestSequence;
+          directory.loading = true;
+          directory.error = "";
+          elements.roomDirectoryRefresh.disabled = true;
+          setRoomDirectoryFeedback("Scanning " + url.replace(/^https?:\/\//i, "") + "…", "loading");
+          renderRoomDirectoryList();
+          window.fetch(url, { method: "GET", headers: { Accept: "application/json" }, cache: "no-store" }).then(function (response) {
+            if (!response.ok) { throw new Error("Directory returned HTTP " + response.status + "."); }
+            return response.json();
+          }).then(function (payload) {
+            if (request !== directory.requestSequence) { return; }
+            var source = Array.isArray(payload) ? payload : (payload && (payload.rooms || payload.data || payload.items));
+            directory.rooms = (Array.isArray(source) ? source : []).map(roomDirectoryEntry).filter(Boolean);
+            directory.loading = false;
+            directory.error = "";
+            setRoomDirectoryFeedback(directory.rooms.length ? String(directory.rooms.length) + " public room" + (directory.rooms.length === 1 ? "" : "s") + " found." : "No public rooms are advertising right now.");
+            renderRoomDirectoryList();
+          }).catch(function (error) {
+            if (request !== directory.requestSequence) { return; }
+            directory.loading = false;
+            directory.error = error && error.message ? error.message : "The room directory could not be loaded.";
+            setRoomDirectoryFeedback(directory.error, "error");
+            renderRoomDirectoryList();
+          }).then(function () {
+            if (request === directory.requestSequence) { elements.roomDirectoryRefresh.disabled = false; }
+          });
+        }
+
+        function openRoomDirectory(view, room) {
+          appState.roomDirectory.lastFocused = document.activeElement;
+          elements.roomDirectoryLayer.classList.add("is-open");
+          elements.roomDirectoryLayer.setAttribute("aria-hidden", "false");
+          if (room) { elements.directoryRoomCode.value = room; }
+          setRoomDirectoryView(view === "create" ? "create" : "browse");
+          if (view !== "create") { loadRoomDirectory(); }
+        }
+
+        function closeRoomDirectory() {
+          elements.roomDirectoryLayer.classList.remove("is-open");
+          elements.roomDirectoryLayer.setAttribute("aria-hidden", "true");
+          if (appState.roomDirectory.lastFocused && typeof appState.roomDirectory.lastFocused.focus === "function") {
+            appState.roomDirectory.lastFocused.focus();
+          }
+        }
+
+        function requestRoomJoin(room, mode) {
+          room = typeof room === "string" ? room.trim() : "";
+          if (!room) {
+            setRoomDirectoryView("create");
+            elements.directoryRoomCode.focus();
+            showToast("Name the room before engaging a signal path.");
+            return false;
+          }
+          appState.room = room;
+          setRoomMode(mode);
+          elements.roomCode.value = room;
+          elements.topRoomName.textContent = "ROOM " + room;
+          elements.inviteText.textContent = "ninjam://join/" + room;
+          if (!bridge.send("room.join", { room: room, roomId: room, mode: appState.roomMode })) { return false; }
+          setConnectionState(false, true, "request");
+          closeRoomDirectory();
+          showToast((appState.roomMode === "realtime" ? "Direct RTP" : "Interval") + " room request sent to the native companion.");
+          return true;
         }
 
         function logEvent(message) {
@@ -5423,6 +6185,14 @@
         }
 
         function renderTiming() {
+          if (isRealtimeRoom()) {
+            appState.hasRoomTiming = false;
+            appState.intervalSeconds = 0;
+            setPendingTiming(null);
+            renderTransport();
+            renderCameraFormat(appState.cameraRunning || appState.cameraRequested);
+            return;
+          }
           var hasTiming = appState.hasRoomTiming &&
             Number.isFinite(appState.tempo) && appState.tempo > 0 &&
             Number.isFinite(appState.bpi) && appState.bpi > 0;
@@ -5471,6 +6241,10 @@
         }
 
         function renderTransport() {
+          if (isRealtimeRoom()) {
+            renderRoomMode();
+            return;
+          }
           if (!appState.hasRoomTiming || !Number.isFinite(appState.intervalSeconds) || appState.intervalSeconds <= 0 ||
               !Number.isFinite(appState.phase) || !Number.isFinite(appState.currentInterval)) {
             elements.transportRing.style.setProperty("--progress", "0%");
@@ -5553,8 +6327,11 @@
             elements.headerSession.dataset.roomMode = roomMode;
           }
           elements.roomStatus.textContent = status;
-          elements.roomStatusLabel.textContent = appState.joined ? "Native room connection active" :
-            (appState.joinRequested ? "Waiting for native room acceptance" : "Awaiting a native room connection");
+          elements.roomStatusLabel.textContent = appState.joined
+            ? (isRealtimeRoom() ? "Native direct RTP room active" : "Native interval room connection active")
+            : (appState.joinRequested
+              ? (isRealtimeRoom() ? "Opening native direct RTP room" : "Waiting for native room acceptance")
+              : "Awaiting a native room connection");
           elements.roomStatus.style.color = appState.joined ? "var(--lime)" :
             (appState.joinRequested ? "var(--amber)" : "var(--coral)");
           elements.connectionState.textContent = appState.joined ? "SYNCED" :
@@ -5565,6 +6342,7 @@
           elements.connectionState.classList.toggle("is-connecting", appState.joinRequested);
           elements.liveDot.classList.toggle("is-offline", !appState.joined && !appState.joinRequested);
           elements.liveDot.classList.toggle("is-connecting", appState.joinRequested);
+          renderRoomMode();
 
           if (!appState.joined && changed) {
             appState.hasRoomTiming = false;
@@ -5607,6 +6385,7 @@
           var remotePeers = Array.isArray(peers) ? peers.filter(function (peer) {
             return peer && typeof peer === "object" && !peer.self && peer.id !== selfPeerId;
           }) : [];
+          renderRoomMode();
           elements.peerList.textContent = "";
           elements.mixSummary.textContent = remotePeers.length === 0
             ? "NO REMOTE PEERS"
@@ -5766,20 +6545,36 @@
             releasedAudioIntervals: Number(payload.releasedAudioIntervals) || 0,
             rejectedInboundPackets: Number(payload.rejectedInboundPackets) || 0,
             playoutIssues: Number(payload.playoutIssues) || 0,
+            mode: nativeText(payload.mode),
+            realtimeEncodedPackets: Number(payload.realtimeEncodedPackets) || 0,
+            realtimeSentPackets: Number(payload.realtimeSentPackets) || 0,
+            realtimeReceivedPackets: Number(payload.realtimeReceivedPackets) || 0,
+            realtimeDecodedPackets: Number(payload.realtimeDecodedPackets) || 0,
             lastError: typeof payload.lastError === "string" ? payload.lastError : "",
             detail: typeof payload.detail === "string" ? payload.detail : ""
           };
           if (elements.intervalIo) {
-            elements.intervalIo.textContent = "TX " + appState.media.outboundAudioIntervals
-              + " / RX " + appState.media.inboundWirePackets
-              + " / PLAY " + appState.media.releasedAudioIntervals
-              + " / Q " + appState.media.queuedOutboundPackets;
+            var directMedia = appState.media.mode === "realtime" || isRealtimeRoom();
+            elements.intervalIo.textContent = directMedia
+              ? "ENC " + appState.media.realtimeEncodedPackets
+                + " / TX " + appState.media.realtimeSentPackets
+                + " / RX " + appState.media.realtimeReceivedPackets
+                + " / DEC " + appState.media.realtimeDecodedPackets
+              : "TX " + appState.media.outboundAudioIntervals
+                + " / RX " + appState.media.inboundWirePackets
+                + " / PLAY " + appState.media.releasedAudioIntervals
+                + " / Q " + appState.media.queuedOutboundPackets;
             var error = appState.media.lastError && appState.media.lastError !== "ok"
               ? appState.media.lastError : "";
-            var queueDetail = "P2P queue: " + appState.media.queuedOutboundPackets + " packets / "
-              + appState.media.queuedOutboundBytes + " bytes; back-pressure "
-              + appState.media.outboundBackpressureCount + "; dropped video takes "
-              + appState.media.droppedOutboundVideoIntervals + ".";
+            var queueDetail = directMedia
+              ? "Direct RTP: encoded " + appState.media.realtimeEncodedPackets + "; sent "
+                + appState.media.realtimeSentPackets + "; received "
+                + appState.media.realtimeReceivedPackets + "; decoded "
+                + appState.media.realtimeDecodedPackets + "."
+              : "P2P queue: " + appState.media.queuedOutboundPackets + " packets / "
+                + appState.media.queuedOutboundBytes + " bytes; back-pressure "
+                + appState.media.outboundBackpressureCount + "; dropped video takes "
+                + appState.media.droppedOutboundVideoIntervals + ".";
             elements.intervalIo.title = error || appState.media.detail
               ? (error || appState.media.detail) + " " + queueDetail
               : queueDetail;
@@ -5837,9 +6632,11 @@
           var gain = normaliseMetronomeGain(state.gain);
           var detail = nativeText(state.detail);
           var waiting = appState.metronomePending === true;
-          var unavailableDetail = !inRoom
+          var unavailableDetail = isRealtimeRoom()
+            ? "Realtime rooms do not use a BPM/BPI metronome."
+            : (!inRoom
             ? "Join a room to enable the metronome."
-            : "The native metronome is unavailable until room timing is ready.";
+            : "The native metronome is unavailable until room timing is ready.");
 
           elements.metronomeToggle.setAttribute("aria-pressed", String(enabled));
           elements.metronomeToggle.disabled = !available || waiting;
@@ -5860,7 +6657,7 @@
           if (elements.metronomeStatus) {
             elements.metronomeStatus.textContent = !inRoom
               ? "JOIN ROOM"
-              : (!available ? "WAIT CLOCK" : (enabled ? "ACTIVE" : "READY"));
+              : (isRealtimeRoom() ? "NO CLOCK" : (!available ? "WAIT CLOCK" : (enabled ? "ACTIVE" : "READY")));
             elements.metronomeStatus.classList.toggle("is-ready", available && !enabled);
             elements.metronomeStatus.classList.toggle("is-active", enabled);
           }
@@ -5933,9 +6730,11 @@
         }
 
         var nativeIntervalFrameRoute = "interval-video/frame.jpg";
+        var nativeRealtimeFrameRoute = "realtime-video/frame.jpg";
         var activeNativePresentation = null;
         var pendingNativePresentation = null;
         var nativeFrameAnimation = 0;
+        var activeRealtimeVideoGeneration = 0;
 
         /*
           Native interval-video hook:
@@ -5963,6 +6762,66 @@
           elements.intervalVideoImage.setAttribute("aria-hidden", "true");
           elements.intervalVideoImage.alt = "";
           elements.intervalVideoViewport.classList.remove("has-native-interval-image");
+        }
+
+        function nativeRealtimeFrameUrl(generation) {
+          if (!Number.isSafeInteger(generation) || generation < 1) { return ""; }
+          return nativeRealtimeFrameRoute + "?g=" + String(generation);
+        }
+
+        function clearNativeRealtimeVideo() {
+          activeRealtimeVideoGeneration = 0;
+          clearNativeIntervalImage();
+          elements.intervalVideo.removeAttribute("src");
+          elements.intervalVideo.load();
+          elements.intervalVideoViewport.classList.remove("has-native-video");
+        }
+
+        function setRealtimeVideo(payload) {
+          payload = payload || {};
+          if (!isRealtimeRoom()) { return; }
+          var available = payload.realtimePresentationAvailable === true || payload.available === true;
+          var generation = Number(payload.realtimePresentationGeneration || payload.generation);
+          if (payload.clear || !available || !Number.isSafeInteger(generation) || generation < 1) {
+            clearNativeRealtimeVideo();
+            elements.videoPeerName.textContent = "NO DIRECT RTP VIDEO";
+            elements.remoteInterval.textContent = "DIRECT RTP";
+            elements.avLockState.firstChild.nodeValue = "A/V WAITING — ";
+            elements.intervalVideoViewport.dataset.videoState = "waiting";
+            elements.videoSourceState.textContent = "DIRECT RTP VIDEO / WAITING";
+            elements.videoSourceHint.textContent = "WAITING FOR A NATIVE REALTIME VIDEO FRAME";
+            return;
+          }
+          var resource = nativeRealtimeFrameUrl(generation);
+          if (!resource) { return; }
+          activeRealtimeVideoGeneration = generation;
+          clearNativeIntervalPresentation();
+          elements.intervalVideo.removeAttribute("src");
+          elements.intervalVideo.load();
+          elements.intervalVideoViewport.classList.remove("has-native-video");
+          elements.intervalVideoImage.dataset.nativeResource = resource;
+          elements.intervalVideoImage.setAttribute("aria-hidden", "false");
+          var peer = typeof payload.realtimePeerId === "string" ? payload.realtimePeerId.trim()
+            : (typeof payload.peerName === "string" ? payload.peerName.trim() : "");
+          elements.intervalVideoImage.alt = peer ? "Direct RTP video from " + peer : "Direct RTP video";
+          elements.videoPeerName.textContent = (peer || "DIRECT RTP PEER").toUpperCase();
+          elements.remoteInterval.textContent = "DIRECT RTP";
+          elements.avLockState.firstChild.nodeValue = "A/V LIVE — ";
+          elements.intervalVideoViewport.dataset.videoState = "live";
+          elements.videoSourceState.textContent = "DIRECT RTP VIDEO / NATIVE";
+          elements.videoSourceHint.textContent = "NATIVE REALTIME FRAME / DIRECT PEER PATH";
+          elements.intervalVideoImage.onload = function () {
+            if (isRealtimeRoom() && activeRealtimeVideoGeneration === generation &&
+                elements.intervalVideoImage.dataset.nativeResource === resource) {
+              elements.intervalVideoViewport.classList.add("has-native-interval-image");
+            }
+          };
+          elements.intervalVideoImage.onerror = function () {
+            if (isRealtimeRoom() && activeRealtimeVideoGeneration === generation) {
+              elements.videoSourceHint.textContent = "NATIVE REALTIME FRAME WAITING";
+            }
+          };
+          elements.intervalVideoImage.src = resource;
         }
 
         function cancelNativeFrameLoop() {
@@ -6158,6 +7017,7 @@
 
         function setIntervalVideo(payload) {
           payload = payload || {};
+          if (isRealtimeRoom()) { return; }
           if (payload.clear) {
             clearNativeIntervalPresentation();
             elements.intervalVideo.removeAttribute("src");
@@ -6246,6 +7106,10 @@
               var connected = typeof payload.connected === "boolean" ? payload.connected : payload.joined === true;
               var joinRequested = payload.joinRequested === true;
               var nativeRoom = typeof payload.room === "string" ? payload.room.trim() : "";
+              if (typeof payload.mode === "string") { setRoomMode(payload.mode); }
+              if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
+                appState.signalingUrl = payload.signalingUrl.trim();
+              }
               // Before a join is accepted the native engine correctly reports
               // no room. Do not let that periodic empty state erase text the
               // musician is currently entering in the editable field.
@@ -6279,11 +7143,35 @@
               var channelReady = Number.isFinite(readyDataChannelPeerCount) && readyDataChannelPeerCount > 0;
               var allPeerChannelsReady = channelReady &&
                 (!Number.isFinite(peerConnectionCount) || peerConnectionCount <= readyDataChannelPeerCount);
-              elements.pathState.textContent = connected
-                ? (remoteCount === 0 ? "ROOM READY" : (allPeerChannelsReady ? "DIRECT P2P"
-                  : (channelReady ? "P2P PARTIAL" : "NEGOTIATING")))
-                : (joinRequested ? "CONNECTING" : "WAITING");
+              if (!connected) {
+                elements.pathState.textContent = joinRequested ? "CONNECTING" : "WAITING";
+              } else if (remoteCount === 0) {
+                elements.pathState.textContent = isRealtimeRoom() ? "RTP READY" : "ROOM READY";
+              } else if (allPeerChannelsReady) {
+                elements.pathState.textContent = isRealtimeRoom() ? "DIRECT RTP" : "DIRECT P2P";
+              } else if (channelReady) {
+                elements.pathState.textContent = isRealtimeRoom() ? "RTP PARTIAL" : "P2P PARTIAL";
+              } else {
+                elements.pathState.textContent = "NEGOTIATING";
+              }
               renderPeers(peers, payload.peerId);
+            } else if (type === "transport") {
+              if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
+                appState.signalingUrl = payload.signalingUrl.trim();
+              }
+              if (typeof payload.mode === "string") { setRoomMode(payload.mode); }
+              if (!isRealtimeRoom() && appState.joined && appState.hasRoomTiming) {
+                if (typeof payload.phase === "number") { appState.phase = payload.phase; }
+                if (typeof payload.preRollSeconds === "number") {
+                  appState.preRollSeconds = Math.max(0, payload.preRollSeconds);
+                }
+                if (typeof payload.intervalSeconds === "number" && payload.intervalSeconds > 0) {
+                  appState.intervalSeconds = payload.intervalSeconds;
+                }
+                if (typeof payload.interval === "number") { appState.currentInterval = payload.interval; }
+                renderTransport();
+              }
+              renderRoomMode();
             } else if (type === "media") {
               applyMediaState(payload);
             } else if (type === "roomTiming" || type === "timing") {
@@ -6304,19 +7192,17 @@
               } else if (payload.pending === null) {
                 setPendingTiming(null);
               }
-            } else if (type === "transport") {
-              if (!appState.joined || !appState.hasRoomTiming) { return; }
-              if (typeof payload.phase === "number") { appState.phase = payload.phase; }
-              if (typeof payload.preRollSeconds === "number") {
-                appState.preRollSeconds = Math.max(0, payload.preRollSeconds);
-              }
-              if (typeof payload.intervalSeconds === "number" && payload.intervalSeconds > 0) {
-                appState.intervalSeconds = payload.intervalSeconds;
-              }
-              if (typeof payload.interval === "number") { appState.currentInterval = payload.interval; }
-              renderTransport();
-            } else if (type === "intervalVideo" || type === "video" || type === "videoState") {
+            } else if (type === "realtimeVideo") {
+              setRealtimeVideo(payload);
+            } else if (type === "intervalVideo" || type === "videoState") {
               setIntervalVideo(payload);
+            } else if (type === "video") {
+              if (isRealtimeRoom() && (payload.realtimePresentationAvailable !== undefined ||
+                  payload.realtimePresentationGeneration !== undefined || payload.resource === nativeRealtimeFrameRoute)) {
+                setRealtimeVideo(payload);
+              } else {
+                setIntervalVideo(payload);
+              }
             } else if (type === "localCameraPreview" || type === "localPreview" || type === "localVideo") {
               setLocalCameraPreview(payload);
             } else if (type === "videoCapture") {
@@ -6340,6 +7226,10 @@
               if (typeof payload.channel === "string") { elements.channelState.textContent = payload.channel; }
               if (typeof payload.path === "string") { elements.pathState.textContent = payload.path; }
             } else if (type === "state") {
+              if (payload.transport && typeof payload.transport.signalingUrl === "string" && /^wss?:\/\//i.test(payload.transport.signalingUrl.trim())) {
+                appState.signalingUrl = payload.transport.signalingUrl.trim();
+              }
+              if (payload.room && typeof payload.room.mode === "string") { setRoomMode(payload.room.mode); }
               setOverlay(payload.kind, payload);
             } else if (type === "event" && payload.message) {
               logEvent(payload.message);
@@ -6356,6 +7246,8 @@
 
         setAudioSetupOpen(appState.audioSetupOpen, false);
         setCameraSetupOpen(appState.cameraSetupOpen, false);
+        setDirectoryMode(appState.roomDirectory.selectedMode);
+        renderRoomMode();
         renderTiming();
         renderMeter(null);
         renderMetronome();
@@ -6388,18 +7280,30 @@
           }
           var room = elements.roomCode.value.trim();
           if (!room) {
-            showToast("Enter a room code before joining.");
-            elements.roomCode.focus();
+            openRoomDirectory("browse");
             return;
           }
-          appState.room = room;
-          elements.topRoomName.textContent = "ROOM " + room;
-          elements.inviteText.textContent = "ninjam://join/" + room;
-          if (!bridge.send("room.join", { room: room, roomId: room })) {
-            return;
+          openRoomDirectory("create", room);
+        });
+
+        elements.roomDirectoryClose.addEventListener("click", closeRoomDirectory);
+        elements.roomDirectoryBrowseTab.addEventListener("click", function () { setRoomDirectoryView("browse"); loadRoomDirectory(); });
+        elements.roomDirectoryCreateTab.addEventListener("click", function () { setRoomDirectoryView("create"); });
+        elements.roomDirectoryBack.addEventListener("click", function () { setRoomDirectoryView("browse"); loadRoomDirectory(); });
+        elements.roomDirectoryRefresh.addEventListener("click", loadRoomDirectory);
+        elements.intervalModePath.addEventListener("click", function () { setDirectoryMode("interval"); });
+        elements.realtimeModePath.addEventListener("click", function () { setDirectoryMode("realtime"); });
+        elements.roomDirectoryCreateView.addEventListener("submit", function (event) {
+          event.preventDefault();
+          requestRoomJoin(elements.directoryRoomCode.value, appState.roomDirectory.selectedMode);
+        });
+        elements.roomDirectoryLayer.addEventListener("click", function (event) {
+          if (event.target === elements.roomDirectoryLayer) { closeRoomDirectory(); }
+        });
+        document.addEventListener("keydown", function (event) {
+          if (event.key === "Escape" && elements.roomDirectoryLayer.classList.contains("is-open")) {
+            closeRoomDirectory();
           }
-          setConnectionState(false, true, "request");
-          showToast("Join request sent to the native companion.");
         });
 
         elements.monitorToggle.addEventListener("click", function () {

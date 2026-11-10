@@ -46,6 +46,15 @@ public:
         std::uint64_t generation,
         std::uint32_t frameIndex)>;
 
+    struct RealtimeVideoFrame
+    {
+        std::uint64_t generation = 0;
+        std::vector<std::uint8_t> jpeg;
+    };
+
+    using RealtimeVideoFrameProvider = std::function<std::optional<RealtimeVideoFrame>(
+        std::uint64_t generation)>;
+
     explicit WebViewHost (CompanionEngine& engine);
     ~WebViewHost() override;
 
@@ -55,6 +64,8 @@ public:
     void setIntervalVideoFrameProvider (IntervalVideoFrameProvider provider);
     // The sole route exposed to this provider is local-video/frame.jpg?g=<generation>&f=0.
     void setLocalCameraPreviewFrameProvider (LocalCameraPreviewFrameProvider provider);
+    // The sole route exposed to this provider is realtime-video/frame.jpg?g=<generation>.
+    void setRealtimeVideoFrameProvider (RealtimeVideoFrameProvider provider);
 
 private:
     struct ResourceProviderState;
@@ -74,6 +85,9 @@ private:
     static std::optional<juce::WebBrowserComponent::Resource> localCameraPreviewResourceForPath (
         const juce::String& query,
         const std::shared_ptr<ResourceProviderState>& resourceProviderState);
+    static std::optional<juce::WebBrowserComponent::Resource> realtimeVideoResourceForPath (
+        const juce::String& query,
+        const std::shared_ptr<ResourceProviderState>& resourceProviderState);
     static juce::String mimeTypeFor (const juce::String& path);
 
     void timerCallback() override;
@@ -86,6 +100,7 @@ private:
     std::shared_ptr<ResourceProviderState> resourceProviderState;
     std::uint64_t lastPublishedIntervalVideoGeneration = 0;
     std::uint64_t lastPublishedLocalCameraPreviewGeneration = 0;
+    std::uint64_t lastPublishedRealtimeVideoGeneration = 0;
     std::uint64_t lastPublishedHardwareRevision = 0;
     std::int64_t lastHardwareCatalogPublishMilliseconds = 0;
 };

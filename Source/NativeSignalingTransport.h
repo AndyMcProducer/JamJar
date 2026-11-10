@@ -18,6 +18,15 @@ namespace ninjam::network
 class NativeSignalingTransport final
 {
 public:
+    // The control plane gives every room exactly one immutable transport
+    // policy. Interval rooms use their existing reliable DataChannel framing;
+    // realtime rooms negotiate native RTP tracks for direct low-latency A/V.
+    enum class RoomMode : std::uint8_t
+    {
+        interval,
+        realtime,
+    };
+
     struct InitialTiming
     {
         double bpm = 120.0;
@@ -44,6 +53,7 @@ public:
         std::string peerId;
         std::string displayName;
         std::vector<IceServer> iceServers;
+        RoomMode roomMode = RoomMode::interval;
         std::optional<InitialTiming> initialTiming;
 
         // The outer interval transport currently emits <= 12 KiB fragments.
@@ -70,6 +80,9 @@ public:
         dataChannelClosed,
         peerControl,
         intervalData,
+        realtimeAudio,
+        realtimeVideo,
+        realtimeTrackOpened,
         serverError,
         diagnostic,
     };
@@ -87,8 +100,11 @@ public:
 
         // Only intervalData owns bytes. These are a single bounded outer
         // interval manifest or fragment; codec/reassembly work stays outside
-        // this class.
+        // this class. Realtime media events own one depacketized Opus or
+        // Annex-B H.264 access unit respectively.
         std::vector<std::uint8_t> binary;
+        std::int64_t mediaTimestampMicros = 0;
+        bool mediaKeyFrame = false;
     };
 
     struct Status
@@ -101,6 +117,7 @@ public:
         // peerConnectionCount: libdatachannel creates the PeerConnection
         // before SCTP/DataChannel negotiation finishes.
         std::size_t readyDataChannelPeerCount = 0;
+        std::size_t readyRealtimeMediaPeerCount = 0;
         std::uint64_t droppedEventCount = 0;
         std::string roomId;
         std::string peerId;
@@ -133,11 +150,24 @@ public:
     [[nodiscard]] bool sendPeerControl (const std::string& peerId,
                                         const std::string& json,
                                         std::string* reason = nullptr);
+    [[nodiscard]] std::size_t sendPeerControlToAll (const std::string& json,
+                                                    std::string* reason = nullptr);
     [[nodiscard]] bool sendInterval (const std::string& peerId,
                                      std::span<const std::uint8_t> bytes,
                                      std::string* reason = nullptr);
     [[nodiscard]] std::size_t sendIntervalToAll (std::span<const std::uint8_t> bytes,
                                                  std::string* reason = nullptr);
+
+    // Direct RTP media for realtime rooms. These functions never route bytes
+    // through signalling or DataChannels. The timestamp is in the caller's
+    // local monotonic media timeline and is packetized by libdatachannel.
+    [[nodiscard]] std::size_t sendRealtimeAudioToAll (std::span<const std::uint8_t> opusPacket,
+                                                       std::int64_t timestampMicros,
+                                                       std::string* reason = nullptr);
+    [[nodiscard]] std::size_t sendRealtimeVideoToAll (std::span<const std::uint8_t> h264AccessUnit,
+                                                       std::int64_t timestampMicros,
+                                                       bool keyFrame,
+                                                       std::string* reason = nullptr);
 
     // The signalling service authorizes this request only for the room host
     // and enforces a minimum two-interval lead. It never changes an active

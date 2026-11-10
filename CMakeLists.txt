@@ -167,6 +167,8 @@ if (NINJAM_HAS_OPUS_CODEC)
             Source/IntervalReceivePipeline.cpp
             Source/IntervalMediaWorker.h
             Source/IntervalMediaWorker.cpp
+            Source/RealtimeMediaWorker.h
+            Source/RealtimeMediaWorker.cpp
             Source/CameraIntervalBridge.h
             Source/CameraIntervalBridge.cpp
             Source/RemoteVideoPresenter.h
