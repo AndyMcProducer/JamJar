@@ -30,6 +30,7 @@ const DEFAULT_START_LEAD_MS = 10_000;
 const MAX_INITIAL_START_AHEAD_MS = 10 * 60_000;
 const MIN_TIMING_CHANGE_LEAD_INTERVALS = 2;
 const MAX_TIMING_CHANGE_AHEAD_INTERVALS = 1_024;
+const ROOM_MODES = new Set(["interval", "realtime"]);
 const ROOM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const PEER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -65,6 +66,23 @@ const httpServer = http.createServer((request, response) => {
       "Cache-Control": "no-store"
     });
     response.end(JSON.stringify({ ok: true, rooms: roomCount, peers: peerCount }));
+    return;
+  }
+
+  // The room directory contains only active public room summaries. It is a
+  // discovery aid, never a media relay; browser/WebView callers can fetch it
+  // before they open a native signalling session.
+  if (request.method === "GET" && request.url === "/rooms") {
+    const nowMs = Date.now();
+    const directory = [...rooms.values()]
+      .map((room) => publicRoomSummary(room, nowMs))
+      .sort((left, right) => left.roomId.localeCompare(right.roomId));
+    response.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*"
+    });
+    response.end(JSON.stringify({ rooms: directory, serverNowMs: nowMs }));
     return;
   }
 
@@ -214,6 +232,9 @@ function handleMessage(client, message) {
     case "get-room-state":
       sendRoomState(client, message.requestId);
       return;
+    case "list-rooms":
+      sendRoomDirectory(client, message.requestId);
+      return;
     case "schedule-timing":
       scheduleTimingChange(client, message);
       return;
@@ -243,8 +264,9 @@ function joinRoom(client, message) {
   const roomId = readIdentifier(message.roomId, ROOM_ID);
   const peerId = readIdentifier(message.peerId, PEER_ID);
   const displayName = readDisplayName(message.displayName);
-  if (!roomId || !peerId || displayName === null) {
-    protocolViolation(client, "invalid-join", "roomId, peerId, or displayName is invalid.", requestId);
+  const requestedMode = readRoomMode(message.mode);
+  if (!roomId || !peerId || displayName === null || requestedMode === null) {
+    protocolViolation(client, "invalid-join", "roomId, peerId, displayName, or room mode is invalid.", requestId);
     return;
   }
 
@@ -254,18 +276,25 @@ function joinRoom(client, message) {
     return;
   }
 
+  if (room && requestedMode !== undefined && requestedMode !== room.mode) {
+    sendError(client, "room-mode-mismatch", "That room uses a different transport mode.", requestId);
+    return;
+  }
+
   const nowMs = Date.now();
   if (!room) {
-    const initialTiming = readInitialTiming(message.initialTiming, nowMs);
+    const mode = requestedMode || "interval";
+    const initialTiming = mode === "interval" ? readInitialTiming(message.initialTiming, nowMs) : undefined;
     if (initialTiming === null) {
-      protocolViolation(client, "invalid-initial-timing", "Initial room timing is invalid.", requestId);
+      protocolViolation(client, "invalid-initial-timing", "Initial interval-room timing is invalid.", requestId);
       return;
     }
     room = {
       id: roomId,
+      mode,
       peers: new Map(),
       hostPeerId: peerId,
-      timing: initialTiming || makeDefaultTiming(nowMs),
+      timing: mode === "interval" ? (initialTiming || makeDefaultTiming(nowMs)) : null,
       pendingTiming: null
     };
     rooms.set(roomId, room);
@@ -353,6 +382,20 @@ function sendRoomState(client, requestId) {
   });
 }
 
+/** @param {Client} client @param {unknown} requestId */
+function sendRoomDirectory(client, requestId) {
+  const nowMs = Date.now();
+  const directory = [...rooms.values()]
+    .map((room) => publicRoomSummary(room, nowMs))
+    .sort((left, right) => left.roomId.localeCompare(right.roomId));
+  sendJson(client, {
+    type: "room-list",
+    requestId: readRequestId(requestId),
+    rooms: directory,
+    serverNowMs: nowMs
+  });
+}
+
 /** @param {Client} client @param {Record<string, unknown>} message */
 function scheduleTimingChange(client, message) {
   const requestId = readRequestId(message.requestId);
@@ -362,6 +405,11 @@ function scheduleTimingChange(client, message) {
   }
   const nowMs = Date.now();
   applyDueTimingChange(room, nowMs);
+
+  if (room.mode !== "interval" || room.timing === null) {
+    sendError(client, "timing-not-supported", "Realtime rooms do not use BPM/BPI interval timing.", requestId);
+    return;
+  }
 
   if (room.hostPeerId !== client.peerId) {
     sendError(client, "not-room-host", "Only the elected room host can schedule timing changes.", requestId);
@@ -526,7 +574,7 @@ function relayControl(client, message) {
 
 /** @param {Room} room @param {number} nowMs */
 function applyDueTimingChange(room, nowMs) {
-  if (!room.pendingTiming || nowMs < room.pendingTiming.epochMs) {
+  if (room.mode !== "interval" || !room.pendingTiming || nowMs < room.pendingTiming.epochMs) {
     return;
   }
 
@@ -638,11 +686,26 @@ function publicTiming(timing) {
 function publicRoom(room, nowMs) {
   return {
     roomId: room.id,
+    mode: room.mode,
     hostPeerId: room.hostPeerId,
     peers: [...room.peers.values()].map(publicPeer),
-    timing: publicTiming(room.timing),
+    timing: room.timing ? publicTiming(room.timing) : null,
     pendingTiming: room.pendingTiming ? publicTiming(room.pendingTiming) : null,
-    currentIntervalId: intervalIdAt(room.timing, nowMs)
+    currentIntervalId: room.timing ? intervalIdAt(room.timing, nowMs) : null
+  };
+}
+
+/** @param {Room} room @param {number} nowMs */
+function publicRoomSummary(room, nowMs) {
+  const host = room.peers.get(room.hostPeerId);
+  return {
+    roomId: room.id,
+    mode: room.mode,
+    peerCount: room.peers.size,
+    hostDisplayName: host?.displayName || "Anonymous",
+    bpm: room.timing ? room.timing.bpm : null,
+    bpi: room.timing ? room.timing.bpi : null,
+    currentIntervalId: room.timing ? intervalIdAt(room.timing, nowMs) : null
   };
 }
 
@@ -712,6 +775,14 @@ function intervalStartAt(timing, intervalId) {
 /** @param {unknown} value */
 function readType(value) {
   return readBoundedString(value, 64);
+}
+
+/** @param {unknown} value */
+function readRoomMode(value) {
+  if (value === undefined) {
+    return undefined;
+  }
+  return typeof value === "string" && ROOM_MODES.has(value) ? value : null;
 }
 
 /** @param {unknown} value */
@@ -851,8 +922,9 @@ function readIntegerEnv(name, fallback, min, max) {
 /**
  * @typedef {object} Room
  * @property {string} id
+ * @property {"interval" | "realtime"} mode
  * @property {Map<string, Client>} peers
  * @property {string} hostPeerId
- * @property {RoomTiming} timing
+ * @property {RoomTiming | null} timing
  * @property {RoomTiming | null} pendingTiming
  */

@@ -2,8 +2,9 @@
 
 This is a small, self-hostable WebSocket control plane for the JamJar
 Companion. It coordinates room membership, WebRTC SDP/ICE negotiation, host
-election, and the authoritative interval clock. It never carries audio or
-video payloads: those travel directly between peers over WebRTC data channels.
+election, room transport mode, and (for interval rooms) the authoritative
+interval clock. It never carries audio or video payloads: those travel directly
+between peers over WebRTC.
 
 ## Run locally
 
@@ -52,6 +53,49 @@ URL. For a local development server, pass an explicit `signalingUrl` of
 The tunnel carries signalling only; configure a TURN server separately for
 peers that cannot establish a direct WebRTC connection.
 
+## Public room directory and transport modes
+
+`GET /rooms` returns only active room summaries. It is CORS-enabled so the
+bundled WebView can show a room picker before it opens a native signalling
+connection. It never exposes peer IDs, SDP, ICE, chat, or media:
+
+```json
+{
+  "rooms": [
+    {
+      "roomId": "friday-jam",
+      "mode": "interval",
+      "peerCount": 3,
+      "hostDisplayName": "Alice",
+      "bpm": 120,
+      "bpi": 16,
+      "currentIntervalId": 42
+    },
+    {
+      "roomId": "live-check",
+      "mode": "realtime",
+      "peerCount": 2,
+      "hostDisplayName": "Bob",
+      "bpm": null,
+      "bpi": null,
+      "currentIntervalId": null
+    }
+  ],
+  "serverNowMs": 1760000000000
+}
+```
+
+Every room has one immutable mode, chosen by its creator:
+
+- `interval` is JamJar's NINJAM-style mode. It has BPM/BPI, an authoritative
+  room clock, and delayed interval A/V delivery over reliable DataChannels.
+- `realtime` has no BPM/BPI clock and rejects `schedule-timing`. It is reserved
+  for JamJar's direct RTP A/V path; the signalling server still carries only
+  SDP/ICE.
+
+Clients may also send `{ "type": "list-rooms" }` over their already-open
+signalling WebSocket and receive `{ "type": "room-list", "rooms": [...] }`.
+
 ## Interval-clock model
 
 The first peer in a room becomes the host. The server creates (or validates
@@ -92,18 +136,20 @@ Optional `requestId` values are reflected in replies to correlate requests.
 ### Join and presence
 
 ```jsonc
-// Client → server. initialTiming is honored only when creating the room.
+// Client → server. `mode` is immutable once the room exists. `initialTiming`
+// is honored only when creating an interval room.
 {
   "type": "join",
   "requestId": "join-1",
   "roomId": "friday-jam",
   "peerId": "alice-9f3",
   "displayName": "Alice",
+  "mode": "interval",
   "initialTiming": { "bpm": 120, "bpi": 16, "epochMs": 1760000000000 }
 }
 
 // Server → joining peer
-{ "type": "welcome", "self": { "peerId": "alice-9f3" }, "room": { "hostPeerId": "alice-9f3", "timing": {} } }
+{ "type": "welcome", "self": { "peerId": "alice-9f3" }, "room": { "hostPeerId": "alice-9f3", "mode": "interval", "timing": {} } }
 
 // Server → existing peers
 { "type": "peer-joined", "roomId": "friday-jam", "peer": { "peerId": "alice-9f3" } }

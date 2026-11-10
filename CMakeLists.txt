@@ -42,6 +42,8 @@ endif()
 add_subdirectory("${NINJAM_JUCE_DIR}" "${CMAKE_BINARY_DIR}/juce")
 
 option(NINJAM_ENABLE_NATIVE_WEBRTC "Link the locally vendored libdatachannel source" ON)
+option(NINJAM_ENABLE_NATIVE_REALTIME_MEDIA
+       "Build libdatachannel RTP media-track support for JamJar realtime rooms" ON)
 set(NINJAM_HAS_LIBDATACHANNEL OFF)
 
 if (NINJAM_ENABLE_NATIVE_WEBRTC)
@@ -59,11 +61,15 @@ if (NINJAM_ENABLE_NATIVE_WEBRTC)
     endforeach()
 
     if (_ninjam_lc_complete)
-        # This companion needs SCTP data channels and libdatachannel's native
-        # WebSocket client for its self-hosted signalling service. It still
-        # deliberately avoids WebRTC media tracks: A/V travels as delayed,
-        # shared-timestamp interval payloads over the data channel.
-        set(NO_MEDIA ON CACHE BOOL "Disable libdatachannel media transport" FORCE)
+        # Interval rooms use SCTP DataChannels, while realtime rooms use
+        # native RTP tracks on the same peer connections. Keep the media
+        # stack available so the latter is an actual P2P transport mode, not
+        # a UI-only label.
+        if (NINJAM_ENABLE_NATIVE_REALTIME_MEDIA)
+            set(NO_MEDIA OFF CACHE BOOL "Disable libdatachannel media transport" FORCE)
+        else()
+            set(NO_MEDIA ON CACHE BOOL "Disable libdatachannel media transport" FORCE)
+        endif()
         set(NO_WEBSOCKET OFF CACHE BOOL "Enable libdatachannel WebSocket support" FORCE)
         set(NO_EXAMPLES ON CACHE BOOL "Disable libdatachannel examples" FORCE)
         set(NO_TESTS ON CACHE BOOL "Disable libdatachannel tests" FORCE)
