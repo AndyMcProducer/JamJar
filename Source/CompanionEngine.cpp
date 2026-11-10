@@ -3049,7 +3049,27 @@ bool CompanionEngine::startRealtimeCameraBridge (
         if (transport.getStatus().peerConnectionCount == 0)
             return true;
         announceRealtimeVideoFormat (accessUnit);
-        return transport.sendRealtimeVideoToAll (accessUnit.bytes,
+
+        // Media Foundation commonly exposes SPS/PPS in the output-type
+        // sequence header rather than repeating them in every IDR. A direct
+        // RTP peer can join after capture starts, so prefix the normalised
+        // Annex-B config on independently decodable AUs. This is native media
+        // data on the RTP track—not control JSON or a WebView payload.
+        std::vector<std::uint8_t> selfDescribingKeyframe;
+        std::span<const std::uint8_t> outboundBytes { accessUnit.bytes };
+        if (accessUnit.randomAccess && ! accessUnit.codecConfig.empty()
+            && accessUnit.codecConfig.size()
+                   <= transport::kMaxVideoEncodedBytes - accessUnit.bytes.size())
+        {
+            selfDescribingKeyframe.reserve (accessUnit.codecConfig.size() + accessUnit.bytes.size());
+            selfDescribingKeyframe.insert (selfDescribingKeyframe.end(), accessUnit.codecConfig.begin(),
+                                            accessUnit.codecConfig.end());
+            selfDescribingKeyframe.insert (selfDescribingKeyframe.end(), accessUnit.bytes.begin(),
+                                            accessUnit.bytes.end());
+            outboundBytes = selfDescribingKeyframe;
+        }
+
+        return transport.sendRealtimeVideoToAll (outboundBytes,
                                                  accessUnit.captureRoomPtsMicros,
                                                  accessUnit.randomAccess,
                                                  reason) != 0;
