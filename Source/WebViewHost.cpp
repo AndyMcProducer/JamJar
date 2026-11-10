@@ -623,6 +623,16 @@ void WebViewHost::publishState()
                 video.setProperty ("generation", static_cast<juce::int64> (presentation->generation));
                 video.setProperty ("playoutBoundaryMicros",
                                    static_cast<juce::int64> (presentation->playoutBoundaryRoomMicros));
+                // The boundary is in the signalling server's clock domain.
+                // Give the WebView a native-calculated relative delay rather
+                // than asking it to compare that timestamp with its own wall
+                // clock, which may differ from the server by seconds.
+                const auto roomNowMicros = static_cast<juce::int64> (
+                    room->getProperty ("nowMicros"));
+                const auto delayMicros = juce::jmax<juce::int64> (
+                    0, presentation->playoutBoundaryRoomMicros - roomNowMicros);
+                video.setProperty ("startDelayMillis",
+                                   static_cast<juce::int64> ((delayMicros + 999) / 1'000));
                 video.setProperty ("timingRevision",
                                    static_cast<juce::int64> (presentation->timingRevision));
                 video.setProperty ("width", static_cast<int> (presentation->width));

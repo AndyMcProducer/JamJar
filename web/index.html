@@ -6034,7 +6034,12 @@
           var presentation = activeNativePresentation;
           if (!presentation) { return; }
 
-          var elapsedMicros = Math.max(0, Date.now() * 1000 - presentation.playoutBoundaryMicros);
+          // `playoutBoundaryMicros` is in the signalling server's clock
+          // domain. Once native code has armed this presentation, animate
+          // with the browser's monotonic clock instead of comparing it to
+          // this machine's wall clock.
+          var elapsedMicros = Math.max(0, Math.round(
+            (window.performance.now() - presentation.activatedAtMillis) * 1000));
           var frameIndex = frameIndexForElapsedMicros(presentation, elapsedMicros);
           displayNativeFrame(presentation, frameIndex);
 
@@ -6063,6 +6068,7 @@
           cancelNativeFrameLoop();
           activeNativePresentation = presentation;
           pendingNativePresentation = null;
+          presentation.activatedAtMillis = window.performance.now();
           applyNativePresentationLabels(presentation, "LOCKED");
           elements.intervalVideo.removeAttribute("src");
           elements.intervalVideo.load();
@@ -6077,9 +6083,12 @@
 
           var generation = Number(payload.generation);
           var boundary = Number(payload.playoutBoundaryMicros);
+          var startDelayMillis = Number(payload.startDelayMillis);
           var interval = Number(payload.interval);
           if (!Number.isSafeInteger(generation) || generation < 1 ||
               !Number.isSafeInteger(boundary) || boundary <= 0 ||
+              !Number.isSafeInteger(startDelayMillis) || startDelayMillis < 0 ||
+              startDelayMillis > 60000 ||
               !Number.isSafeInteger(interval) || interval < 0 ||
               payload.frames.length < 1 || payload.frames.length > 240) {
             return false;
@@ -6112,6 +6121,8 @@
             peerName: typeof payload.peerName === "string" && payload.peerName.trim()
               ? payload.peerName.trim().toUpperCase() : "REMOTE MUSICIAN",
             playoutBoundaryMicros: boundary,
+            startDelayMillis: startDelayMillis,
+            activatedAtMillis: 0,
             frames: frames,
             assets: [],
             startTimer: 0
@@ -6128,10 +6139,9 @@
 
           pendingNativePresentation = presentation;
           applyNativePresentationLabels(presentation, "PREPARED");
-          var delayMillis = Math.max(0, Math.ceil((boundary - Date.now() * 1000) / 1000));
           presentation.startTimer = window.setTimeout(function () {
             activateNativePresentation(presentation);
-          }, delayMillis);
+          }, startDelayMillis);
           return true;
         }
 
