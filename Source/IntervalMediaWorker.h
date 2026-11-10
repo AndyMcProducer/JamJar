@@ -145,6 +145,13 @@ struct IntervalMediaWorkerSettings
     std::size_t maxQueuedVideoAccessUnits = 4'096;
     std::size_t maxQueuedVideoBytes = transport::kMaxVideoEncodedBytes;
 
+    // A complete H.264 interval can contain hundreds of DataChannel
+    // fragments. Retain a bounded unsent queue and retry after SCTP applies
+    // back-pressure, rather than dropping the remainder of the interval in
+    // one burst. Audio always takes priority over this video backlog.
+    std::size_t maxQueuedOutboundBytes = 8 * 1024 * 1024;
+    std::size_t maxOutboundPacketsPerIteration = 4;
+
     std::uint64_t playoutDelayIntervals = 2;
     // Native FIFO pre-roll horizon. Complete A/V pairs are handed to output
     // consumers this many room-clock microseconds before their N+delay
@@ -184,9 +191,13 @@ struct IntervalMediaWorkerStatus
     std::size_t queuedVideoBytes = 0;
     std::size_t activeReassemblies = 0;
     std::size_t pendingPlayoutUnits = 0;
+    std::size_t queuedOutboundPackets = 0;
+    std::size_t queuedOutboundBytes = 0;
     std::uint64_t outboundAudioIntervals = 0;
     std::uint64_t outboundVideoIntervals = 0;
     std::uint64_t outboundWirePackets = 0;
+    std::uint64_t outboundBackpressureCount = 0;
+    std::uint64_t droppedOutboundVideoIntervals = 0;
     std::uint64_t inboundWirePackets = 0;
     std::uint64_t receivedAudioIntervals = 0;
     std::uint64_t receivedVideoIntervals = 0;
@@ -259,6 +270,14 @@ private:
         ScheduledRoomTimingChange change;
     };
 
+    struct PendingOutboundInterval
+    {
+        std::uint64_t intervalId = 0;
+        std::vector<std::vector<std::uint8_t>> wirePackets;
+        std::size_t nextPacket = 0;
+        std::size_t remainingBytes = 0;
+    };
+
     [[nodiscard]] bool initialisePipelines (std::string* reason);
     [[nodiscard]] bool configureEncodersForClock (const RoomIntervalClock& clock,
                                                    std::uint64_t firstIntervalId,
@@ -283,6 +302,11 @@ private:
                               std::int64_t nowRoomMicros);
     void pollPlayout (std::int64_t nowRoomMicros);
     void flushOutbound();
+    [[nodiscard]] bool queueOutboundInterval (bool audio,
+                                               std::uint64_t intervalId,
+                                               std::vector<std::vector<std::uint8_t>> wirePackets);
+    [[nodiscard]] bool sendNextOutboundIntervalPacket (bool audio);
+    void publishOutboundQueueStatus() noexcept;
     void reportError (IntervalMediaWorkerError error, std::string detail = {});
     void reportDiagnostic (std::string detail);
 
@@ -315,6 +339,9 @@ private:
     std::vector<float> captureInterleaved;
     std::vector<EncodedAudioInterval> pendingAudioOutbound;
     std::vector<video::EncodedVideoInterval> pendingVideoOutbound;
+    std::deque<PendingOutboundInterval> outboundAudioQueue;
+    std::deque<PendingOutboundInterval> outboundVideoQueue;
+    std::size_t queuedOutboundBytes = 0;
     bool captureAnchorValid = false;
     std::uint64_t captureAnchorSequence = 0;
     std::int64_t captureAnchorRoomMicros = 0;
@@ -335,9 +362,13 @@ private:
     std::atomic<std::uint64_t> activeTimingRevision { 0 };
     std::atomic<std::size_t> activeReassemblies { 0 };
     std::atomic<std::size_t> pendingPlayoutUnits { 0 };
+    std::atomic<std::size_t> queuedOutboundPackets { 0 };
+    std::atomic<std::size_t> queuedOutboundBytesForStatus { 0 };
     std::atomic<std::uint64_t> outboundAudioIntervals { 0 };
     std::atomic<std::uint64_t> outboundVideoIntervals { 0 };
     std::atomic<std::uint64_t> outboundWirePackets { 0 };
+    std::atomic<std::uint64_t> outboundBackpressureCount { 0 };
+    std::atomic<std::uint64_t> droppedOutboundVideoIntervals { 0 };
     std::atomic<std::uint64_t> inboundWirePackets { 0 };
     std::atomic<std::uint64_t> receivedAudioIntervals { 0 };
     std::atomic<std::uint64_t> receivedVideoIntervals { 0 };

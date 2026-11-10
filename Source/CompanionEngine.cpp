@@ -722,6 +722,10 @@ juce::var CompanionEngine::getState()
                              static_cast<juce::int64> (mediaStatus.activeTimingRevision));
     mediaObject.setProperty ("pendingPlayoutUnits",
                              static_cast<juce::int64> (mediaStatus.pendingPlayoutUnits));
+    mediaObject.setProperty ("queuedOutboundPackets",
+                             static_cast<juce::int64> (mediaStatus.queuedOutboundPackets));
+    mediaObject.setProperty ("queuedOutboundBytes",
+                             static_cast<juce::int64> (mediaStatus.queuedOutboundBytes));
     mediaObject.setProperty ("activeReassemblies",
                              static_cast<juce::int64> (mediaStatus.activeReassemblies));
     mediaObject.setProperty ("outboundAudioIntervals",
@@ -730,6 +734,10 @@ juce::var CompanionEngine::getState()
                              static_cast<juce::int64> (mediaStatus.outboundVideoIntervals));
     mediaObject.setProperty ("outboundWirePackets",
                              static_cast<juce::int64> (mediaStatus.outboundWirePackets));
+    mediaObject.setProperty ("outboundBackpressureCount",
+                             static_cast<juce::int64> (mediaStatus.outboundBackpressureCount));
+    mediaObject.setProperty ("droppedOutboundVideoIntervals",
+                             static_cast<juce::int64> (mediaStatus.droppedOutboundVideoIntervals));
     mediaObject.setProperty ("inboundWirePackets",
                              static_cast<juce::int64> (mediaStatus.inboundWirePackets));
     mediaObject.setProperty ("receivedAudioIntervals",

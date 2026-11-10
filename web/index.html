@@ -5757,6 +5757,10 @@
             captureFormatAccepted: payload.captureFormatAccepted === true,
             outboundAudioIntervals: Number(payload.outboundAudioIntervals) || 0,
             outboundWirePackets: Number(payload.outboundWirePackets) || 0,
+            queuedOutboundPackets: Number(payload.queuedOutboundPackets) || 0,
+            queuedOutboundBytes: Number(payload.queuedOutboundBytes) || 0,
+            outboundBackpressureCount: Number(payload.outboundBackpressureCount) || 0,
+            droppedOutboundVideoIntervals: Number(payload.droppedOutboundVideoIntervals) || 0,
             inboundWirePackets: Number(payload.inboundWirePackets) || 0,
             receivedAudioIntervals: Number(payload.receivedAudioIntervals) || 0,
             releasedAudioIntervals: Number(payload.releasedAudioIntervals) || 0,
@@ -5768,10 +5772,17 @@
           if (elements.intervalIo) {
             elements.intervalIo.textContent = "TX " + appState.media.outboundAudioIntervals
               + " / RX " + appState.media.inboundWirePackets
-              + " / PLAY " + appState.media.releasedAudioIntervals;
+              + " / PLAY " + appState.media.releasedAudioIntervals
+              + " / Q " + appState.media.queuedOutboundPackets;
             var error = appState.media.lastError && appState.media.lastError !== "ok"
               ? appState.media.lastError : "";
-            elements.intervalIo.title = error || appState.media.detail || "Interval packet counters";
+            var queueDetail = "P2P queue: " + appState.media.queuedOutboundPackets + " packets / "
+              + appState.media.queuedOutboundBytes + " bytes; back-pressure "
+              + appState.media.outboundBackpressureCount + "; dropped video takes "
+              + appState.media.droppedOutboundVideoIntervals + ".";
+            elements.intervalIo.title = error || appState.media.detail
+              ? (error || appState.media.detail) + " " + queueDetail
+              : queueDetail;
           }
           renderPeers(appState.roomPeers, appState.selfPeerId);
         }

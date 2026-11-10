@@ -108,6 +108,9 @@ bool IntervalMediaWorkerSettings::isValid() const noexcept
         || maxQueuedInboundMessages == 0 || maxQueuedInboundBytes == 0
         || maxQueuedVideoAccessUnits == 0 || maxQueuedVideoBytes == 0
         || maxQueuedVideoBytes > transport::kMaxVideoEncodedBytes
+        || maxQueuedOutboundBytes < kMaximumTransportWireBytes
+        || maxQueuedOutboundBytes > transport::kMaxVideoEncodedBytes
+        || maxOutboundPacketsPerIteration == 0 || maxOutboundPacketsPerIteration > 256
         || playoutPreparationLookaheadMicros < 0
         || ! playoutRequirements.isValid()
         || roomNowMicros == nullptr || monotonicNowMicros == nullptr)
@@ -154,14 +157,21 @@ bool IntervalMediaWorker::configure (IntervalMediaWorkerSettings requestedSettin
     }
 
     settings = std::move (requestedSettings);
+    outboundAudioQueue.clear();
+    outboundVideoQueue.clear();
+    queuedOutboundBytes = 0;
     configured.store (true, std::memory_order_release);
     captureFormatAccepted.store (false, std::memory_order_release);
     activeTimingRevision.store (settings.initialClock.revision, std::memory_order_release);
     activeReassemblies.store (0, std::memory_order_release);
     pendingPlayoutUnits.store (0, std::memory_order_release);
+    queuedOutboundPackets.store (0, std::memory_order_release);
+    queuedOutboundBytesForStatus.store (0, std::memory_order_release);
     outboundAudioIntervals.store (0, std::memory_order_release);
     outboundVideoIntervals.store (0, std::memory_order_release);
     outboundWirePackets.store (0, std::memory_order_release);
+    outboundBackpressureCount.store (0, std::memory_order_release);
+    droppedOutboundVideoIntervals.store (0, std::memory_order_release);
     inboundWirePackets.store (0, std::memory_order_release);
     receivedAudioIntervals.store (0, std::memory_order_release);
     receivedVideoIntervals.store (0, std::memory_order_release);
@@ -225,11 +235,16 @@ void IntervalMediaWorker::stop()
     pendingTiming.clear();
     pendingAudioOutbound.clear();
     pendingVideoOutbound.clear();
+    outboundAudioQueue.clear();
+    outboundVideoQueue.clear();
+    queuedOutboundBytes = 0;
     captureAnchorValid = false;
     lastCaptureEndRoomMicros = 0;
     captureFormatAccepted.store (false, std::memory_order_release);
     activeReassemblies.store (0, std::memory_order_release);
     pendingPlayoutUnits.store (0, std::memory_order_release);
+    queuedOutboundPackets.store (0, std::memory_order_release);
+    queuedOutboundBytesForStatus.store (0, std::memory_order_release);
 }
 
 bool IntervalMediaWorker::isConfigured() const noexcept
@@ -251,9 +266,13 @@ IntervalMediaWorkerStatus IntervalMediaWorker::getStatus() const
     status.activeTimingRevision = activeTimingRevision.load (std::memory_order_acquire);
     status.activeReassemblies = activeReassemblies.load (std::memory_order_acquire);
     status.pendingPlayoutUnits = pendingPlayoutUnits.load (std::memory_order_acquire);
+    status.queuedOutboundPackets = queuedOutboundPackets.load (std::memory_order_acquire);
+    status.queuedOutboundBytes = queuedOutboundBytesForStatus.load (std::memory_order_acquire);
     status.outboundAudioIntervals = outboundAudioIntervals.load (std::memory_order_acquire);
     status.outboundVideoIntervals = outboundVideoIntervals.load (std::memory_order_acquire);
     status.outboundWirePackets = outboundWirePackets.load (std::memory_order_acquire);
+    status.outboundBackpressureCount = outboundBackpressureCount.load (std::memory_order_acquire);
+    status.droppedOutboundVideoIntervals = droppedOutboundVideoIntervals.load (std::memory_order_acquire);
     status.inboundWirePackets = inboundWirePackets.load (std::memory_order_acquire);
     status.receivedAudioIntervals = receivedAudioIntervals.load (std::memory_order_acquire);
     status.receivedVideoIntervals = receivedVideoIntervals.load (std::memory_order_acquire);
@@ -1210,88 +1229,205 @@ void IntervalMediaWorker::pollPlayout (const std::int64_t nowRoomMicros)
 
 }
 
+bool IntervalMediaWorker::queueOutboundInterval (
+    const bool audio,
+    const std::uint64_t intervalId,
+    std::vector<std::vector<std::uint8_t>> wirePackets)
+{
+    if (wirePackets.empty())
+        return false;
+
+    std::size_t intervalBytes = 0;
+    for (const auto& wire : wirePackets)
+    {
+        if (wire.empty() || wire.size() > kMaximumTransportWireBytes
+            || wire.size() > settings.maxQueuedOutboundBytes - intervalBytes)
+        {
+            reportError (IntervalMediaWorkerError::outboundSendFailed,
+                         "An outbound interval packet is invalid or exceeds the bounded P2P send queue.");
+            return false;
+        }
+        intervalBytes += wire.size();
+    }
+
+    const auto discardVideo = [this]
+    {
+        if (outboundVideoQueue.empty())
+            return false;
+
+        const auto& discarded = outboundVideoQueue.front();
+        queuedOutboundBytes -= std::min (queuedOutboundBytes, discarded.remainingBytes);
+        outboundVideoQueue.pop_front();
+        ++droppedOutboundVideoIntervals;
+        return true;
+    };
+
+    // Video is always expendable before audio. A partially sent video stream
+    // simply expires at the remote reassembly deadline; keeping it must never
+    // block a later Opus interval.
+    while (intervalBytes > settings.maxQueuedOutboundBytes - queuedOutboundBytes
+           && discardVideo())
+    {
+    }
+
+    if (intervalBytes > settings.maxQueuedOutboundBytes - queuedOutboundBytes)
+    {
+        if (! audio)
+        {
+            ++droppedOutboundVideoIntervals;
+            reportDiagnostic ("Deferred video interval was dropped because the bounded direct P2P send queue is full.");
+            publishOutboundQueueStatus();
+            return false;
+        }
+
+        // There is no video left to discard. Replace the oldest local audio
+        // take so the queue can recover after a prolonged disconnected or
+        // saturated direct path instead of permanently wedging future audio.
+        while (intervalBytes > settings.maxQueuedOutboundBytes - queuedOutboundBytes
+               && ! outboundAudioQueue.empty())
+        {
+            const auto& discarded = outboundAudioQueue.front();
+            queuedOutboundBytes -= std::min (queuedOutboundBytes, discarded.remainingBytes);
+            outboundAudioQueue.pop_front();
+            reportDiagnostic ("An older local audio interval was replaced after direct P2P send back-pressure.");
+        }
+    }
+
+    if (intervalBytes > settings.maxQueuedOutboundBytes - queuedOutboundBytes)
+    {
+        reportError (IntervalMediaWorkerError::outboundSendFailed,
+                     "The bounded direct P2P send queue cannot retain this local audio interval.");
+        publishOutboundQueueStatus();
+        return false;
+    }
+
+    PendingOutboundInterval queued;
+    queued.intervalId = intervalId;
+    queued.remainingBytes = intervalBytes;
+    queued.wirePackets = std::move (wirePackets);
+    if (audio)
+        outboundAudioQueue.push_back (std::move (queued));
+    else
+        outboundVideoQueue.push_back (std::move (queued));
+
+    queuedOutboundBytes += intervalBytes;
+    publishOutboundQueueStatus();
+    return true;
+}
+
+bool IntervalMediaWorker::sendNextOutboundIntervalPacket (const bool audio)
+{
+    auto& queue = audio ? outboundAudioQueue : outboundVideoQueue;
+    if (queue.empty())
+        return false;
+
+    auto& interval = queue.front();
+    if (interval.nextPacket >= interval.wirePackets.size())
+    {
+        queue.pop_front();
+        publishOutboundQueueStatus();
+        return true;
+    }
+
+    const auto& wire = interval.wirePackets[interval.nextPacket];
+    std::string reason;
+    if (! settings.callbacks.sendIntervalWire
+        || ! settings.callbacks.sendIntervalWire (wire, &reason))
+    {
+        ++outboundBackpressureCount;
+        reportDiagnostic (reason.empty()
+                              ? "Direct P2P DataChannel is back-pressured; retaining interval packets for retry."
+                              : "Direct P2P DataChannel is waiting: " + reason);
+        return false;
+    }
+
+    ++outboundWirePackets;
+    queuedOutboundBytes -= std::min (queuedOutboundBytes, wire.size());
+    interval.remainingBytes -= std::min (interval.remainingBytes, wire.size());
+    ++interval.nextPacket;
+    if (interval.nextPacket == interval.wirePackets.size())
+    {
+        if (audio)
+            ++outboundAudioIntervals;
+        else
+            ++outboundVideoIntervals;
+        queue.pop_front();
+    }
+
+    publishOutboundQueueStatus();
+    return true;
+}
+
+void IntervalMediaWorker::publishOutboundQueueStatus() noexcept
+{
+    std::size_t packetCount = 0;
+    const auto countPackets = [&packetCount] (const auto& queue)
+    {
+        for (const auto& interval : queue)
+            packetCount += interval.wirePackets.size() - std::min (interval.nextPacket,
+                                                                     interval.wirePackets.size());
+    };
+    countPackets (outboundAudioQueue);
+    countPackets (outboundVideoQueue);
+    queuedOutboundPackets.store (packetCount, std::memory_order_release);
+    queuedOutboundBytesForStatus.store (queuedOutboundBytes, std::memory_order_release);
+}
+
 void IntervalMediaWorker::flushOutbound()
 {
-    // Per-stream manifests are sent before any payload fragments. That gives
-    // the remote scheduler a chance to learn that a particular peer/interval
-    // has video before its complete audio payload is eligible for early FIFO
-    // preparation. Once manifests have been announced, audio fragments retain
-    // priority over video fragments.
-    std::vector<std::vector<std::uint8_t>> videoManifests (pendingVideoOutbound.size());
-    std::vector<bool> videoManifestReady (pendingVideoOutbound.size(), false);
-    for (std::size_t index = 0; index < pendingVideoOutbound.size(); ++index)
+    // Materialise complete streams as manifest + fragments once, then retain
+    // them in a bounded queue. Retrying individual packets is essential for
+    // a reliable SCTP DataChannel: a video interval must not make a later
+    // audio take disappear merely because the channel has applied flow
+    // control for a few worker ticks.
+    for (auto& interval : pendingAudioOutbound)
     {
+        std::vector<std::vector<std::uint8_t>> wirePackets;
+        wirePackets.reserve (interval.fragments.size() + 1);
+        wirePackets.push_back (std::move (interval.manifestWire));
+        for (auto& fragment : interval.fragments)
+            wirePackets.push_back (std::move (fragment.wireBytes));
+        (void) queueOutboundInterval (true, interval.metadata.intervalId, std::move (wirePackets));
+    }
+    pendingAudioOutbound.clear();
+
+    for (auto& interval : pendingVideoOutbound)
+    {
+        std::vector<std::uint8_t> manifestWire;
         std::string reason;
-        if (! transport::serializeManifest (pendingVideoOutbound[index].manifest,
-                                            videoManifests[index], &reason))
+        if (! transport::serializeManifest (interval.manifest, manifestWire, &reason))
         {
             reportError (IntervalMediaWorkerError::outboundManifestFailed,
                          reason.empty() ? "Could not serialize a video interval manifest." : reason);
             continue;
         }
-        videoManifestReady[index] = true;
+
+        std::vector<std::vector<std::uint8_t>> wirePackets;
+        wirePackets.reserve (interval.fragments.size() + 1);
+        wirePackets.push_back (std::move (manifestWire));
+        for (auto& fragment : interval.fragments)
+            wirePackets.push_back (std::move (fragment.wireBytes));
+        (void) queueOutboundInterval (false, interval.metadata.intervalId, std::move (wirePackets));
     }
-
-    const auto send = [this] (std::span<const std::uint8_t> wire)
-    {
-        std::string reason;
-        if (settings.callbacks.sendIntervalWire
-            && settings.callbacks.sendIntervalWire (wire, &reason))
-        {
-            ++outboundWirePackets;
-            return true;
-        }
-
-        reportError (IntervalMediaWorkerError::outboundSendFailed,
-                     reason.empty() ? "The outbound interval callback rejected a packet." : reason);
-        return false;
-    };
-
-    std::vector<bool> audioManifestSent (pendingAudioOutbound.size(), false);
-    std::vector<bool> videoManifestSent (pendingVideoOutbound.size(), false);
-    for (std::size_t index = 0; index < pendingAudioOutbound.size(); ++index)
-        audioManifestSent[index] = send (pendingAudioOutbound[index].manifestWire);
-
-    for (std::size_t index = 0; index < pendingVideoOutbound.size(); ++index)
-        if (videoManifestReady[index])
-            videoManifestSent[index] = send (videoManifests[index]);
-
-    for (std::size_t index = 0; index < pendingAudioOutbound.size(); ++index)
-    {
-        if (! audioManifestSent[index])
-            continue;
-
-        bool sentEveryFragment = true;
-        for (const auto& fragment : pendingAudioOutbound[index].fragments)
-            if (! send (fragment.wireBytes))
-            {
-                sentEveryFragment = false;
-                break;
-            }
-
-        if (sentEveryFragment)
-            ++outboundAudioIntervals;
-    }
-
-    for (std::size_t index = 0; index < pendingVideoOutbound.size(); ++index)
-    {
-        if (! videoManifestSent[index])
-            continue;
-
-        bool sentEveryFragment = true;
-        for (const auto& fragment : pendingVideoOutbound[index].fragments)
-            if (! send (fragment.wireBytes))
-            {
-                sentEveryFragment = false;
-                break;
-            }
-
-        if (sentEveryFragment)
-            ++outboundVideoIntervals;
-    }
-
-    pendingAudioOutbound.clear();
     pendingVideoOutbound.clear();
+
+    for (std::size_t packet = 0; packet < settings.maxOutboundPacketsPerIteration; ++packet)
+    {
+        // The next audio take preempts a partially sent video interval.
+        if (! outboundAudioQueue.empty())
+        {
+            if (! sendNextOutboundIntervalPacket (true))
+                break;
+            continue;
+        }
+        if (! outboundVideoQueue.empty())
+        {
+            if (! sendNextOutboundIntervalPacket (false))
+                break;
+            continue;
+        }
+        break;
+    }
 }
 
 void IntervalMediaWorker::reportError (const IntervalMediaWorkerError error, std::string detail)
