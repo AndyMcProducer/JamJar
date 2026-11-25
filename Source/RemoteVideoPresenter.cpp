@@ -776,9 +776,11 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
             const auto decodeResult = decoder.decode (accessUnit, completedFrames);
             if (! decodeResult)
             {
-                const auto detail = decodeResult.detail.empty()
+                auto detail = decodeResult.detail.empty()
                     ? std::string { describeMediaFoundationVideoError (decodeResult.error) }
                     : decodeResult.detail;
+                detail += " [access unit " + std::to_string (index) + " of "
+                        + std::to_string (payload.accessUnitCount) + "]";
                 recordFailure (RemoteVideoPresenterError::decoderFailed, detail);
                 return setReason (reason, detail);
             }
@@ -955,6 +957,7 @@ struct RealtimeVideoPresenter::DecoderState
     std::uint32_t height = 0;
     std::uint32_t frameRate = 0;
     bool configured = false;
+    std::int64_t lastPtsMicros = -1;
 };
 
 RealtimeVideoPresenter::RealtimeVideoPresenter() = default;
@@ -981,6 +984,13 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
     try
     {
         const std::lock_guard lock (mutex);
+        submittedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+        const auto fail = [this, reason] (std::string detail) -> bool
+        {
+            submitFailures.fetch_add (1, std::memory_order_relaxed);
+            lastFailureDetail = detail;
+            return setReason (reason, std::move (detail));
+        };
         auto& state = decoders[peerId];
         if (state == nullptr)
             state = std::make_unique<DecoderState>();
@@ -993,11 +1003,11 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
             // could poison the persistent native MFT state. Wait for that
             // self-describing first frame instead.
             if (! keyFrame)
-                return setReason (reason, "Waiting for a realtime H.264 keyframe with SPS/PPS.");
+                return fail ("Waiting for a realtime H.264 keyframe with SPS/PPS.");
 
             const auto codecConfig = extractAnnexBParameterSets (accessUnit);
             if (codecConfig.empty())
-                return setReason (reason, "Realtime H.264 keyframe did not include SPS/PPS configuration.");
+                return fail ("Realtime H.264 keyframe did not include SPS/PPS configuration.");
 
             MediaFoundationH264DecoderSettings decoderSettings;
             decoderSettings.width = width;
@@ -1006,15 +1016,15 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
             const auto decodedBytes = static_cast<std::uint64_t> (width)
                                     * static_cast<std::uint64_t> (height) * 3ULL / 2ULL;
             if (decodedBytes == 0 || decodedBytes > 64ULL * 1024ULL * 1024ULL)
-                return setReason (reason, "Realtime H.264 dimensions exceed the native decoder limit.");
+                return fail ("Realtime H.264 dimensions exceed the native decoder limit.");
             decoderSettings.maxDecodedFrameBytes = static_cast<std::size_t> (decodedBytes);
 
             const auto configured = state->decoder.configure (decoderSettings, codecConfig);
             if (! configured)
             {
-                return setReason (reason, configured.detail.empty()
-                                       ? std::string { "Could not configure the realtime H.264 decoder." }
-                                       : configured.detail);
+                return fail (configured.detail.empty()
+                                 ? std::string { "Could not configure the realtime H.264 decoder." }
+                                 : configured.detail);
             }
             state->width = width;
             state->height = height;
@@ -1022,8 +1032,16 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
             state->configured = true;
         }
 
+        // The MF decoder needs monotonically increasing sample timestamps to
+        // release reordered output; interval takes carry a real PTS in their
+        // manifest, so feed the RTP media timestamp through the same way.
+        auto ptsMicros = timestampMicros;
+        if (ptsMicros < state->lastPtsMicros)
+            ptsMicros = state->lastPtsMicros;
+        state->lastPtsMicros = ptsMicros;
+
         transport::VideoAccessUnitView frame;
-        frame.ptsDeltaMicros = 0;
+        frame.ptsDeltaMicros = ptsMicros;
         frame.durationMicros = std::max (std::uint32_t { 1 }, 1'000'000u / frameRate);
         frame.randomAccess = keyFrame;
         frame.bytes = accessUnit;
@@ -1032,27 +1050,31 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
         if (! decoded)
         {
             state->configured = false;
-            return setReason (reason, decoded.detail.empty()
-                                   ? std::string { "Realtime H.264 decoder rejected an access unit." }
-                                   : decoded.detail);
+            return fail (decoded.detail.empty()
+                             ? std::string { "Realtime H.264 decoder rejected an access unit." }
+                             : decoded.detail);
         }
 
+        this->decodedOutputFrames.fetch_add (decodedFrames.size(), std::memory_order_relaxed);
         for (auto& decodedFrame : decodedFrames)
         {
             std::vector<std::uint8_t> bgr;
             std::uint32_t outputWidth = 0;
             std::uint32_t outputHeight = 0;
             if (! convertNv12ToBgr (decodedFrame, settings, bgr, outputWidth, outputHeight))
+            {
+                convertFailures.fetch_add (1, std::memory_order_relaxed);
                 continue;
+            }
 
             std::vector<std::uint8_t> jpeg;
             RemoteVideoPresenterError jpegError = RemoteVideoPresenterError::none;
             std::string jpegDetail;
             if (! encodeBgrJpegWithWic (bgr, outputWidth, outputHeight, settings, jpeg,
                                         jpegError, jpegDetail))
-                return setReason (reason, jpegDetail.empty()
-                                       ? std::string { "Could not encode the realtime video preview." }
-                                       : jpegDetail);
+                return fail (jpegDetail.empty()
+                                 ? std::string { "Could not encode the realtime video preview." }
+                                 : jpegDetail);
 
             auto snapshot = std::make_shared<RealtimeVideoSnapshot>();
             snapshot->peerId = peerId;
@@ -1061,18 +1083,26 @@ bool RealtimeVideoPresenter::submit (std::string peerId,
             snapshot->width = outputWidth;
             snapshot->height = outputHeight;
             snapshot->jpegBytes = std::move (jpeg);
+            latestSnapshots[peerId] = snapshot;
             latestSnapshot = std::move (snapshot);
+            publishedSnapshots.fetch_add (1, std::memory_order_relaxed);
         }
 
         return true;
     }
     catch (const std::exception& exception)
     {
-        return setReason (reason, std::string { "Realtime video presentation failed: " } + exception.what());
+        submitFailures.fetch_add (1, std::memory_order_relaxed);
+        const std::lock_guard lock (mutex);
+        lastFailureDetail = std::string { "Realtime video presentation failed: " } + exception.what();
+        return setReason (reason, lastFailureDetail);
     }
     catch (...)
     {
-        return setReason (reason, "Realtime video presentation failed.");
+        submitFailures.fetch_add (1, std::memory_order_relaxed);
+        const std::lock_guard lock (mutex);
+        lastFailureDetail = "Realtime video presentation failed.";
+        return setReason (reason, lastFailureDetail);
     }
 }
 
@@ -1082,10 +1112,39 @@ std::shared_ptr<const RealtimeVideoSnapshot> RealtimeVideoPresenter::getLatestSn
     return latestSnapshot;
 }
 
+std::shared_ptr<const RealtimeVideoSnapshot> RealtimeVideoPresenter::getLatestSnapshot (
+    const std::string& peerId) const
+{
+    const std::lock_guard lock (mutex);
+    const auto found = latestSnapshots.find (peerId);
+    return found == latestSnapshots.end() ? nullptr : found->second;
+}
+
+std::vector<std::shared_ptr<const RealtimeVideoSnapshot>>
+RealtimeVideoPresenter::getLatestSnapshots() const
+{
+    const std::lock_guard lock (mutex);
+    std::vector<std::shared_ptr<const RealtimeVideoSnapshot>> result;
+    result.reserve (latestSnapshots.size());
+    for (const auto& entry : latestSnapshots)
+        result.push_back (entry.second);
+    return result;
+}
+
+void RealtimeVideoPresenter::removePeer (const std::string& peerId)
+{
+    const std::lock_guard lock (mutex);
+    decoders.erase (peerId);
+    latestSnapshots.erase (peerId);
+    if (latestSnapshot != nullptr && latestSnapshot->peerId == peerId)
+        latestSnapshot.reset();
+}
+
 void RealtimeVideoPresenter::clear()
 {
     const std::lock_guard lock (mutex);
     latestSnapshot.reset();
+    latestSnapshots.clear();
     decoders.clear();
     nextGeneration = 0;
 }

@@ -790,6 +790,21 @@ void CameraIntervalBridge::handleAccessUnit (CapturedH264AccessUnit&& accessUnit
     output.height = accessUnit.height;
     output.frameRate = accessUnit.frameRate;
 
+    // The last frame before a room boundary can straddle it: its capture
+    // duration reaches into the next interval, which the encode pipeline
+    // rejects as accessUnitSpansIntervalBoundary. Clamp presentation to the
+    // boundary — the next interval opens with its own IDR anyway.
+    const auto intervalEndMicros = clock->intervalStartMicros (intervalId + 1u);
+    if (intervalEndMicros > outputRoomTimestamp)
+    {
+        const auto remainingMicros = intervalEndMicros - outputRoomTimestamp;
+        if (remainingMicros >= 1
+            && static_cast<std::int64_t> (output.durationMicros) > remainingMicros)
+        {
+            output.durationMicros = static_cast<std::uint32_t> (remainingMicros);
+        }
+    }
+
     std::string deliveryReason;
     bool delivered = false;
     try

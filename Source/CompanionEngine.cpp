@@ -271,11 +271,19 @@ CompanionEngine::~CompanionEngine()
 }
 
 std::optional<CompanionEngine::IntervalVideoPresentation>
-CompanionEngine::getIntervalVideoPresentation (const std::uint64_t generation) const
+CompanionEngine::getIntervalVideoPresentation (const std::string& sourcePeerId,
+                                               const std::uint64_t generation) const
 {
 #if NINJAM_HAS_OPUS_CODEC
-    const auto snapshot = generation == 0 ? remoteVideoPresenter.getLatestSnapshot()
-                                          : remoteVideoPresenter.getSnapshot (generation);
+    std::shared_ptr<const video::RemoteVideoSnapshot> snapshot;
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        const auto& effectivePeer = sourcePeerId.empty() ? focusIntervalPeerId : sourcePeerId;
+        const auto presenter = intervalVideoPresenters.find (effectivePeer);
+        if (presenter != intervalVideoPresenters.end() && presenter->second != nullptr)
+            snapshot = generation == 0 ? presenter->second->getLatestSnapshot()
+                                       : presenter->second->getSnapshot (generation);
+    }
     if (snapshot == nullptr || snapshot->sequence == 0 || snapshot->frames.empty()
         || snapshot->playoutBoundaryRoomMicros <= 0)
         return std::nullopt;
@@ -299,11 +307,19 @@ CompanionEngine::getIntervalVideoPresentation (const std::uint64_t generation) c
 }
 
 std::optional<CompanionEngine::IntervalVideoFrame>
-CompanionEngine::getIntervalVideoFrame (const std::uint64_t generation,
+CompanionEngine::getIntervalVideoFrame (const std::string& sourcePeerId,
+                                        const std::uint64_t generation,
                                         const std::uint32_t frameIndex) const
 {
 #if NINJAM_HAS_OPUS_CODEC
-    const auto snapshot = remoteVideoPresenter.getSnapshot (generation);
+    std::shared_ptr<const video::RemoteVideoSnapshot> snapshot;
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        const auto& effectivePeer = sourcePeerId.empty() ? focusIntervalPeerId : sourcePeerId;
+        const auto presenter = intervalVideoPresenters.find (effectivePeer);
+        if (presenter != intervalVideoPresenters.end() && presenter->second != nullptr)
+            snapshot = presenter->second->getSnapshot (generation);
+    }
     if (snapshot == nullptr || frameIndex >= snapshot->frames.size())
         return std::nullopt;
 
@@ -358,12 +374,18 @@ CompanionEngine::getLocalCameraPreviewFrame (const std::uint64_t generation,
 }
 
 std::optional<CompanionEngine::RealtimeVideoFrame>
-CompanionEngine::getRealtimeVideoFrame (const std::uint64_t generation) const
+CompanionEngine::getRealtimeVideoFrame (const std::string& sourcePeerId,
+                                        const std::uint64_t generation) const
 {
 #if NINJAM_HAS_OPUS_CODEC
-    const auto snapshot = realtimeVideoPresenter.getLatestSnapshot();
-    if (generation == 0 || snapshot == nullptr || snapshot->generation != generation
-        || snapshot->jpegBytes.empty())
+    const auto snapshot = sourcePeerId.empty() ? realtimeVideoPresenter.getLatestSnapshot()
+                                               : realtimeVideoPresenter.getLatestSnapshot (sourcePeerId);
+    // The generation query is only a cache-buster: the presenter publishes a
+    // new snapshot several times per second, so by the time WebView2 fetches
+    // the resource the requested generation is already stale. Serve the
+    // latest snapshot instead of exact-matching, which made nearly every
+    // realtime frame request miss and flicker the image.
+    if (generation == 0 || snapshot == nullptr || snapshot->jpegBytes.empty())
         return std::nullopt;
 
     RealtimeVideoFrame result;
@@ -374,6 +396,70 @@ CompanionEngine::getRealtimeVideoFrame (const std::uint64_t generation) const
     juce::ignoreUnused (generation);
     return std::nullopt;
 #endif
+}
+
+void CompanionEngine::queueRealtimeVideoAccessUnitForWebCodecs (
+    const std::string& peerId,
+    const std::span<const std::uint8_t> bytes,
+    const std::int64_t timestampMicros,
+    const bool keyFrame,
+    const std::uint32_t width,
+    const std::uint32_t height,
+    const std::uint32_t frameRate)
+{
+    if (peerId.empty() || bytes.empty() || frameRate == 0)
+        return;
+
+    const std::lock_guard lock { realtimeVideoMailboxMutex };
+    auto& mailbox = realtimeVideoMailboxes[peerId];
+    RealtimeVideoMailboxEntry entry;
+    entry.sequence = ++realtimeVideoMailboxSequence;
+    entry.timestampMicros = timestampMicros;
+    entry.durationMicros = std::max<std::int64_t> (1, 1'000'000ll / frameRate);
+    entry.keyFrame = keyFrame;
+    entry.width = width;
+    entry.height = height;
+    entry.frameRate = frameRate;
+    entry.bytes.assign (bytes.begin(), bytes.end());
+
+    // A full mailbox means the page is behind: drop the oldest delta frame,
+    // but never drop a queued keyframe in favour of a delta.
+    if (mailbox.size() >= kRealtimeVideoMailboxDepth)
+    {
+        const auto drop = std::find_if (mailbox.begin(), mailbox.end(),
+                                        [] (const RealtimeVideoMailboxEntry& e) { return ! e.keyFrame; });
+        if (drop != mailbox.end())
+            mailbox.erase (drop);
+        else
+            mailbox.pop_front();
+    }
+    mailbox.push_back (std::move (entry));
+}
+
+std::vector<CompanionEngine::RealtimeVideoAccessUnit>
+CompanionEngine::drainRealtimeVideoAccessUnits()
+{
+    std::vector<RealtimeVideoAccessUnit> result;
+    const std::lock_guard lock { realtimeVideoMailboxMutex };
+    for (auto& [peerId, mailbox] : realtimeVideoMailboxes)
+    {
+        for (auto& entry : mailbox)
+        {
+            RealtimeVideoAccessUnit unit;
+            unit.peerId = peerId;
+            unit.sequence = entry.sequence;
+            unit.timestampMicros = entry.timestampMicros;
+            unit.durationMicros = entry.durationMicros;
+            unit.keyFrame = entry.keyFrame;
+            unit.width = entry.width;
+            unit.height = entry.height;
+            unit.frameRate = entry.frameRate;
+            unit.bytes = std::move (entry.bytes);
+            result.push_back (std::move (unit));
+        }
+        mailbox.clear();
+    }
+    return result;
 }
 
 void CompanionEngine::setNativeGpuPreviewAvailable (const bool available)
@@ -495,6 +581,15 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
 
     if (method == "room.scheduleTempo")
         return handleRoomScheduleTempo (payload);
+
+    if (method == "room.hangoutSettings")
+        return handleHangoutSettings (payload);
+
+    if (method == "room.playbackUpdate")
+        return handlePlaybackUpdate (payload);
+
+    if (method == "room.peerMix")
+        return handlePeerMix (payload);
 
     if (method == "hardware.refresh")
         return handleHardwareRefresh();
@@ -658,6 +753,8 @@ juce::var CompanionEngine::getState()
     auto roomState = makeObject();
     auto& roomObject = objectFor (roomState);
     roomObject.setProperty ("id", roomId);
+    roomObject.setProperty ("kind", roomKind);
+    roomObject.setProperty ("hangout", roomHangout);
     roomObject.setProperty ("mode", roomMode == network::NativeSignalingTransport::RoomMode::realtime
                                       ? "realtime" : "interval");
     roomObject.setProperty ("joinRequested", roomJoinRequested);
@@ -689,6 +786,8 @@ juce::var CompanionEngine::getState()
         auto& peerObject = objectFor (peerState);
         peerObject.setProperty ("id", peer.id);
         peerObject.setProperty ("displayName", peer.displayName);
+        peerObject.setProperty ("country", peer.country);
+        peerObject.setProperty ("instrument", peer.instrument);
         peerObject.setProperty ("self", peer.id == peerId);
         peerObject.setProperty ("host", peer.id == hostPeerId);
 #if NINJAM_HAS_OPUS_CODEC
@@ -806,6 +905,37 @@ juce::var CompanionEngine::getState()
                              static_cast<juce::int64> (realtimeStatus.receivedPackets));
     mediaObject.setProperty ("realtimeDecodedPackets",
                              static_cast<juce::int64> (realtimeStatus.decodedPackets));
+    mediaObject.setProperty ("realtimeVideoAccessUnitsSent",
+                             static_cast<juce::int64> (realtimeVideoAccessUnitsSent.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoSendFailures",
+                             static_cast<juce::int64> (realtimeVideoSendFailures.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoFramesReceived",
+                             static_cast<juce::int64> (realtimeVideoFramesReceived.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoKeyframeEvents",
+                             static_cast<juce::int64> (realtimeVideoKeyframeEvents.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoFormatMessages",
+                             static_cast<juce::int64> (realtimeVideoFormatMessages.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoSubmitFailures",
+                             static_cast<juce::int64> (realtimeVideoSubmitFailures.load (
+                                 std::memory_order_acquire)));
+    mediaObject.setProperty ("realtimeVideoPresenterSubmitted",
+                             static_cast<juce::int64> (realtimeVideoPresenter.getSubmittedAccessUnits()));
+    mediaObject.setProperty ("realtimeVideoPresenterDecoded",
+                             static_cast<juce::int64> (realtimeVideoPresenter.getDecodedFrames()));
+    mediaObject.setProperty ("realtimeVideoPresenterPublished",
+                             static_cast<juce::int64> (realtimeVideoPresenter.getPublishedSnapshots()));
+    mediaObject.setProperty ("realtimeVideoPresenterConvertFailures",
+                             static_cast<juce::int64> (realtimeVideoPresenter.getConvertFailures()));
+    mediaObject.setProperty ("realtimeVideoPresenterSubmitFailures",
+                             static_cast<juce::int64> (realtimeVideoPresenter.getSubmitFailures()));
+    mediaObject.setProperty ("realtimeVideoPresenterLastFailure",
+                             juce::String::fromUTF8 (
+                                 realtimeVideoPresenter.getLastFailureDetail().c_str()));
 #else
     mediaObject.setProperty ("available", false);
     mediaObject.setProperty ("detail", "This build has no native Opus media worker.");
@@ -817,7 +947,17 @@ juce::var CompanionEngine::getState()
 #if NINJAM_HAS_OPUS_CODEC
     const auto cameraStatus = cameraBridge != nullptr ? cameraBridge->getStatus()
                                                        : video::CameraIntervalBridgeStatus {};
-    const auto remoteVideoStatus = remoteVideoPresenter.getStatus();
+    video::RemoteVideoPresenterStatus remoteVideoStatus {};
+    std::shared_ptr<const video::RemoteVideoSnapshot> focusIntervalSnapshot;
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        const auto focus = intervalVideoPresenters.find (focusIntervalPeerId);
+        if (focus != intervalVideoPresenters.end() && focus->second != nullptr)
+        {
+            remoteVideoStatus = focus->second->getStatus();
+            focusIntervalSnapshot = focus->second->getLatestSnapshot();
+        }
+    }
     const auto gpuPreview = getLatestNativeGpuPreviewFrame();
     const auto gpuPreviewAvailable = nativeGpuPreviewAvailable.load (std::memory_order_acquire);
     const auto gpuPreviewRouteActive = gpuPreviewAvailable && cameraStatus.gpuPreviewActive;
@@ -950,25 +1090,26 @@ juce::var CompanionEngine::getState()
                                  static_cast<juce::int64> (localPreview->captureTimestamp100ns));
     }
 
-    if (const auto snapshot = remoteVideoPresenter.getLatestSnapshot(); snapshot != nullptr)
+    if (focusIntervalSnapshot != nullptr)
     {
+        const auto& snapshot = *focusIntervalSnapshot;
         // The media worker publishes this during its preparation lookahead.
         // WebViewHost can preload frame resources now, but its page scheduler
         // must not render any of them before this exact N+2 room boundary.
         videoObject.setProperty ("remotePresentationGeneration",
-                                 static_cast<juce::int64> (snapshot->sequence));
+                                 static_cast<juce::int64> (snapshot.sequence));
         videoObject.setProperty ("remotePeerId",
-                                 juce::String::fromUTF8 (snapshot->peerId.c_str()));
+                                 juce::String::fromUTF8 (snapshot.peerId.c_str()));
         videoObject.setProperty ("remoteIntervalId",
-                                 static_cast<juce::int64> (snapshot->metadata.intervalId));
+                                 static_cast<juce::int64> (snapshot.metadata.intervalId));
         videoObject.setProperty ("remoteTimingRevision",
-                                 static_cast<juce::int64> (snapshot->metadata.timingRevision));
+                                 static_cast<juce::int64> (snapshot.metadata.timingRevision));
         videoObject.setProperty ("remotePlayoutBoundaryMicros",
-                                 static_cast<juce::int64> (snapshot->playoutBoundaryRoomMicros));
+                                 static_cast<juce::int64> (snapshot.playoutBoundaryRoomMicros));
         videoObject.setProperty ("remoteFrameCount",
-                                 static_cast<juce::int64> (snapshot->frames.size()));
-        videoObject.setProperty ("remoteFrameWidth", static_cast<int> (snapshot->width));
-        videoObject.setProperty ("remoteFrameHeight", static_cast<int> (snapshot->height));
+                                 static_cast<juce::int64> (snapshot.frames.size()));
+        videoObject.setProperty ("remoteFrameWidth", static_cast<int> (snapshot.width));
+        videoObject.setProperty ("remoteFrameHeight", static_cast<int> (snapshot.height));
     }
 
     if (const auto snapshot = realtimeVideoPresenter.getLatestSnapshot(); snapshot != nullptr)
@@ -985,6 +1126,45 @@ juce::var CompanionEngine::getState()
     {
         videoObject.setProperty ("realtimePresentationAvailable", false);
     }
+
+    // Per-peer camera feeds for the channel strips. Interval entries carry
+    // their frame count so the page can request the newest decoded frame;
+    // realtime entries refresh on every published generation.
+    juce::Array<juce::var> remoteVideos;
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        for (const auto& entry : intervalVideoPresenters)
+        {
+            if (entry.second == nullptr)
+                continue;
+            const auto snapshot = entry.second->getLatestSnapshot();
+            if (snapshot == nullptr || snapshot->frames.empty())
+                continue;
+            auto item = makeObject();
+            auto& object = objectFor (item);
+            object.setProperty ("peerId", juce::String::fromUTF8 (snapshot->peerId.c_str()));
+            object.setProperty ("kind", "interval");
+            object.setProperty ("generation", static_cast<juce::int64> (snapshot->sequence));
+            object.setProperty ("frameCount", static_cast<juce::int64> (snapshot->frames.size()));
+            object.setProperty ("width", static_cast<int> (snapshot->width));
+            object.setProperty ("height", static_cast<int> (snapshot->height));
+            remoteVideos.add (item);
+        }
+    }
+    for (const auto& snapshot : realtimeVideoPresenter.getLatestSnapshots())
+    {
+        if (snapshot == nullptr)
+            continue;
+        auto item = makeObject();
+        auto& object = objectFor (item);
+        object.setProperty ("peerId", juce::String::fromUTF8 (snapshot->peerId.c_str()));
+        object.setProperty ("kind", "realtime");
+        object.setProperty ("generation", static_cast<juce::int64> (snapshot->generation));
+        object.setProperty ("width", static_cast<int> (snapshot->width));
+        object.setProperty ("height", static_cast<int> (snapshot->height));
+        remoteVideos.add (item);
+    }
+    videoObject.setProperty ("remoteVideos", juce::var { remoteVideos });
 #else
     videoObject.setProperty ("available", false);
     videoObject.setProperty ("encoderKind", "none");
@@ -1003,7 +1183,7 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("chat", chatState);
 
     juce::Array<juce::var> commands;
-    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
+    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "room.peerMix", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
 #if NINJAM_HAS_OPUS_CODEC
                                   "video.start", "video.stop", "video.devices", "video.capabilities",
 #endif
@@ -1025,8 +1205,8 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     if (! isValidRoomId (requestedRoom))
         return makeResponse (false, "Room IDs must be 3-64 characters, start with a letter or number, and use only letters, numbers, underscores, or hyphens.");
 
-    const auto requestedModeText = stringProperty (payload, "mode").trim().toLowerCase();
-    const auto requestedRoomMode = requestedModeText.isEmpty() || requestedModeText == "interval"
+    auto requestedModeText = stringProperty (payload, "mode").trim().toLowerCase();
+    auto requestedRoomMode = requestedModeText.isEmpty() || requestedModeText == "interval"
         ? network::NativeSignalingTransport::RoomMode::interval
         : requestedModeText == "realtime"
             ? network::NativeSignalingTransport::RoomMode::realtime
@@ -1036,6 +1216,16 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     {
         return makeResponse (false, "Room mode must be either interval or realtime.");
     }
+
+    auto requestedKind = stringProperty (payload, "kind").trim().toLowerCase();
+    if (requestedKind.isEmpty())
+        requestedKind = "jam";
+    if (requestedKind != "jam" && requestedKind != "hangout")
+        return makeResponse (false, "Room kind must be either jam or hangout.");
+    // The signalling service always pairs hangout rooms with realtime mode;
+    // a stray interval request would only produce a room-mode mismatch.
+    if (requestedKind == "hangout")
+        requestedRoomMode = network::NativeSignalingTransport::RoomMode::realtime;
 
     auto requestedSignalingUrl = stringProperty (payload, "signalingUrl").trim();
     if (requestedSignalingUrl.isEmpty())
@@ -1077,7 +1267,16 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     config.roomId = requestedRoom.toStdString();
     config.peerId = requestedPeerId.toStdString();
     config.displayName = requestedDisplayName.toStdString();
+    config.country = stringProperty (payload, "country").trim().toUpperCase().toStdString();
+    config.instrument = stringProperty (payload, "instrument").trim().toStdString();
+    if (const auto* joinObject = payload.getDynamicObject())
+    {
+        const auto listed = joinObject->getProperty ("listed");
+        if (listed.isBool() || listed.isInt() || listed.isInt64() || listed.isDouble())
+            config.roomListed = static_cast<bool> (listed);
+    }
     config.roomMode = requestedRoomMode;
+    config.roomKind = requestedKind.toStdString();
     if (requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval)
     {
         config.initialTiming = network::NativeSignalingTransport::InitialTiming {
@@ -1151,6 +1350,8 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     displayName = requestedDisplayName;
     signalingUrl = requestedSignalingUrl;
     roomMode = requestedRoomMode;
+    roomKind = requestedKind;
+    roomHangout = juce::var {};
     hostPeerId.clear();
     roomPeers.clear();
 #if NINJAM_HAS_OPUS_CODEC
@@ -1194,6 +1395,8 @@ juce::var CompanionEngine::handleRoomLeave()
 #endif
     transport.disconnect();
     roomId.clear();
+    roomKind = "jam";
+    roomHangout = juce::var {};
     hostPeerId.clear();
     roomPeers.clear();
 #if NINJAM_HAS_OPUS_CODEC
@@ -1287,6 +1490,145 @@ juce::var CompanionEngine::handleRoomScheduleTempo (const juce::var& payload)
     acceptedObject.setProperty ("applyAtInterval", static_cast<juce::int64> (effectiveFrom));
     acceptedObject.setProperty ("timingRevision", static_cast<juce::int64> (nextClock.revision));
     return makeResponse (true, {}, accepted);
+}
+
+juce::var CompanionEngine::handleHangoutSettings (const juce::var& payload)
+{
+    if (roomKind != "hangout")
+        return makeResponse (false, "Hangout settings only apply inside a hangout room.");
+
+    const auto* object = payload.getDynamicObject();
+    if (object == nullptr)
+        return makeResponse (false, "Hangout settings must be an object.");
+
+    // Whitelist the fields the signalling service understands; anything else
+    // the page sends is dropped before it reaches the room broadcast.
+    auto fields = makeObject();
+    auto& fieldsObject = objectFor (fields);
+    static const char* allowedKeys[] = {
+        "streamMode", "streamUrl", "streamTitle", "streamGame",
+        "streamActive", "gamePlayers"
+    };
+    for (const auto* key : allowedKeys)
+    {
+        const auto value = object->getProperty (key);
+        if (! value.isVoid() && ! value.isUndefined())
+            fieldsObject.setProperty (key, value);
+    }
+
+    const auto json = juce::JSON::toString (fields).toStdString();
+    std::string reason;
+    if (! transport.sendHangoutSettings (json, &reason))
+    {
+        lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+        return makeResponse (false, lastNetworkError);
+    }
+
+    lastNetworkError.clear();
+    lastNetworkDetail = "Submitted hangout stream settings for owner approval.";
+    return makeResponse (true);
+}
+
+juce::var CompanionEngine::handlePlaybackUpdate (const juce::var& payload)
+{
+    if (roomKind != "hangout")
+        return makeResponse (false, "Shared playback only applies inside a hangout room.");
+
+    const auto* object = payload.getDynamicObject();
+    if (object == nullptr)
+        return makeResponse (false, "Playback update must be an object.");
+
+    auto fields = makeObject();
+    auto& fieldsObject = objectFor (fields);
+    for (const auto* key : { "paused", "position", "videoId" })
+    {
+        const auto value = object->getProperty (key);
+        if (! value.isVoid() && ! value.isUndefined())
+            fieldsObject.setProperty (key, value);
+    }
+
+    const auto json = juce::JSON::toString (fields).toStdString();
+    std::string reason;
+    if (! transport.sendPlaybackUpdate (json, &reason))
+    {
+        lastNetworkError = juce::String::fromUTF8 (reason.c_str());
+        return makeResponse (false, lastNetworkError);
+    }
+
+    lastNetworkError.clear();
+    lastNetworkDetail = "Submitted shared playback update.";
+    return makeResponse (true);
+}
+
+std::unordered_map<std::string, float> CompanionEngine::peerMixGains() const
+{
+    std::unordered_map<std::string, RemotePeerMix> snapshot;
+    {
+        const std::lock_guard lock { peerMixMutex };
+        snapshot = peerMix;
+    }
+
+    auto soloActive = false;
+    for (const auto& [id, mix] : snapshot)
+        soloActive = soloActive || mix.solo;
+
+    std::unordered_map<std::string, float> gains;
+    gains.reserve (snapshot.size());
+    for (const auto& [id, mix] : snapshot)
+    {
+        auto gain = juce::jlimit (0.0f, 2.0f, mix.gain);
+        if (mix.muted || (soloActive && ! mix.solo))
+            gain = 0.0f;
+        gains.emplace (id, gain);
+    }
+    return gains;
+}
+
+juce::var CompanionEngine::handlePeerMix (const juce::var& payload)
+{
+    const auto* object = payload.getDynamicObject();
+    if (object == nullptr)
+        return makeResponse (false, "Peer mix must be an object.");
+
+    const auto peer = stringProperty (payload, "peerId").trim();
+    if (! isNetworkIdentifier (peer))
+        return makeResponse (false, "Peer mix requires a valid peerId.");
+
+    RemotePeerMix mix;
+    {
+        const std::lock_guard lock { peerMixMutex };
+        const auto existing = peerMix.find (peer.toStdString());
+        if (existing != peerMix.end())
+            mix = existing->second;
+    }
+
+    if (object->hasProperty ("gain"))
+    {
+        const auto gain = finiteNumberProperty (*object, "gain");
+        if (! gain.has_value() || *gain < 0.0 || *gain > 2.0)
+            return makeResponse (false, "Peer gain must be a finite value between 0.0 and 2.0.");
+        mix.gain = static_cast<float> (*gain);
+    }
+    if (object->hasProperty ("muted"))
+    {
+        const auto muted = object->getProperty ("muted");
+        if (! (muted.isBool() || muted.isInt() || muted.isInt64() || muted.isDouble()))
+            return makeResponse (false, "Peer muted must be a boolean.");
+        mix.muted = static_cast<bool> (muted);
+    }
+    if (object->hasProperty ("solo"))
+    {
+        const auto solo = object->getProperty ("solo");
+        if (! (solo.isBool() || solo.isInt() || solo.isInt64() || solo.isDouble()))
+            return makeResponse (false, "Peer solo must be a boolean.");
+        mix.solo = static_cast<bool> (solo);
+    }
+
+    {
+        const std::lock_guard lock { peerMixMutex };
+        peerMix[peer.toStdString()] = mix;
+    }
+    return makeResponse (true);
 }
 
 juce::var CompanionEngine::makeHardwareState() const
@@ -2096,22 +2438,35 @@ bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
             continue;
 
         const auto reportedName = peer->getProperty ("displayName").toString();
+        const auto reportedCountry = peer->getProperty ("country").toString().trim().toUpperCase();
+        const auto reportedInstrument = peer->getProperty ("instrument").toString().trim();
         const auto existing = std::find_if (receivedPeers.begin(), receivedPeers.end(),
                                             [&id] (const RoomPeer& candidate)
                                             {
                                                 return candidate.id == id;
                                             });
         const auto acceptedName = isValidDisplayName (reportedName) ? reportedName.trim() : id;
+        const auto acceptedCountry = reportedCountry.length() == 2 ? reportedCountry : juce::String {};
+        const auto acceptedInstrument = reportedInstrument.length() <= 48 ? reportedInstrument : juce::String {};
         if (existing == receivedPeers.end())
-            receivedPeers.push_back ({ id, acceptedName });
+            receivedPeers.push_back ({ id, acceptedName, acceptedCountry, acceptedInstrument });
         else
+        {
             existing->displayName = acceptedName;
+            existing->country = acceptedCountry;
+            existing->instrument = acceptedInstrument;
+        }
     }
 
     roomId = receivedRoomId;
     hostPeerId = receivedHostPeerId;
     roomPeers = std::move (receivedPeers);
     roomJoinRequested = true;
+
+    const auto receivedKind = room.getProperty ("kind").toString().trim().toLowerCase();
+    if (receivedKind == "jam" || receivedKind == "hangout")
+        roomKind = receivedKind;
+    roomHangout = room.getProperty ("hangout");
     // All room identity, peer, and timing fields above have passed native
     // validation. This is the sole transition that makes the shared clock
     // eligible to drive an audible metronome.
@@ -2120,21 +2475,30 @@ bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
     return true;
 }
 
-void CompanionEngine::upsertRoomPeer (const juce::String& id, const juce::String& name)
+void CompanionEngine::upsertRoomPeer (const juce::String& id, const juce::String& name,
+                                      const juce::String& country, const juce::String& instrument)
 {
     if (! isNetworkIdentifier (id))
         return;
 
     const auto acceptedName = isValidDisplayName (name) ? name.trim() : id;
+    const auto acceptedCountry = country.trim().toUpperCase();
+    const auto acceptedInstrument = instrument.trim();
     const auto existing = std::find_if (roomPeers.begin(), roomPeers.end(),
                                         [&id] (const RoomPeer& candidate)
                                         {
                                             return candidate.id == id;
                                         });
     if (existing == roomPeers.end())
-        roomPeers.push_back ({ id, acceptedName });
+        roomPeers.push_back ({ id, acceptedName,
+                               acceptedCountry.length() == 2 ? acceptedCountry : juce::String {},
+                               acceptedInstrument.length() <= 48 ? acceptedInstrument : juce::String {} });
     else
+    {
         existing->displayName = acceptedName;
+        existing->country = acceptedCountry.length() == 2 ? acceptedCountry : juce::String {};
+        existing->instrument = acceptedInstrument.length() <= 48 ? acceptedInstrument : juce::String {};
+    }
 }
 
 void CompanionEngine::removeRoomPeer (const juce::String& id)
@@ -2150,7 +2514,40 @@ void CompanionEngine::removeRoomPeer (const juce::String& id)
         const std::lock_guard lock { remotePeerIntervalMetersMutex };
         remotePeerIntervalMeters.erase (id.toStdString());
     }
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        intervalVideoPresenters.erase (id.toStdString());
+        if (focusIntervalPeerId == id.toStdString())
+            focusIntervalPeerId.clear();
+    }
+    realtimeVideoPresenter.removePeer (id.toStdString());
+    {
+        const std::lock_guard lock { realtimeVideoMailboxMutex };
+        realtimeVideoMailboxes.erase (id.toStdString());
+    }
 #endif
+}
+
+void CompanionEngine::applyHangoutEventPayload (const std::string& json)
+{
+    juce::var parsed;
+    const juce::DynamicObject* message = nullptr;
+    if (! parseJsonObject (json, parsed, message))
+        return;
+
+    if (! message->getProperty ("hangout").isVoid()
+        && ! message->getProperty ("hangout").isUndefined())
+    {
+        roomHangout = message->getProperty ("hangout");
+        return;
+    }
+
+    const auto playback = message->getProperty ("playback");
+    if (! playback.isVoid() && ! playback.isUndefined()
+        && roomHangout.getDynamicObject() != nullptr)
+    {
+        roomHangout.getDynamicObject()->setProperty ("playback", playback);
+    }
 }
 
 void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransport::Event& event)
@@ -2352,10 +2749,20 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             return;
         }
 
+        case EventKind::hangoutChanged:
+        case EventKind::playbackChanged:
+        {
+            applyHangoutEventPayload (event.payloadJson);
+            lastNetworkDetail = "Hangout stream state updated.";
+            return;
+        }
+
         case EventKind::peerJoined:
         {
             const auto joinedPeerId = juce::String::fromUTF8 (event.peerId.c_str());
             juce::String joinedDisplayName;
+            juce::String joinedCountry;
+            juce::String joinedInstrument;
             if (parsePayload())
             {
                 if (const auto* peer = message->getProperty ("peer").getDynamicObject())
@@ -2363,10 +2770,14 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                     // The event's peer ID was validated by the native transport.
                     // Do not let a mismatched payload rename a different roster entry.
                     if (peer->getProperty ("peerId").toString() == joinedPeerId)
+                    {
                         joinedDisplayName = peer->getProperty ("displayName").toString();
+                        joinedCountry = peer->getProperty ("country").toString();
+                        joinedInstrument = peer->getProperty ("instrument").toString();
+                    }
                 }
             }
-            upsertRoomPeer (joinedPeerId, joinedDisplayName);
+            upsertRoomPeer (joinedPeerId, joinedDisplayName, joinedCountry, joinedInstrument);
             lastNetworkDetail = "A peer joined; native WebRTC negotiation started.";
             return;
         }
@@ -2441,9 +2852,16 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
         case EventKind::realtimeVideo:
         {
 #if NINJAM_HAS_OPUS_CODEC
+            realtimeVideoFramesReceived.fetch_add (1, std::memory_order_relaxed);
+            if (event.mediaKeyFrame)
+                realtimeVideoKeyframeEvents.fetch_add (1, std::memory_order_relaxed);
             const auto format = realtimeVideoFormats.find (event.peerId);
             if (format != realtimeVideoFormats.end())
             {
+                queueRealtimeVideoAccessUnitForWebCodecs (
+                    event.peerId, event.binary, event.mediaTimestampMicros,
+                    event.mediaKeyFrame, format->second.width, format->second.height,
+                    format->second.frameRate);
                 std::string reason;
                 if (! realtimeVideoPresenter.submit (event.peerId, event.binary,
                                                       format->second.width, format->second.height,
@@ -2452,6 +2870,7 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                                                       &reason)
                     && event.mediaKeyFrame && ! reason.empty())
                 {
+                    realtimeVideoSubmitFailures.fetch_add (1, std::memory_order_relaxed);
                     lastNetworkError = juce::String::fromUTF8 (reason.c_str());
                 }
             }
@@ -2494,9 +2913,16 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                         static_cast<std::uint32_t> (*height),
                         static_cast<std::uint32_t> (*frameRate),
                     };
+                    realtimeVideoFormatMessages.fetch_add (1, std::memory_order_relaxed);
                     if (const auto pending = pendingRealtimeVideoKeyframes.find (event.peerId);
                         pending != pendingRealtimeVideoKeyframes.end())
                     {
+                        queueRealtimeVideoAccessUnitForWebCodecs (
+                            event.peerId, pending->second.bytes,
+                            pending->second.timestampMicros, true,
+                            static_cast<std::uint32_t> (*width),
+                            static_cast<std::uint32_t> (*height),
+                            static_cast<std::uint32_t> (*frameRate));
                         std::string reason;
                         if (! realtimeVideoPresenter.submit (
                                 event.peerId, pending->second.bytes,
@@ -2506,6 +2932,7 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
                                 pending->second.timestampMicros, true, &reason)
                             && ! reason.empty())
                         {
+                            realtimeVideoSubmitFailures.fetch_add (1, std::memory_order_relaxed);
                             lastNetworkError = juce::String::fromUTF8 (reason.c_str());
                         }
                         pendingRealtimeVideoKeyframes.erase (pending);
@@ -2711,8 +3138,18 @@ bool CompanionEngine::startMediaWorker()
     // host's fixed custom-resource path.
     settings.callbacks.onRemoteVideo = [this] (media::RemoteVideoPlayout&& playout)
     {
+        const auto peerId = playout.peerId;
+        video::RemoteVideoPresenter* presenter = nullptr;
+        {
+            const std::lock_guard lock { intervalVideoPresentersMutex };
+            auto& slot = intervalVideoPresenters[peerId];
+            if (slot == nullptr)
+                slot = std::make_unique<video::RemoteVideoPresenter>();
+            presenter = slot.get();
+            focusIntervalPeerId = peerId;
+        }
         std::string reason;
-        (void) remoteVideoPresenter.submit (std::move (playout), &reason);
+        (void) presenter->submit (std::move (playout), &reason);
     };
     settings.callbacks.onPlayoutIssue = [] (const playout::AvPlayoutIssue&) {};
     settings.callbacks.onDiagnostic = [] (std::string_view) {};
@@ -2764,6 +3201,7 @@ bool CompanionEngine::startRealtimeMediaWorker()
 
         return transport.sendRealtimeAudioToAll (packet, timestampMicros, reason) != 0;
     };
+    settings.peerMixGains = [this] { return peerMixGains(); };
 
     std::string reason;
     if (! worker->configure (std::move (settings), &reason) || ! worker->start (&reason))
@@ -2898,8 +3336,17 @@ void CompanionEngine::stopMediaWorker()
         const std::lock_guard lock { remotePeerIntervalMetersMutex };
         remotePeerIntervalMeters.clear();
     }
-    remoteVideoPresenter.clearSnapshot();
+    {
+        const std::lock_guard lock { intervalVideoPresentersMutex };
+        intervalVideoPresenters.clear();
+        focusIntervalPeerId.clear();
+    }
     realtimeVideoPresenter.clear();
+    {
+        const std::lock_guard lock { realtimeVideoMailboxMutex };
+        realtimeVideoMailboxes.clear();
+    }
+    realtimeVideoMailboxSequence = 0;
     realtimeVideoFormats.clear();
     pendingRealtimeVideoKeyframes.clear();
     lastRealtimeVideoFormatAnnouncementMicros.store (0, std::memory_order_release);
@@ -3069,10 +3516,15 @@ bool CompanionEngine::startRealtimeCameraBridge (
             outboundBytes = selfDescribingKeyframe;
         }
 
-        return transport.sendRealtimeVideoToAll (outboundBytes,
-                                                 accessUnit.captureRoomPtsMicros,
-                                                 accessUnit.randomAccess,
-                                                 reason) != 0;
+        const auto sent = transport.sendRealtimeVideoToAll (outboundBytes,
+                                                            accessUnit.captureRoomPtsMicros,
+                                                            accessUnit.randomAccess,
+                                                            reason);
+        if (sent != 0)
+            realtimeVideoAccessUnitsSent.fetch_add (1, std::memory_order_relaxed);
+        else
+            realtimeVideoSendFailures.fetch_add (1, std::memory_order_relaxed);
+        return sent != 0;
     };
     settings.callbacks.submitPreview = [this] (video::MediaFoundationJpegPreviewFrame&& preview)
     {
@@ -3276,9 +3728,13 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
     };
     std::vector<IntervalPeak> sourcePeaks;
     sourcePeaks.reserve (plan.sources.size());
+    const auto mixGains = peerMixGains();
     const auto gain = 1.0f / static_cast<float> (plan.sources.size());
     for (const auto& source : plan.sources)
     {
+        const auto mixIterator = mixGains.find (source.peerId);
+        const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
+        const auto effectiveGain = gain * sourceGain;
         auto peak = 0.0f;
         for (std::size_t frame = 0; frame < frames; ++frame)
         {
@@ -3288,8 +3744,8 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
                                                                                   : sourceOffset + 1];
             peak = juce::jmax (peak, std::abs (leftSample));
             peak = juce::jmax (peak, std::abs (rightSample));
-            left[frame] += leftSample * gain;
-            right[frame] += rightSample * gain;
+            left[frame] += leftSample * effectiveGain;
+            right[frame] += rightSample * effectiveGain;
         }
         sourcePeaks.push_back ({ source.peerId, peak });
     }

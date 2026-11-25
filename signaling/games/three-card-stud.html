@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3 Card Stud</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif;color:#fff;background:radial-gradient(#0b3d2a,#03150e 75%)}
+#table{position:absolute;inset:56px 0 110px}
+#felt{position:absolute;left:7%;right:7%;top:8%;bottom:8%;border-radius:50%;background:radial-gradient(ellipse at 50% 40%,#23a468,#0d5a38 70%);border:12px solid #5a3a1c;box-shadow:0 0 0 4px #2e1d0d,inset 0 0 60px #0008,0 20px 50px #000a}
+#props{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#center{position:absolute;left:50%;top:48%;transform:translate(-50%,-50%);text-align:center;width:260px}
+#piles{display:flex;justify-content:center;gap:22px}.pl{text-align:center;font-size:12px;border-radius:8px;padding:4px}.pl .card{margin:0 auto 3px}.pl small{text-shadow:0 1px 2px #000}
+.pl.clk{cursor:pointer;outline:3px solid #ffd23f;box-shadow:0 0 16px #ffd23f}.card.empty{background:#0003;border:2px dashed #fff6;box-shadow:none}
+#msg{font-size:14px;margin-top:6px;min-height:36px;text-shadow:0 1px 3px #000;pointer-events:none}
+.seat{position:absolute;transform:translate(-50%,-50%);text-align:center;width:150px;transition:opacity .3s}
+.seat.out{opacity:.35}.cards{display:flex;justify-content:center;min-height:62px}
+.card{width:clamp(34px,4.6vw,54px);aspect-ratio:.7;border-radius:6px;background:#fff;color:#222;position:relative;margin:0 2px;box-shadow:0 2px 6px #000a;font-weight:700;font-size:clamp(11px,1.5vw,16px);transition:transform .15s}
+.me .card{width:clamp(48px,6.4vw,76px);font-size:clamp(14px,2vw,22px)}.card[data-k]{cursor:pointer}.card.sel{transform:translateY(-16px);box-shadow:0 0 14px #ffd23f}
+.card.red{color:#d22}.card .rk{position:absolute;top:3px;left:5px;line-height:1}.card .su{position:absolute;bottom:2px;right:5px;font-size:1.6em;line-height:1}
+.card.back{background:repeating-linear-gradient(45deg,#7a1f2b 0 6px,#a02a3a 6px 12px);border:3px solid #fff;box-sizing:border-box}
+@keyframes deal{from{opacity:0;transform:translate(0,-90px) scale(.4) rotate(-35deg)}to{opacity:1;transform:none}}.deal{animation:deal .5s ease-out both}
+.nm{font-size:13px;margin-top:4px;padding:2px 8px;border-radius:10px;display:inline-block;background:#0007}.turn .nm{background:#ffd23f;color:#111;box-shadow:0 0 14px #ffd23f}
+.hr{font-size:14px;letter-spacing:2px;color:#f33;text-shadow:0 1px 2px #000}.hr s{color:#fff4;text-decoration:none}.lost .nm{background:#b33}
+.tg{font-size:11px;background:#ffd23f;color:#111;border-radius:8px;padding:0 6px;font-weight:700}.hn{font-size:12px;color:#9ff}.ls{font-size:15px;font-weight:800;color:#f66}
+.d{background:#fff;color:#000;border-radius:50%;padding:0 5px;margin-right:4px;font-size:11px}
+#bar,#hostbar{position:fixed;left:0;right:0;bottom:16px;display:flex;justify-content:center;gap:10px}#hint{position:fixed;left:0;right:0;bottom:66px;text-align:center;font-size:15px;text-shadow:0 1px 3px #000}
+#log{position:fixed;top:8px;left:10px;font-size:12px;opacity:.8;line-height:1.5}#top{position:fixed;top:8px;right:12px;font-size:13px;opacity:.8}
+button,input{padding:10px 18px;border-radius:10px;border:0;font-size:16px}button{background:#2a8fc9;color:#fff;cursor:pointer}button:disabled{opacity:.4}
+#bc{background:#2a9d4f}#br{background:#c80}
+#lobby{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0008}
+.card2,.col{display:flex;flex-direction:column;gap:10px}.card2{background:#0b2a1fee;padding:22px;border-radius:14px;width:300px;max-width:88vw;box-shadow:0 8px 30px #000a}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="table"><div id="felt"></div><canvas id="props"></canvas><div id="seats"></div><div id="center"><div id="piles"></div><div id="msg"></div></div></div>
+<div id="log"></div><div id="top">3 lives &middot; draw or pick up, then lay &middot; laid hands are revealed in turn</div>
+<div id="hint"></div><div id="bar" hidden><button id="bc">Lay card</button><button id="br">Lay card &amp; lay hand</button></div>
+<div id="hostbar" hidden><button id="bn">Next round</button></div>
+<div id="lobby"><div class="card2"><h2 style="margin:0">&#9824; 3 Card Stud</h2>
+<div id="s1" class="col"><input id="name" placeholder="Your name" maxlength="12"><button id="bh">Host online game</button><button id="bp">Practice vs bots (offline)</button>
+<input id="code" placeholder="Room code" maxlength="4"><button id="bj">Join game</button></div>
+<div id="s2" class="col" hidden><div><span id="room-label">Room code</span>: <b id="rc" style="font-size:26px;letter-spacing:3px"></b></div><div id="pl"></div>
+<button id="bb" hidden>+ Add bot</button><button id="bs" hidden>Deal!</button><div id="ws" hidden>Waiting for the host to deal...</div></div>
+<div id="err" style="color:#ff9"></div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const JAMJAR_HANGOUT_GAME=window.__JAMJAR_HANGOUT_GAME__&&typeof window.__JAMJAR_HANGOUT_GAME__==='object'
+ ? window.__JAMJAR_HANGOUT_GAME__ : null;
+const SU='\u2660\u2665\u2666\u2663',RN=r=>({11:'J',12:'Q',13:'K',14:'A'}[r]||r),cn=c=>RN(c.r)+SU[c.s],MAXP=8,LIVES=3,HN=['','High card','Pair','Flush','Straight','Three of a kind','Straight flush'];
+let isHost=false,peer,conns=[],hostConn,V=null,G=null,me=0,seen=new Set(),bt,sel=-1,pv='';
+const send=(c,m)=>c&&c.open&&c.send(m),err=s=>$('err').textContent=s,nm=()=>$('name').value.trim()||'Player';
+const peerRoomId=code=>JAMJAR_HANGOUT_GAME?'jj-3cs-'+code:'tcs-'+code;
+/* ---------- hand ranking (3 cards, highest wins) ---------- */
+function score(c){const r=c.map(x=>x.r).sort((a,b)=>b-a),fl=c.every(x=>x.s==c[0].s);let hi=r[0],st=r[0]-r[1]==1&&r[1]-r[2]==1;
+ if(!st&&r[0]==14&&r[1]==3&&r[2]==2){st=true;hi=3}
+ let cat,tb;if(st&&fl){cat=6;tb=[hi]}else if(r[0]==r[2]){cat=5;tb=[r[0]]}else if(st){cat=4;tb=[hi]}else if(fl){cat=3;tb=r}
+ else if(r[0]==r[1]||r[1]==r[2]){cat=2;tb=[r[1],r.find(x=>x!=r[1])]}else{cat=1;tb=r}
+ return cat*1e6+tb.reduce((a,x)=>a*15+x,0)}
+const hname=s=>HN[Math.floor(s/1e6)],shuf=a=>{for(let i=a.length;i--;){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+/* ---------- host engine ---------- */
+function addPlayer(n,bot){G.players.push({name:String(n).slice(0,12)||'Player',lives:LIVES,bot:!!bot,hand:[],out:0,gone:0,lost:0,laid:0})}
+const log=s=>{G.log.push(s);G.msg=s},alive=()=>G.players.map((p,i)=>i).filter(i=>!G.players[i].out),nextA=i=>{const P=G.players;do i=(i+1)%P.length;while(P[i].out);return i};
+function drawC(){if(!G.deck.length){const top=G.pile.pop();G.deck=shuf(G.pile);G.pile=[top]}return G.deck.pop()}
+function over(w,m){G.ph='over';G.rev=1;G.msg=m||(w>=0?G.players[w].name+' wins the game!':'Everyone is out - nobody wins');G.log.push(G.msg);push();return true}
+function win33(){for(const i of alive())if(G.players[i].hand.filter(c=>c.r==3).length>=3){G.players.forEach((p,j)=>{if(j!=i)p.lives=0});return over(i,G.players[i].name+' has three 3s and wins outright!')}return false}
+function newRound(){const P=G.players;P.forEach(p=>{p.hand=[];p.lost=0;p.laid=0;if(p.lives<=0)p.out=1});const al=alive();G.rev=0;G.knocker=-1;G.hn++;
+ if(al.length<2)return over(al.length?al[0]:-1);
+ const d=[];for(let s=0;s<4;s++)for(let r=2;r<=14;r++)d.push({r,s});G.deck=shuf(d);G.pile=[];G.dealer=nextA(G.dealer);const f=nextA(G.dealer);
+ for(let k=0;k<3;k++)al.forEach(i=>P[i].hand.push(G.deck.pop()));P[f].hand.push(G.deck.pop());
+ G.turn=f;G.ph='lay';G.log=[];log('Round '+G.hn+' - '+P[f].name+' has four cards and lays first');if(!win33())push()}
+function act(i,m){if(G.turn!=i)return;const P=G.players,p=P[i];
+ if(G.ph=='draw'&&(m.a=='deck'||m.a=='pile')){if(m.a=='pile'&&!G.pile.length)return;const c=m.a=='deck'?drawC():G.pile.pop();p.hand.push(c);G.ph='lay';
+  log(p.name+(m.a=='deck'?' draws from the pack':' picks up the '+cn(c)));push()}
+ else if(G.ph=='lay'&&m.a=='lay'&&p.hand[m.i]){if(G.knocker>=0&&!m.k)return;const c=p.hand.splice(m.i,1)[0];G.pile.push(c);let t=p.name+' lays the '+cn(c);
+  if(m.k){p.laid=1;if(G.knocker<0){G.knocker=i;G.left=alive().length-1}else G.left--;t+=' and lays their hand: '+hname(score(p.hand))}
+  log(t);endTurn()}}
+function endTurn(){if(win33())return;if(G.knocker>=0&&G.left<=0)return showdown();G.turn=nextA(G.turn);G.ph='draw';push()}
+function showdown(){const P=G.players,al=alive();G.rev=1;G.ph='show';al.forEach(i=>P[i].sc=score(P[i].hand));const mn=Math.min(...al.map(i=>P[i].sc));
+ al.forEach(i=>{if(P[i].sc==mn){P[i].lives--;P[i].lost=1}});
+ let m='Lowest hand ('+hname(mn)+'): '+al.filter(i=>P[i].lost).map(i=>P[i].name).join(' & ')+' lose a life.';const sv=al.filter(i=>P[i].lives>0);
+ if(sv.length<2){G.ph='over';m+=sv.length?' '+P[sv[0]].name+' wins the game!':' Nobody wins.'}log(m);push()}
+const best3=h=>Math.max(...h.map((_,k)=>score(h.filter((_,j)=>j!=k))));
+function botAct(i){const p=G.players[i];
+ if(G.ph=='draw'){const top=G.pile[G.pile.length-1];act(i,{a:top&&best3(p.hand.concat([top]))>score(p.hand)?'pile':'deck'})}
+ else{let b=-1,bk=0;p.hand.forEach((_,k)=>{const s=score(p.hand.filter((_,j)=>j!=k));if(s>b){b=s;bk=k}});
+  act(i,{a:'lay',i:bk,k:G.knocker>=0||(b>=3e6||(b>=2e6&&Math.floor((b%1e6)/15)>=9)||Math.random()<.03)})}}
+function sched(){clearTimeout(bt);if((G.ph=='draw'||G.ph=='lay')&&G.players[G.turn]&&G.players[G.turn].bot){const i=G.turn;bt=setTimeout(()=>{if(G.turn==i)botAct(i)},1300)}}
+function left(i){const p=G.players[i];if(!p||p.out)return;p.out=1;p.gone=1;p.lives=0;if(G.ph=='lobby')return push();const al=alive();
+ if(al.length<2)return over(al.length?al[0]:-1);
+ if(G.ph=='draw'||G.ph=='lay'){p.hand=[];if(G.knocker==i)return showdown();if(G.turn==i){G.turn=nextA(i);G.ph='draw';if(G.knocker>=0&&--G.left<=0)return showdown()}}push()}
+const view=i=>({ph:G.ph,hn:G.hn,turn:G.turn,dealer:G.dealer,knocker:G.knocker,msg:G.msg,log:G.log.slice(-5),code:G.code,me:i,deckN:G.deck.length,pileN:G.pile.length,top:G.pile.length?G.pile[G.pile.length-1]:null,
+ players:G.players.map((p,j)=>{const rv=j==i||G.rev||p.laid;return{name:p.name,lives:p.lives,out:p.out||p.lives<=0,lost:p.lost,laid:!!p.laid,hand:p.hand.map(c=>rv?{r:c.r,s:c.s}:null),hn:(G.rev||p.laid)&&p.hand.length==3?hname(score(p.hand)):''}})});
+function push(){conns.forEach(c=>send(c,{t:'view',v:view(c.pi)}));onView(view(0));sched()}
+/* ---------- networking ---------- */
+function host(offline,roomCode=''){isHost=true;me=0;G={ph:'lobby',players:[],hn:0,dealer:-1,log:[],msg:'',code:'',knocker:-1,pile:[],deck:[]};addPlayer(nm());
+ let opened=false;
+ const go=code=>{if(opened)return;opened=true;G.code=code;$('s1').hidden=true;$('s2').hidden=false;$('bb').hidden=$('bs').hidden=false;$('rc').textContent=JAMJAR_HANGOUT_GAME&&JAMJAR_HANGOUT_GAME.roomName?JAMJAR_HANGOUT_GAME.roomName:code;if(JAMJAR_HANGOUT_GAME&&JAMJAR_HANGOUT_GAME.roomName)$('room-label').textContent='Hangout';push()};
+ const startBotFallback=()=>{err('Online play is unavailable. You can add bots and deal a local game.');go('LOCAL')};
+ if(offline)return go('LOCAL');if(typeof Peer=='undefined')return JAMJAR_HANGOUT_GAME&&roomCode?startBotFallback():err('PeerJS failed to load (no internet?)');
+ const code=roomCode||Math.random().toString(36).slice(2,6).toUpperCase();peer=new Peer(peerRoomId(code));peer.on('error',e=>{if(!opened&&JAMJAR_HANGOUT_GAME&&roomCode)startBotFallback();else err('Network: '+e.type)});peer.on('open',()=>go(code));
+ peer.on('connection',c=>{c.on('data',m=>{if(m.t=='join'){if(G.ph!='lobby'||G.players.length>=MAXP)return c.close();addPlayer(m.name);c.pi=G.players.length-1;conns.push(c);push()}
+  else if(m.t=='act'&&c.pi!=null)act(c.pi,m)});c.on('close',()=>left(c.pi))})}
+function join(roomCode=''){const code=roomCode||$('code').value.trim().toUpperCase();if(!code)return err('Enter a room code');if(typeof Peer=='undefined')return err('PeerJS failed to load (no internet?)');
+ peer=new Peer();peer.on('error',e=>err('Network: '+e.type));
+ peer.on('open',()=>{hostConn=peer.connect(peerRoomId(code),{reliable:true});hostConn.on('open',()=>{send(hostConn,{t:'join',name:nm()});$('s1').hidden=true;$('s2').hidden=false;$('rc').textContent=JAMJAR_HANGOUT_GAME&&JAMJAR_HANGOUT_GAME.roomName?JAMJAR_HANGOUT_GAME.roomName:code;if(JAMJAR_HANGOUT_GAME&&JAMJAR_HANGOUT_GAME.roomName)$('room-label').textContent='Hangout';$('ws').hidden=false});
+  hostConn.on('data',m=>{if(m.t=='view')onView(m.v)});hostConn.on('close',()=>{$('lobby').hidden=false;$('s1').hidden=true;$('s2').hidden=true;err(V?'Disconnected from the host.':'Could not join (game started, full, or wrong code).')})})}
+const doAct=m=>isHost?act(0,m):send(hostConn,{t:'act',...m});
+/* ---------- rendering ---------- */
+function onView(v){V=v;me=v.me;const k=v.hn+v.ph+v.turn;if(k!=pv){sel=-1;pv=k}render()}
+function card(c,key,extra){const n=seen.has(key)?'':' deal';seen.add(key);if(!c)return`<div class="card back${n}"${extra||''}></div>`;
+ return`<div class="card${c.s==1||c.s==2?' red':''}${n}"${extra||''}><span class="rk">${RN(c.r)}</span><span class="su">${SU[c.s]}</span></div>`}
+function render(){const v=V,n=v.players.length,mine=v.turn==me&&(v.ph=='draw'||v.ph=='lay'),canDraw=mine&&v.ph=='draw';$('lobby').hidden=v.ph!='lobby';
+ $('pl').innerHTML=v.players.map(p=>`<div>&#9679; ${esc(p.name)}${p.out&&p.lives<=0?' (out)':''}</div>`).join('');$('rc').textContent=JAMJAR_HANGOUT_GAME&&JAMJAR_HANGOUT_GAME.roomName?JAMJAR_HANGOUT_GAME.roomName:v.code;$('bs').disabled=v.players.filter(p=>!p.out).length<2;
+ $('seats').innerHTML=v.players.map((p,j)=>{const a=(90+((j-me+n)%n)*360/n)*Math.PI/180,x=50+Math.cos(a)*44,y=47+Math.sin(a)*40,my=j==me&&v.ph=='lay'&&v.turn==me;
+  const cs=p.hand.map((c,k)=>{const e=my?` data-k="${k}"`:'',h=card(c,v.hn+':'+j+':'+k+':'+(c?c.r+'-'+c.s:'x'),e);return my&&k==sel?h.replace('class="card','class="card sel'):h}).join('');
+  return`<div class="seat${j==me?' me':''}${v.turn==j&&(v.ph=='draw'||v.ph=='lay')?' turn':''}${p.out?' out':''}${p.lost?' lost':''}" style="left:${x}%;top:${y}%"><div class="cards">${cs}</div>
+  <div class="nm">${j==v.dealer&&v.hn?'<b class="d">D</b>':''}${esc(p.name)}${j==me?' (you)':''}</div><div class="hr">${'\u2665'.repeat(Math.max(0,p.lives))}<s>${'\u2665'.repeat(LIVES-Math.max(0,p.lives))}</s></div>
+  ${p.laid&&v.ph!='show'&&v.ph!='over'?'<div class="tg">LAID HAND</div>':''}${p.hn?`<div class="hn">${p.hn}</div>`:''}${p.lost?'<div class="ls">-1 \u2665</div>':''}</div>`}).join('');
+ $('piles').innerHTML=`<div class="pl${canDraw?' clk':''}" data-a="deck"><div class="card back"></div><small>Pack ${v.deckN}</small></div><div class="pl${canDraw&&v.top?' clk':''}" data-a="pile">${v.top?card(v.top,'p'+v.hn+':'+v.pileN+':'+v.top.r+'-'+v.top.s):'<div class="card empty"></div>'}<small>Laid</small></div>`;
+ $('msg').textContent=v.msg;$('log').innerHTML=v.log.map(esc).join('<br>');
+ const finalTurns=v.knocker>=0&&v.ph!='show'&&v.ph!='over',cur=v.players[v.turn],kn=finalTurns?' '+esc(v.players[v.knocker].name)+' has laid their hand - each remaining player gets one final turn.':'';
+ const ownHint=canDraw?'Your turn: click the pack or the laid card to pick up.':sel<0?'Click a card in your hand to lay it.':finalTurns?'Lay your hand and discard the selected card.':'';
+ $('hint').innerHTML=!(v.ph=='draw'||v.ph=='lay')?'':mine?ownHint+kn:'Waiting for '+esc(cur.name)+'...'+kn;
+ $('bar').hidden=!(mine&&v.ph=='lay'&&sel>=0);$('bc').hidden=finalTurns;$('br').hidden=false;$('br').textContent=finalTurns?'Lay hand & discard':'Lay card & lay hand';
+ $('hostbar').hidden=!(isHost&&(v.ph=='show'||v.ph=='over'));$('bn').textContent=v.ph=='over'?'New game':'Next round'}
+$('seats').onclick=e=>{const c=e.target.closest('[data-k]');if(c&&V.ph=='lay'&&V.turn==me){sel=+c.dataset.k;render()}};
+$('piles').onclick=e=>{const d=e.target.closest('.clk');if(d&&V.ph=='draw'&&V.turn==me)doAct({a:d.dataset.a})};
+const lay=k=>{if(sel>=0){doAct({a:'lay',i:sel,k});sel=-1}};$('bc').onclick=()=>lay(false);$('br').onclick=()=>lay(true);
+$('bh').onclick=()=>host(false);$('bp').onclick=()=>host(true);$('bj').onclick=join;
+$('bb').onclick=()=>{if(G.players.length<MAXP){addPlayer('Bot '+G.players.length,1);push()}};
+$('bs').onclick=()=>{$('bb').hidden=true;newRound()};
+$('bn').onclick=()=>{if(G.ph=='over')G.players.forEach(p=>{if(!p.gone){p.out=0;p.lives=LIVES}});newRound()};
+function enterOhmHangoutGame(){
+ const config=JAMJAR_HANGOUT_GAME;if(!config)return;
+ const name=typeof config.username==='string'?config.username.trim().slice(0,12):'';
+ const roomId=typeof config.roomId==='string'?config.roomId.trim():'';
+ const roomName=typeof config.roomName==='string'?config.roomName.trim():'';
+ if(!name||!roomId||!roomName){err('This Hangout game is missing its room details.');return}
+ $('name').value=name;$('name').readOnly=true;$('name').hidden=true;
+ $('code').hidden=true;$('bh').hidden=true;$('bp').hidden=true;$('bj').hidden=true;
+ if(config.owner)host(false,roomId);else join(roomId);
+}
+if(JAMJAR_HANGOUT_GAME)enterOhmHangoutGame();
+/* ---------- table props: ashtray with smoking cigarette, whisky glass ---------- */
+const pc=$('props'),px=pc.getContext('2d');let PW=0,PH=0,sm=[],emit=0,pl=0,S=30,EX=0,EY=0;
+function prs(){const t=$('table'),d=Math.min(devicePixelRatio||1,2);PW=t.clientWidth;PH=t.clientHeight;pc.width=PW*d;pc.height=PH*d;px.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',prs);prs();
+const el=(x,y,a,b,c)=>{px.fillStyle=c;px.beginPath();px.ellipse(x,y,a,b,0,0,7);px.fill()};
+function ash(x,y,s,t){el(x+s*.1,y+s*.2,s*1.05,s*.62,'rgba(0,0,0,.35)');
+ const g=px.createLinearGradient(x-s,y-s*.5,x+s,y+s*.5);g.addColorStop(0,'#cfdde0');g.addColorStop(1,'#8aa0a6');el(x,y,s,s*.55,g);
+ px.strokeStyle='rgba(255,255,255,.7)';px.lineWidth=1.5;px.stroke();el(x,y+s*.03,s*.7,s*.36,'#37444a');
+ [[-.3,.05,.18],[.1,.1,.14],[-.05,-.05,.12],[.3,0,.1]].forEach(([a,b,r])=>el(x+a*s,y+b*s,r*s,r*s*.5,'#b9bcbf'));
+ const x0=x-s*.95,y0=y-s*.12,x1=x+s*.3,y1=y-s*.02,L=Math.hypot(x1-x0,y1-y0),w=s*.13;
+ px.save();px.translate(x0,y0);px.rotate(Math.atan2(y1-y0,x1-x0));px.fillStyle='#d79a55';px.fillRect(0,-w/2,L*.25,w);px.fillStyle='#f4efe4';px.fillRect(L*.25,-w/2,L*.62,w);px.fillStyle='#8d8d8d';px.fillRect(L*.87,-w/2,L*.13,w);px.restore();
+ EX=x1;EY=y1;const fl=.75+.25*Math.sin(t*9)+.1*Math.sin(t*23),gr=px.createRadialGradient(x1,y1,0,x1,y1,s*.28*fl);
+ gr.addColorStop(0,'rgba(255,200,90,.95)');gr.addColorStop(.4,'rgba(255,90,20,.6)');gr.addColorStop(1,'rgba(255,60,0,0)');px.fillStyle=gr;px.fillRect(x1-s*.3,y1-s*.3,s*.6,s*.6);
+ px.lineWidth=1.6;px.lineCap='round';let qx=x1,qy=y1;
+ for(let i=1;i<=34;i++){const k=i/34,wx=x1+Math.sin(i*.33+t*2.1)*(1.5+i*.28)+Math.sin(t*.7+i*.1)*i*.15,wy=y1-i*s*.075;
+  px.strokeStyle=`rgba(225,228,232,${(.5*(1-k)).toFixed(2)})`;px.beginPath();px.moveTo(qx,qy);px.lineTo(wx,wy);px.stroke();qx=wx;qy=wy}}
+function smoke(dt,t){emit+=dt*14;while(emit>1){emit--;sm.push({x:EX+(Math.random()-.5)*3,y:EY-S*2.6,l:0,m:4+Math.random()*2,ph:Math.random()*6})}
+ for(let i=sm.length;i--;){const p=sm[i];p.l+=dt;if(p.l>p.m){sm.splice(i,1);continue}p.y-=(14+S*.4)*dt;p.x+=(Math.sin(t*1.3+p.ph)*9+6)*dt;
+  const k=p.l/p.m,a=.13*(1-k)*Math.min(1,p.l/.5),r=3+k*S*.8,g=px.createRadialGradient(p.x,p.y,0,p.x,p.y,r);
+  g.addColorStop(0,`rgba(225,228,232,${a.toFixed(3)})`);g.addColorStop(1,'rgba(225,228,232,0)');px.fillStyle=g;px.fillRect(p.x-r,p.y-r,r*2,r*2)}}
+function glass(x,y,s,t){el(x+s*.15,y+s*1.0,s*.75,s*.35,'rgba(0,0,0,.35)');
+ const gl=px.createRadialGradient(x+s*.5,y+s*1.1,0,x+s*.5,y+s*1.1,s*1.1);gl.addColorStop(0,'rgba(230,140,40,.3)');gl.addColorStop(1,'rgba(230,140,40,0)');px.fillStyle=gl;px.fillRect(x-s,y,s*3,s*2.2);
+ const ry=y-s*.55,by=y+s*.75,lv=ry+s*.3,lw=.62-.12*(lv-ry)/(by-ry);
+ px.beginPath();px.moveTo(x-.62*s,ry);px.lineTo(x-.5*s,by);px.ellipse(x,by,.5*s,.2*s,0,Math.PI,0,true);px.lineTo(x+.62*s,ry);px.ellipse(x,ry,.62*s,.26*s,0,0,Math.PI);px.closePath();px.fillStyle='rgba(200,225,235,.2)';px.fill();
+ const lg=px.createLinearGradient(0,lv,0,by);lg.addColorStop(0,'#e0912f');lg.addColorStop(1,'#80420a');px.beginPath();px.moveTo(x-lw*s,lv);px.lineTo(x-.5*s,by);px.ellipse(x,by,.5*s,.2*s,0,Math.PI,0,true);px.lineTo(x+lw*s,lv);px.closePath();px.globalAlpha=.92;px.fillStyle=lg;px.fill();px.globalAlpha=1;
+ el(x,lv,lw*s,.24*s,'#f0b050');el(x+Math.sin(t*.9)*s*.2,lv-s*.03,s*.18,s*.06,'rgba(255,255,255,.3)');
+ [[-.2,.02,.4],[.18,-.04,-.3]].forEach(([a,b,r],i)=>{px.save();px.translate(x+a*s+Math.sin(t*.8+i)*1.5,lv+b*s+Math.sin(t*1.1+i*2));px.rotate(r);px.fillStyle='rgba(235,248,255,.55)';px.fillRect(-.16*s,-.12*s,.32*s,.24*s);px.strokeStyle='rgba(255,255,255,.7)';px.lineWidth=1;px.strokeRect(-.16*s,-.12*s,.32*s,.24*s);px.restore()});
+ px.strokeStyle='rgba(255,255,255,.55)';px.lineWidth=1.5;px.beginPath();px.moveTo(x-.62*s,ry);px.lineTo(x-.5*s,by);px.moveTo(x+.62*s,ry);px.lineTo(x+.5*s,by);px.ellipse(x,by,.5*s,.2*s,0,Math.PI,0,true);px.stroke();
+ px.strokeStyle='rgba(255,255,255,.85)';px.beginPath();px.ellipse(x,ry,.62*s,.26*s,0,0,7);px.stroke();
+ px.strokeStyle='rgba(255,255,255,.35)';px.lineWidth=2;px.beginPath();px.moveTo(x-.46*s,ry+s*.15);px.lineTo(x-.4*s,by-s*.1);px.stroke()}
+function props(ts){const t=ts/1000,dt=Math.min(.05,t-pl);pl=t;px.clearRect(0,0,PW,PH);
+ if(PW>640){S=Math.max(20,Math.min(42,PW*.032));ash(PW*.27,PH*.5,S,t);smoke(dt,t);glass(PW*.73,PH*.46,S,t)}requestAnimationFrame(props)}
+requestAnimationFrame(props);
+</script></body></html>

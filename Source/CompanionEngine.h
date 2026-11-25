@@ -104,15 +104,42 @@ public:
     juce::var dispatch (const juce::var& request);
     juce::var getState();
     [[nodiscard]] std::optional<IntervalVideoPresentation> getIntervalVideoPresentation (
+        const std::string& peerId,
         std::uint64_t generation = 0) const;
     [[nodiscard]] std::optional<IntervalVideoFrame> getIntervalVideoFrame (
+        const std::string& sourcePeerId,
         std::uint64_t generation,
         std::uint32_t frameIndex) const;
     [[nodiscard]] std::optional<LocalCameraPreviewFrame> getLocalCameraPreviewFrame (
         std::uint64_t generation,
         std::uint32_t frameIndex) const;
     [[nodiscard]] std::optional<RealtimeVideoFrame> getRealtimeVideoFrame (
+        const std::string& sourcePeerId,
         std::uint64_t generation) const;
+
+    // Raw depacketized H.264 access units for the WebView's WebCodecs path.
+    // The JPEG snapshot route stays as the fallback; this mailbox keeps a
+    // small per-peer backlog that publishState drains once per tick.
+    struct RealtimeVideoAccessUnit
+    {
+        std::string peerId;
+        std::uint64_t sequence = 0;
+        std::int64_t timestampMicros = 0;
+        std::int64_t durationMicros = 0;
+        bool keyFrame = false;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t frameRate = 0;
+        std::vector<std::uint8_t> bytes;
+    };
+    [[nodiscard]] std::vector<RealtimeVideoAccessUnit> drainRealtimeVideoAccessUnits();
+    void queueRealtimeVideoAccessUnitForWebCodecs (const std::string& peerId,
+                                                   std::span<const std::uint8_t> bytes,
+                                                   std::int64_t timestampMicros,
+                                                   bool keyFrame,
+                                                   std::uint32_t width,
+                                                   std::uint32_t height,
+                                                   std::uint32_t frameRate);
 
     // Native-only Direct3D preview handoff. The renderer reads a shared,
     // latest-frame snapshot; no raw camera bytes ever pass through WebView2.
@@ -133,6 +160,8 @@ private:
     juce::var handleRoomJoin (const juce::var& payload);
     juce::var handleRoomLeave();
     juce::var handleRoomScheduleTempo (const juce::var& payload);
+    juce::var handleHangoutSettings (const juce::var& payload);
+    juce::var handlePlaybackUpdate (const juce::var& payload);
     juce::var handleHardwareRefresh();
     juce::var handleDeviceList();
     juce::var handleDeviceSelect (const juce::var& payload);
@@ -183,7 +212,9 @@ private:
     void handleTransportEvent (const network::NativeSignalingTransport::Event& event);
     void updateServerClockOffset (const juce::DynamicObject& message);
     bool applyRoomSnapshot (const juce::DynamicObject& room);
-    void upsertRoomPeer (const juce::String& id, const juce::String& name);
+    void applyHangoutEventPayload (const std::string& json);
+    void upsertRoomPeer (const juce::String& id, const juce::String& name,
+                         const juce::String& country = {}, const juce::String& instrument = {});
     void removeRoomPeer (const juce::String& id);
     bool applyTimingMessage (const juce::DynamicObject& message,
                              bool includesPendingTiming);
@@ -245,10 +276,16 @@ private:
     {
         juce::String id;
         juce::String displayName;
+        juce::String country;
+        juce::String instrument;
     };
     std::vector<RoomPeer> roomPeers;
     network::NativeSignalingTransport::RoomMode roomMode =
         network::NativeSignalingTransport::RoomMode::interval;
+    juce::String roomKind { "jam" };
+    // Latest server-authoritative hangout snapshot (stream settings plus the
+    // revisioned shared playback position). Void outside hangout rooms.
+    juce::var roomHangout;
     RoomIntervalClock roomClock;
     std::optional<ScheduledRoomTimingChange> pendingTimingChange;
     bool metronomeEnabled = false;
@@ -284,8 +321,35 @@ private:
     std::unique_ptr<media::IntervalMediaWorker> mediaWorker;
     std::unique_ptr<media::RealtimeMediaWorker> realtimeMediaWorker;
     std::unique_ptr<video::CameraIntervalBridge> cameraBridge;
-    video::RemoteVideoPresenter remoteVideoPresenter;
+    // Interval video is decoded per peer so every remote channel strip can
+    // show its own camera. Presenters are created lazily on the media worker
+    // thread and read from the message/UI thread through their own internal
+    // snapshot mutex; the map itself is guarded by intervalVideoPresentersMutex.
+    mutable std::mutex intervalVideoPresentersMutex;
+    std::unordered_map<std::string, std::unique_ptr<video::RemoteVideoPresenter>> intervalVideoPresenters;
+    // The peer whose interval take most recently reached a presenter. The
+    // single-focus stage keeps showing that peer's synchronized take.
+    std::string focusIntervalPeerId;
     video::RealtimeVideoPresenter realtimeVideoPresenter;
+    // Latest-first mailbox feeding the WebCodecs event channel. Written by
+    // the event-dispatch thread inside handleNativeEvent and drained by the
+    // WebView timer; each peer keeps at most kRealtimeVideoMailboxDepth units
+    // so a slow page drops deltas instead of growing latency.
+    struct RealtimeVideoMailboxEntry
+    {
+        std::uint64_t sequence = 0;
+        std::int64_t timestampMicros = 0;
+        std::int64_t durationMicros = 0;
+        bool keyFrame = false;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t frameRate = 0;
+        std::vector<std::uint8_t> bytes;
+    };
+    static constexpr std::size_t kRealtimeVideoMailboxDepth = 4;
+    mutable std::mutex realtimeVideoMailboxMutex;
+    std::unordered_map<std::string, std::deque<RealtimeVideoMailboxEntry>> realtimeVideoMailboxes;
+    std::uint64_t realtimeVideoMailboxSequence = 0;
     // The interval worker admits decoded sources to the native output FIFO on
     // its own thread, while getState() reads the result from the message/UI
     // thread. These are deliberately interval peaks, not a browser-derived
@@ -298,6 +362,20 @@ private:
     };
     mutable std::mutex remotePeerIntervalMetersMutex;
     std::unordered_map<std::string, RemotePeerIntervalMeter> remotePeerIntervalMeters;
+    // Per-peer live-mix state driven by room.peerMix. Both playout paths
+    // (interval take mixer and the realtime worker) resolve mute/solo into
+    // plain linear gains through peerMixGains() so the audio callbacks stay
+    // allocation-free.
+    struct RemotePeerMix
+    {
+        float gain = 1.0f;
+        bool muted = false;
+        bool solo = false;
+    };
+    mutable std::mutex peerMixMutex;
+    std::unordered_map<std::string, RemotePeerMix> peerMix;
+    [[nodiscard]] std::unordered_map<std::string, float> peerMixGains() const;
+    juce::var handlePeerMix (const juce::var& payload);
     // Cached from the non-activating native device catalogue so a persisted
     // symbolic link can be restored only when it still exists.
     std::vector<video::MediaFoundationCameraDevice> cameraHardwareDevices;
@@ -345,6 +423,15 @@ private:
     std::unordered_map<std::string, RealtimeVideoFormat> realtimeVideoFormats;
     std::unordered_map<std::string, PendingRealtimeVideoKeyframe> pendingRealtimeVideoKeyframes;
     std::atomic<std::int64_t> lastRealtimeVideoFormatAnnouncementMicros { 0 };
+    // Realtime H.264 diagnostics: the RTP audio counters above cannot see the
+    // video track, so these expose each stage of the camera -> peer -> strip
+    // path while the presentation layer is being finished.
+    std::atomic<std::uint64_t> realtimeVideoAccessUnitsSent { 0 };
+    std::atomic<std::uint64_t> realtimeVideoSendFailures { 0 };
+    std::atomic<std::uint64_t> realtimeVideoFramesReceived { 0 };
+    std::atomic<std::uint64_t> realtimeVideoKeyframeEvents { 0 };
+    std::atomic<std::uint64_t> realtimeVideoFormatMessages { 0 };
+    std::atomic<std::uint64_t> realtimeVideoSubmitFailures { 0 };
 #endif
 };
 

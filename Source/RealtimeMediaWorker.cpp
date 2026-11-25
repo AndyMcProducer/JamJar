@@ -336,13 +336,18 @@ void RealtimeMediaWorker::releaseMixedRemoteAudio (const bool force)
 
     std::array<float, opusSamplesPerFrame> left {};
     std::array<float, opusSamplesPerFrame> right {};
+    const auto mixGains = settings.peerMixGains ? settings.peerMixGains()
+                                              : std::unordered_map<std::string, float> {};
     const auto gain = 1.0f / static_cast<float> (pendingMix.size());
     for (const auto& source : pendingMix)
     {
+        const auto mixIterator = mixGains.find (source.peerId);
+        const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
+        const auto effectiveGain = gain * std::clamp (sourceGain, 0.0f, 2.0f);
         for (std::size_t frame = 0; frame < opusSamplesPerFrame; ++frame)
         {
-            left[frame] += source.interleaved[frame * 2] * gain;
-            right[frame] += source.interleaved[frame * 2 + 1] * gain;
+            left[frame] += source.interleaved[frame * 2] * effectiveGain;
+            right[frame] += source.interleaved[frame * 2 + 1] * effectiveGain;
         }
     }
 

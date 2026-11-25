@@ -256,13 +256,14 @@
         position: relative;
         display: grid;
         grid-template-columns:
+          minmax(196px, 0.55fr)
           minmax(228px, var(--jamjar-console-left))
           minmax(390px, 1.66fr)
           minmax(258px, var(--jamjar-console-right));
         grid-template-areas:
-          "control peers diagnostics"
-          "control peers feed"
-          "transport transport transport";
+          "channel control peers diagnostics"
+          "channel control peers feed"
+          "channel transport transport transport";
         grid-template-rows: auto minmax(196px, 1fr) minmax(188px, var(--jamjar-console-bottom));
         gap: 14px;
         padding-top: 17px;
@@ -419,6 +420,7 @@
         font-size: 10px;
       }
 
+      .channel-panel { grid-area: channel; }
       .control-panel { grid-area: control; }
       .transport-panel { grid-area: transport; }
       .diagnostics-panel { grid-area: diagnostics; }
@@ -2239,14 +2241,24 @@
         grid-template-rows: auto auto minmax(0, 1fr);
         min-height: 0;
       }
+      .peer-panel .panel-header { grid-row: 1; }
+      .peer-panel .remote-focus-stage,
+      .peer-panel .hangout-stage { grid-row: 2; }
+      .peer-panel .peer-list { grid-row: 3; }
 
       .remote-focus-stage {
         display: grid;
-        grid-template-columns: minmax(0, 1.36fr) minmax(155px, 0.64fr);
+        grid-template-columns: minmax(0, 1fr);
         gap: 13px;
         padding: 14px 16px;
         border-bottom: 1px solid var(--line);
         background: #091314;
+      }
+
+      /* No remote picture, no stage: the member strips own the full height
+         until a native interval or realtime frame actually arrives. */
+      .remote-focus-stage:has(.video-viewport[data-video-state="waiting"]) {
+        display: none;
       }
 
       .remote-focus-copy {
@@ -2720,14 +2732,11 @@
         .local-preview-meta { font-size: 7px; }
 
         .remote-focus-stage {
-          grid-template-columns: minmax(0, 1fr) minmax(132px, 0.58fr);
+          grid-template-columns: minmax(0, 1fr);
           gap: 10px;
           padding: 9px 12px;
         }
 
-        .remote-focus-copy { gap: 5px; }
-        .remote-focus-copy strong { font-size: 11px; }
-        .remote-focus-copy small { font-size: 7px; }
         .video-viewport { min-height: 104px; }
         .video-tag,
         .av-lock { font-size: 7px; }
@@ -2797,14 +2806,11 @@
         .console {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
           grid-template-areas:
+            "channel peers"
             "control peers"
             "diagnostics peers"
             "feed feed"
             "transport transport";
-        }
-
-        .remote-focus-stage {
-          grid-template-columns: minmax(0, 1fr) minmax(175px, 0.78fr);
         }
 
         .feed-panel { min-height: 248px; }
@@ -2851,6 +2857,7 @@
         .console {
           grid-template-columns: minmax(0, 1fr);
           grid-template-areas:
+            "channel"
             "control"
             "peers"
             "transport"
@@ -3145,7 +3152,8 @@
         white-space: nowrap;
       }
 
-      .directory-mode-tag.is-realtime { color: var(--cyan); }
+      .directory-mode-tag.is-realtime,
+      .directory-mode-tag.is-hangout { color: var(--cyan); }
 
       .directory-room-meta {
         grid-column: 1 / -1;
@@ -3244,6 +3252,24 @@
 
       .directory-create-actions .utility-button { min-width: 78px; }
 
+      .directory-listed-toggle {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-top: 10px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .directory-listed-toggle input { accent-color: var(--lime); }
+      .directory-listed-toggle:hover { color: var(--text); }
+
       .realtime-transport {
         display: grid;
         grid-template-columns: minmax(150px, 0.75fr) minmax(0, 1.25fr);
@@ -3299,6 +3325,415 @@
 
       .transport-panel[data-transport-mode="realtime"] .panel-header { border-bottom-color: rgba(136, 231, 220, 0.38); }
       .transport-panel[data-transport-mode="realtime"] .section-kicker { color: var(--cyan); }
+
+      /* === Live-room layout: channel rail + stage/member row + chat, with
+         the interval deck docked along the bottom of the window. The studio
+         racks are no longer reachable from the room view. */
+      .console[data-studio="live"] {
+        /* The interval deck hugs its clock + beat-lane content by default;
+           a bottom-splitter drag writes an explicit px value inline. */
+        --jamjar-console-bottom: auto;
+        grid-template-columns:
+          minmax(110px, var(--jamjar-console-left))
+          minmax(0, 1fr)
+          minmax(140px, var(--jamjar-console-right));
+        grid-template-areas:
+          "channel peers feed"
+          "transport transport transport";
+        grid-template-rows: minmax(0, 1fr) var(--jamjar-console-bottom, auto);
+      }
+      /* Panels may be dragged below their comfortable size: they keep
+         min-height:0 so the grid row/column can actually shrink, and scroll
+         their own content instead of clipping it. */
+      .console[data-studio="live"] .channel-panel,
+      .console[data-studio="live"] .peer-panel,
+      .console[data-studio="live"] .feed-panel,
+      .console[data-studio="live"] .transport-panel {
+        min-height: 0;
+        overflow-y: auto;
+      }
+      .console[data-studio="live"] .control-panel,
+      .console[data-studio="live"] .diagnostics-panel {
+        display: none;
+      }
+      .console[data-studio="live"] .peer-panel { min-height: 0; }
+      .console[data-studio="live"] .feed-panel { min-height: 0; }
+
+      /* Bottom interval deck: the grid row owns its height (resizable via the
+         bottom splitter); the panel scrolls internally when space is tight. */
+      .console[data-studio="live"] .transport-panel {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow-y: auto;
+      }
+      .console[data-studio="live"] .transport-panel .panel-header { flex: 0 0 auto; }
+      .console[data-studio="live"] .transport-body {
+        padding: 8px clamp(17px, 2.6vw, 32px) 0;
+      }
+      .console[data-studio="live"] .interval-lane {
+        padding: 0 clamp(17px, 2.6vw, 32px) 6px;
+      }
+
+      /* The interval deck only exists inside a joined interval room —
+         realtime rooms and the pre-join screens get no bottom panel. */
+      .console[data-studio="live"] .transport-panel:not([data-joined="true"]),
+      .console[data-studio="live"] .transport-panel[data-transport-mode="realtime"] {
+        display: none;
+      }
+
+      /* Interval rooms only need the round clock and the beat line: strip
+         the stats column, labels, notes, and host timing form from the dock. */
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .panel-header,
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .transport-data,
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .beat-labels,
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .handoff-note,
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .room-timing {
+        display: none;
+      }
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .transport-focus {
+        grid-template-columns: auto;
+        justify-content: center;
+      }
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .transport-ring {
+        width: min(100%, 132px);
+      }
+      .console[data-studio="live"] .transport-panel[data-transport-mode="interval"] .transport-body {
+        padding-bottom: 0;
+      }
+
+      @media (max-width: 960px) {
+        .console[data-studio="live"] {
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-areas: "channel" "peers" "feed" "transport";
+          grid-template-rows: auto minmax(0, 1.4fr) minmax(0, 1fr) auto;
+        }
+      }
+
+      /* === Hangout stage (live-jam style shared stream + member row) === */
+      .peer-panel[data-room-kind="hangout"] .remote-focus-stage { display: none; }
+      .peer-panel:not([data-room-kind="hangout"]) .hangout-stage { display: none; }
+      .hangout-stage {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 auto;
+        min-height: 0;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+        background: #06090d;
+      }
+      .hangout-frame-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        background: #04070a;
+      }
+      .hangout-frame {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #04070a;
+      }
+      .hangout-empty {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+      }
+      .hangout-empty strong { color: var(--text); font-size: 14px; letter-spacing: 0.04em; }
+      .hangout-empty span { font-size: 11px; max-width: 46ch; line-height: 1.5; }
+      .hangout-controls {
+        flex: 0 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-top: 1px solid var(--line);
+        background: rgba(10, 16, 22, 0.72);
+      }
+      .hangout-readout {
+        display: flex;
+        flex-direction: column;
+        min-width: 150px;
+        padding-right: 10px;
+        border-right: 1px solid var(--line);
+      }
+      .hangout-readout strong { font-size: 11px; letter-spacing: 0.08em; color: var(--cyan); }
+      .hangout-readout span { font-size: 10px; color: var(--muted); }
+      .hangout-controls form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 280px; }
+      .hangout-controls input[type="url"],
+      .hangout-controls input[type="text"],
+      .hangout-controls select {
+        flex: 1 1 140px;
+        min-width: 110px;
+        padding: 7px 9px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #0a1016;
+        color: var(--text);
+        font-size: 11px;
+      }
+      .hangout-controls button {
+        padding: 7px 12px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #0d1620;
+        color: var(--text);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .hangout-controls button:hover { border-color: var(--cyan); color: var(--cyan); }
+      .hangout-controls button.is-danger:hover { border-color: #ff7a7a; color: #ff7a7a; }
+      .hangout-owner-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .hangout-note { flex-basis: 100%; font-size: 10px; color: var(--muted); }
+
+      /* === Your channel rail (live-jam left strip) === */
+      .channel-panel {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .channel-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        min-height: 0;
+        overflow: auto;
+      }
+      .channel-preview-slot { flex: 0 0 auto; }
+      .channel-preview-slot .local-preview { padding: 0; }
+      .channel-inputs {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: auto;
+      }
+      .channel-field { display: flex; flex-direction: column; gap: 4px; }
+      .channel-field .device-select { width: 100%; }
+      .channel-camera-toggle {
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #0d1620;
+        color: var(--text);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        cursor: pointer;
+      }
+      .channel-camera-toggle[aria-pressed="true"] { color: var(--lime); border-color: var(--lime); }
+      .channel-camera-toggle:hover { border-color: var(--cyan); }
+      .channel-profile {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .channel-input {
+        width: 100%;
+        padding: 7px 9px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #0a1016;
+        color: var(--text);
+        font-size: 11px;
+      }
+      .channel-input:focus { outline: 0; border-color: var(--cyan); }
+      .channel-profile-line {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 8px 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: rgba(10, 16, 22, 0.6);
+        font-size: 11px;
+      }
+      .channel-profile-line strong { color: var(--text); font-size: 11px; }
+      .channel-profile-line span:last-child { color: var(--muted); font-size: 10px; margin-left: auto; }
+      .peer-flag { font-size: 15px; line-height: 1; }
+      .peer-instrument-icon { font-size: 12px; }
+      .peer-badges { display: flex; gap: 5px; margin-top: 3px; }
+
+      /* === Peer mixer strips (live-jam member row) === */
+      .peer-mixer {
+        display: flex;
+        align-items: stretch;
+        gap: 6px;
+        margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--line);
+      }
+      .peer-mix-buttons {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .peer-mix-btn {
+        width: 26px;
+        height: 22px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: #0a1016;
+        color: var(--muted);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.05em;
+        cursor: pointer;
+        padding: 0;
+      }
+      .peer-mix-btn.is-on { color: #0a1016; background: var(--cyan); border-color: var(--cyan); }
+      .peer-mix-btn.is-solo.is-on { background: var(--amber); border-color: var(--amber); }
+      .peer-fader-wrap {
+        flex: 1 1 auto;
+        display: flex;
+        align-items: center;
+        min-width: 0;
+      }
+      .peer-fader {
+        width: 100%;
+        height: 14px;
+        margin: 0;
+        accent-color: var(--cyan);
+        cursor: pointer;
+      }
+      .peer-meter {
+        flex: 0 0 8px;
+        position: relative;
+        border-radius: 4px;
+        background: #0a1016;
+        border: 1px solid var(--line);
+        overflow: hidden;
+      }
+      .peer-meter-fill {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 0%;
+        background: linear-gradient(to top, var(--lime), var(--amber) 70%, var(--coral));
+        transition: height 120ms linear;
+      }
+      .peer-gain-value { font-size: 9px; color: var(--muted); min-width: 34px; text-align: right; }
+
+      /* Vertical channel strips: each remote peer is a mixer column —
+         camera/status on top, identity, level, then M/S + vertical fader
+         and peak meter along the bottom like a live-jam stage. */
+      .peer-list {
+        display: flex;
+        flex-wrap: nowrap;
+        align-items: stretch;
+        gap: 10px;
+        padding: 13px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        min-height: 0;
+      }
+      .peer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        flex: 1 1 150px;
+        min-width: 120px;
+        max-width: 230px;
+        min-height: 0;
+        padding: 10px;
+      }
+      .peer-empty {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 180px;
+        width: 100%;
+        border-style: dashed;
+      }
+      .peer-camera {
+        position: relative;
+        flex: 0 0 auto;
+        height: 88px;
+        min-height: 0;
+      }
+      .peer-cam-image {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0;
+        transition: opacity 160ms ease;
+        background: #04070a;
+      }
+      .peer-cam-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        opacity: 0;
+        background: #04070a;
+      }
+      .peer-camera.has-webcodecs .peer-cam-canvas { opacity: 1; }
+      .peer-camera.has-webcodecs .peer-cam-image { opacity: 0 !important; }
+      .peer-camera.has-cam .peer-cam-image { opacity: 1; }
+      .peer-camera.has-cam { border-color: rgba(136, 231, 220, 0.42); }
+      .webcodecs-stage-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        opacity: 0;
+        background: #04070a;
+        z-index: 2;
+      }
+      .video-viewport.has-webcodecs .webcodecs-stage-canvas { opacity: 1; }
+      .video-viewport.has-webcodecs .interval-video-image { opacity: 0 !important; }
+      .peer-mixer {
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        gap: 7px;
+        margin-top: auto;
+        padding-top: 9px;
+        border-top: 1px solid var(--line);
+      }
+      .peer-mix-buttons { display: flex; flex-direction: column; gap: 4px; }
+      .peer-fader-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 168px;
+        flex: 0 0 auto;
+      }
+      .peer-fader {
+        width: 12px;
+        height: 158px;
+        margin: 0;
+        accent-color: var(--cyan);
+        cursor: pointer;
+        writing-mode: vertical-lr;
+        direction: rtl;
+      }
+      .peer-meter { height: 168px; flex: 0 0 8px; }
+      .peer-gain-value {
+        min-width: 0;
+        writing-mode: vertical-rl;
+        text-orientation: mixed;
+        font-size: 8px;
+      }
 
       @media (max-width: 620px) {
         .room-directory-layer { padding: 9px; }
@@ -3357,7 +3792,48 @@
         </div>
       </header>
 
-      <main class="console" id="workspaceConsole" aria-label="JamJar dashboard">
+      <main class="console" id="workspaceConsole" aria-label="JamJar dashboard" data-studio="live">
+        <section class="panel channel-panel" aria-labelledby="channel-title">
+          <header class="panel-header">
+            <h1 class="section-kicker" id="channel-title">Your channel</h1>
+            <span class="section-index">00 / YOU</span>
+          </header>
+          <div class="channel-body">
+            <div class="channel-preview-slot" id="channelPreviewSlot"></div>
+            <div class="channel-profile-line" id="channelProfileLine" aria-live="polite">
+              <span class="peer-flag" id="channelFlag" aria-hidden="true"></span>
+              <strong id="channelProfileName">—</strong>
+              <span id="channelProfileInstrument"></span>
+            </div>
+            <div class="channel-profile">
+              <label class="channel-field">
+                <span class="field-label">Name</span>
+                <input class="channel-input" id="profileName" maxlength="48" autocomplete="off" spellcheck="false" placeholder="stage name">
+              </label>
+              <label class="channel-field">
+                <span class="field-label">Country</span>
+                <select class="device-select" id="profileCountry"></select>
+              </label>
+              <label class="channel-field">
+                <span class="field-label">Instrument</span>
+                <input class="channel-input" id="profileInstrument" list="instrumentSuggestions" maxlength="48" autocomplete="off" spellcheck="false" placeholder="guitar, keys, vocals…">
+                <datalist id="instrumentSuggestions"></datalist>
+              </label>
+            </div>
+            <div class="channel-inputs">
+              <label class="channel-field">
+                <span class="field-label">Input device</span>
+                <select class="device-select" id="channelAudioInput" disabled></select>
+              </label>
+              <label class="channel-field">
+                <span class="field-label">Camera</span>
+                <select class="device-select" id="channelCameraDevice" disabled></select>
+              </label>
+              <button class="channel-camera-toggle" id="channelCameraToggle" type="button" aria-pressed="false">Start camera</button>
+            </div>
+          </div>
+        </section>
+
         <section class="panel control-panel" aria-labelledby="room-title">
           <header class="panel-header">
             <h1 class="section-kicker" id="room-title">Your channel</h1>
@@ -3671,11 +4147,6 @@
           </header>
 
           <section class="remote-focus-stage" aria-labelledby="video-stage-title">
-            <div class="remote-focus-copy">
-              <span>Active remote camera / channel</span>
-              <strong>THE CURRENT INTERVAL’S REAL A/V FOCUS</strong>
-              <small>Other musician tiles below show only the native camera state currently available.</small>
-            </div>
             <div class="interval-video-stage">
               <h2 class="visually-hidden" id="video-stage-title">Synchronized remote performance video</h2>
               <div class="video-viewport" id="intervalVideoViewport" data-video-state="waiting">
@@ -3688,6 +4159,39 @@
                 <strong id="videoSourceState">AUDIO + VIDEO / WAITING</strong>
                 <span id="videoSourceHint">WAITING FOR A NATIVE INTERVAL TAKE</span>
               </div>
+            </div>
+          </section>
+
+          <section class="hangout-stage" id="hangoutStage" aria-label="Shared hangout stream">
+            <div class="hangout-frame-wrap">
+              <iframe class="hangout-frame" id="hangoutFrame" title="Shared hangout stream" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen hidden></iframe>
+              <div class="hangout-empty" id="hangoutEmpty">
+                <strong id="hangoutEmptyTitle">HANGOUT READY</strong>
+                <span id="hangoutEmptyMessage">The owner can start a synced video stream or a multiplayer game. Everyone in the room follows the same playback clock.</span>
+              </div>
+            </div>
+            <div class="hangout-controls">
+              <div class="hangout-readout">
+                <strong id="hangoutState">NO STREAM</strong>
+                <span id="hangoutPlayback">—</span>
+              </div>
+              <div class="hangout-owner-controls" id="hangoutOwnerControls" hidden>
+                <select id="hangoutModeSelect" aria-label="Hangout stream mode">
+                  <option value="url">Video URL</option>
+                  <option value="game">Game</option>
+                  <option value="webcam">Webcam</option>
+                  <option value="none">None</option>
+                </select>
+                <select id="hangoutGameSelect" aria-label="Hangout game" hidden>
+                  <option value="battleships">Battleships</option>
+                  <option value="three-card-stud">Three Card Stud</option>
+                </select>
+                <input type="url" id="hangoutUrlInput" placeholder="https://… or rtmp://… stream URL" hidden>
+                <input type="text" id="hangoutTitleInput" placeholder="Stream title (optional)" maxlength="120" hidden>
+                <button id="hangoutApply" type="button">Start stream</button>
+                <button id="hangoutStop" type="button" class="is-danger" hidden>Stop</button>
+              </div>
+              <p class="hangout-note" id="hangoutNote" hidden>Only the hangout owner can change the shared stream.</p>
             </div>
           </section>
 
@@ -3760,10 +4264,19 @@
                   <strong>REALTIME<br>DIRECT RTP</strong>
                   <small>Native audio and video tracks. No BPI counter or loop handoff.</small>
                 </button>
+                <button class="mode-path" id="hangoutModePath" type="button" role="radio" aria-checked="false" data-room-kind="hangout">
+                  <span>Hangout path</span>
+                  <strong>HANGOUT<br>SYNCED MEDIA</strong>
+                  <small>Shared YouTube/Twitch/HLS streams and multiplayer games for the whole room.</small>
+                </button>
               </div>
             </div>
 
             <p class="mode-brief" id="roomModeBrief">Interval engages the BPM/BPI delayed-loop path for synchronized takes.</p>
+            <label class="directory-listed-toggle">
+              <input type="checkbox" id="directoryListed" checked>
+              <span>List this room in the public directory</span>
+            </label>
             <div class="directory-create-actions">
               <button class="utility-button" id="roomDirectoryBack" type="button">Browse</button>
               <button class="primary-button" id="roomDirectoryJoin" type="submit">Arm room</button>
@@ -3826,6 +4339,10 @@
           metronomeGainRequestSequence: 0,
           room: "",
           roomMode: "interval",
+          roomKind: "jam",
+          hangout: null,
+          studioOpen: false,
+          profile: readPersistedProfile(),
           signalingUrl: "",
           roomDirectory: {
             rooms: [],
@@ -3833,6 +4350,7 @@
             error: "",
             requestSequence: 0,
             selectedMode: "interval",
+            selectedKind: "jam",
             lastFocused: null
           },
           tempo: null,
@@ -3844,6 +4362,7 @@
           hasRoomTiming: false,
           pendingTiming: null,
           videoInterval: null,
+          peerVideos: {},
           audioSignature: "",
           audioStatus: null,
           media: {
@@ -3861,6 +4380,8 @@
             detail: ""
           },
           roomPeers: [],
+          peerMix: {},
+          remoteCam: { key: "", url: "" },
           selfPeerId: "",
           peerConnectionCount: 0,
           readyDataChannelPeerCount: 0,
@@ -3936,13 +4457,30 @@
           realtimeRoomName: document.getElementById("realtimeRoomName"),
           realtimePeerReadout: document.getElementById("realtimePeerReadout"),
           realtimePathReadout: document.getElementById("realtimePathReadout"),
+          hangoutStage: document.getElementById("hangoutStage"),
+          hangoutFrame: document.getElementById("hangoutFrame"),
+          hangoutEmpty: document.getElementById("hangoutEmpty"),
+          hangoutEmptyTitle: document.getElementById("hangoutEmptyTitle"),
+          hangoutEmptyMessage: document.getElementById("hangoutEmptyMessage"),
+          hangoutState: document.getElementById("hangoutState"),
+          hangoutPlayback: document.getElementById("hangoutPlayback"),
+          hangoutOwnerControls: document.getElementById("hangoutOwnerControls"),
+          hangoutNote: document.getElementById("hangoutNote"),
+          hangoutModeSelect: document.getElementById("hangoutModeSelect"),
+          hangoutGameSelect: document.getElementById("hangoutGameSelect"),
+          hangoutUrlInput: document.getElementById("hangoutUrlInput"),
+          hangoutTitleInput: document.getElementById("hangoutTitleInput"),
+          hangoutApply: document.getElementById("hangoutApply"),
+          hangoutStop: document.getElementById("hangoutStop"),
           monitorToggle: document.getElementById("monitorToggle"),
+          studioToggle: document.getElementById("studioToggle"),
           metronomeToggle: document.getElementById("metronomeToggle"),
           metronomeGain: document.getElementById("metronomeGain"),
           metronomeGainValue: document.getElementById("metronomeGainValue"),
           metronomeStatus: document.getElementById("metronomeStatus"),
           cameraToggle: document.getElementById("cameraToggle"),
           workspaceConsole: document.getElementById("workspaceConsole"),
+          channelPanel: document.querySelector(".channel-panel"),
           controlPanel: document.querySelector(".control-panel"),
           peerPanel: document.querySelector(".peer-panel"),
           diagnosticsPanel: document.querySelector(".diagnostics-panel"),
@@ -3969,6 +4507,17 @@
           cameraHardwareState: document.getElementById("cameraHardwareState"),
           cameraHardwareDetail: document.getElementById("cameraHardwareDetail"),
           cameraDevice: document.getElementById("cameraDevice"),
+          channelPreviewSlot: document.getElementById("channelPreviewSlot"),
+          channelAudioInput: document.getElementById("channelAudioInput"),
+          channelCameraDevice: document.getElementById("channelCameraDevice"),
+          channelCameraToggle: document.getElementById("channelCameraToggle"),
+          channelFlag: document.getElementById("channelFlag"),
+          channelProfileName: document.getElementById("channelProfileName"),
+          channelProfileInstrument: document.getElementById("channelProfileInstrument"),
+          profileName: document.getElementById("profileName"),
+          profileCountry: document.getElementById("profileCountry"),
+          profileInstrument: document.getElementById("profileInstrument"),
+          instrumentSuggestions: document.getElementById("instrumentSuggestions"),
           cameraResolution: document.getElementById("cameraResolution"),
           cameraFrameRate: document.getElementById("cameraFrameRate"),
           cameraFormatState: document.getElementById("cameraFormatState"),
@@ -4048,15 +4597,18 @@
           ,directoryRoomCode: document.getElementById("directoryRoomCode")
           ,intervalModePath: document.getElementById("intervalModePath")
           ,realtimeModePath: document.getElementById("realtimeModePath")
+          ,hangoutModePath: document.getElementById("hangoutModePath")
           ,roomModeBrief: document.getElementById("roomModeBrief")
           ,roomDirectoryBack: document.getElementById("roomDirectoryBack")
           ,roomDirectoryJoin: document.getElementById("roomDirectoryJoin")
+          ,directoryListed: document.getElementById("directoryListed")
         };
 
         /* Desktop workspace geometry is deliberately kept apart from the
            native audio/camera preferences. This is presentation state only;
            hardware choice persistence remains the companion's authority. */
         var workspaceLayout = { left: 0, right: 0, bottom: 0 };
+        var workspaceLayoutBottomCustom = false;
         var workspaceLayoutDefaults = { left: 0, right: 0, bottom: 0 };
         var workspaceLayoutInitialised = false;
         var workspaceLayoutFrame = 0;
@@ -4093,7 +4645,8 @@
             return {
               left: finiteWorkspaceDimension(stored.left),
               right: finiteWorkspaceDimension(stored.right),
-              bottom: finiteWorkspaceDimension(stored.bottom)
+              bottom: finiteWorkspaceDimension(stored.bottom),
+              bottomCustom: stored.bottomCustom === true
             };
           } catch (error) {
             return null;
@@ -4106,7 +4659,8 @@
             window.localStorage.setItem(workspaceLayoutStorageKey, JSON.stringify({
               left: Math.round(workspaceLayout.left),
               right: Math.round(workspaceLayout.right),
-              bottom: Math.round(workspaceLayout.bottom)
+              bottom: Math.round(workspaceLayout.bottom),
+              bottomCustom: workspaceLayoutBottomCustom === true
             }));
           } catch (error) {
             // Layout remains usable when a locked-down WebView profile has no
@@ -4121,24 +4675,33 @@
           return Number.isFinite(gap) && gap >= 0 ? gap : 14;
         }
 
+        function isLiveWorkspace() {
+          return !!elements.workspaceConsole
+              && elements.workspaceConsole.dataset.studio === "live";
+        }
+
         function workspaceLayoutBounds() {
           if (!elements.workspaceConsole) { return null; }
           var rect = elements.workspaceConsole.getBoundingClientRect();
           var gap = workspaceGap();
           var usableWidth = Math.max(0, rect.width - (gap * 2));
-          var minLeft = 228;
-          var minMain = 390;
-          var minRight = 258;
+          var live = isLiveWorkspace();
+          // Live panels scroll their own content, so the handles may shrink
+          // areas well below their comfortable size.
+          var minLeft = live ? 110 : 228;
+          var minMain = live ? 240 : 390;
+          var minRight = live ? 140 : 258;
           // Do not let the keyboard/pointer splitter or a saved layout hide
           // the relationship/readout and host BPM/BPI queue controls.
           // 390px is the verified compact desktop deck height, including
-          // header and panel borders.
-          var minBottom = 390;
+          // header and panel borders. The live interval dock only carries
+          // the clock and beat line, so it can be much shorter.
+          var minBottom = live ? 48 : 390;
           var maxLeft = Math.max(minLeft, usableWidth - minMain - minRight);
           var maxRight = Math.max(minRight, usableWidth - minMain - minLeft);
           // The peer stage retains enough vertical room for a real video
           // viewport, peer list, and the lower transport boundary.
-          var maxBottom = Math.max(minBottom, rect.height - 332);
+          var maxBottom = Math.max(minBottom, rect.height - (live ? 260 : 332));
           return {
             rect: rect,
             gap: gap,
@@ -4158,11 +4721,14 @@
         }
 
         function measuredWorkspaceDimension(split) {
-          if (split === "left" && elements.controlPanel) {
-            return elements.controlPanel.getBoundingClientRect().width;
+          var live = isLiveWorkspace();
+          if (split === "left") {
+            var leftPanel = live ? elements.channelPanel : elements.controlPanel;
+            return leftPanel ? leftPanel.getBoundingClientRect().width : 0;
           }
-          if (split === "right" && elements.diagnosticsPanel) {
-            return elements.diagnosticsPanel.getBoundingClientRect().width;
+          if (split === "right") {
+            var rightPanel = live ? elements.feedPanel : elements.diagnosticsPanel;
+            return rightPanel ? rightPanel.getBoundingClientRect().width : 0;
           }
           if (split === "bottom" && elements.transportPanel) {
             return elements.transportPanel.getBoundingClientRect().height;
@@ -4188,20 +4754,75 @@
 
         function updateWorkspaceSplitterPositions() {
           if (!isDesktopWorkspace() || !elements.workspaceConsole ||
-              !elements.controlPanel || !elements.peerPanel || !elements.diagnosticsPanel ||
               !elements.feedPanel || !elements.transportPanel) {
             setWorkspaceSplittersVisible(false);
             return;
           }
 
           var consoleRect = elements.workspaceConsole.getBoundingClientRect();
+          var bounds = workspaceLayoutBounds();
+          if (!consoleRect.width || !consoleRect.height || !bounds) {
+            setWorkspaceSplittersVisible(false);
+            return;
+          }
+
+          if (isLiveWorkspace()) {
+            if (!elements.channelPanel || !elements.peerPanel) {
+              setWorkspaceSplittersVisible(false);
+              return;
+            }
+            var liveChannelRect = elements.channelPanel.getBoundingClientRect();
+            var livePeerRect = elements.peerPanel.getBoundingClientRect();
+            var liveFeedRect = elements.feedPanel.getBoundingClientRect();
+            var liveTransportRect = elements.transportPanel.getBoundingClientRect();
+            if (!liveChannelRect.width || !livePeerRect.width || !liveFeedRect.width
+                || !liveTransportRect.width) {
+              setWorkspaceSplittersVisible(false);
+              return;
+            }
+
+            var liveRowBottom = Math.max(liveChannelRect.bottom, livePeerRect.bottom,
+                                         liveFeedRect.bottom) - consoleRect.top;
+            var liveLeftBoundary = ((liveChannelRect.right + livePeerRect.left) / 2) - consoleRect.left;
+            var liveRightBoundary = ((livePeerRect.right + liveFeedRect.left) / 2) - consoleRect.left;
+            var liveBottomBoundary = (liveRowBottom + (liveTransportRect.top - consoleRect.top)) / 2;
+
+            setWorkspaceSplittersVisible(true);
+            if (elements.workspaceLeftSplitter) {
+              elements.workspaceLeftSplitter.style.left = Math.round(liveLeftBoundary) + "px";
+              elements.workspaceLeftSplitter.style.top = Math.round(liveChannelRect.top - consoleRect.top) + "px";
+              elements.workspaceLeftSplitter.style.height = Math.max(24, Math.round(liveChannelRect.height)) + "px";
+              updateWorkspaceSeparatorValue(elements.workspaceLeftSplitter, liveChannelRect.width,
+                                            bounds.minLeft, bounds.maxLeft, "Channel rail width");
+            }
+            if (elements.workspaceRightSplitter) {
+              elements.workspaceRightSplitter.style.left = Math.round(liveRightBoundary) + "px";
+              elements.workspaceRightSplitter.style.top = Math.round(Math.min(livePeerRect.top, liveFeedRect.top) - consoleRect.top) + "px";
+              elements.workspaceRightSplitter.style.height = Math.max(24, Math.round(Math.max(livePeerRect.bottom, liveFeedRect.bottom) - Math.min(livePeerRect.top, liveFeedRect.top))) + "px";
+              updateWorkspaceSeparatorValue(elements.workspaceRightSplitter, liveFeedRect.width,
+                                            bounds.minRight, bounds.maxRight, "Chat width");
+            }
+            if (elements.workspaceBottomSplitter) {
+              elements.workspaceBottomSplitter.style.left = Math.round(liveTransportRect.left - consoleRect.left) + "px";
+              elements.workspaceBottomSplitter.style.top = Math.round(liveBottomBoundary) + "px";
+              elements.workspaceBottomSplitter.style.width = Math.max(24, Math.round(liveTransportRect.width)) + "px";
+              updateWorkspaceSeparatorValue(elements.workspaceBottomSplitter, liveTransportRect.height,
+                                            bounds.minBottom, bounds.maxBottom, "Interval deck height");
+            }
+            return;
+          }
+
+          if (!elements.controlPanel || !elements.peerPanel || !elements.diagnosticsPanel) {
+            setWorkspaceSplittersVisible(false);
+            return;
+          }
           var controlRect = elements.controlPanel.getBoundingClientRect();
           var peerRect = elements.peerPanel.getBoundingClientRect();
           var diagnosticsRect = elements.diagnosticsPanel.getBoundingClientRect();
           var feedRect = elements.feedPanel.getBoundingClientRect();
           var transportRect = elements.transportPanel.getBoundingClientRect();
-          var bounds = workspaceLayoutBounds();
-          if (!consoleRect.width || !consoleRect.height || !bounds) {
+          if (!controlRect.width || !peerRect.width || !diagnosticsRect.width
+              || !feedRect.width || !transportRect.width) {
             setWorkspaceSplittersVisible(false);
             return;
           }
@@ -4258,7 +4879,13 @@
                                                             bounds.minBottom, bounds.maxBottom);
           elements.workspaceConsole.style.setProperty("--jamjar-console-left", Math.round(workspaceLayout.left) + "px");
           elements.workspaceConsole.style.setProperty("--jamjar-console-right", Math.round(workspaceLayout.right) + "px");
-          elements.workspaceConsole.style.setProperty("--jamjar-console-bottom", Math.round(workspaceLayout.bottom) + "px");
+          if (isLiveWorkspace() && workspaceLayoutBottomCustom !== true) {
+            // Live interval deck defaults to hugging its content; only an
+            // explicit bottom-splitter drag pins a pixel height.
+            elements.workspaceConsole.style.removeProperty("--jamjar-console-bottom");
+          } else {
+            elements.workspaceConsole.style.setProperty("--jamjar-console-bottom", Math.round(workspaceLayout.bottom) + "px");
+          }
           scheduleWorkspaceSplitterPositions();
           if (persist === true) { persistWorkspaceLayout(); }
         }
@@ -4272,6 +4899,7 @@
             workspaceLayout.right = clampWorkspaceDimension(value, bounds.minRight, bounds.maxRight);
           } else if (split === "bottom") {
             workspaceLayout.bottom = clampWorkspaceDimension(value, bounds.minBottom, bounds.maxBottom);
+            workspaceLayoutBottomCustom = true;
           } else {
             return;
           }
@@ -4279,6 +4907,13 @@
         }
 
         function resetWorkspaceSplit(split) {
+          if (split === "bottom" && isLiveWorkspace()) {
+            // Double-click returns the interval deck to content height.
+            workspaceLayoutBottomCustom = false;
+            workspaceLayout.bottom = 0;
+            applyWorkspaceLayout(true);
+            return;
+          }
           var defaultValue = finiteWorkspaceDimension(workspaceLayoutDefaults[split]);
           if (!defaultValue) { defaultValue = measuredWorkspaceDimension(split); }
           setWorkspaceSplit(split, defaultValue, true);
@@ -4380,7 +5015,9 @@
             var saved = readPersistedWorkspaceLayout();
             workspaceLayout.left = saved && saved.left ? saved.left : workspaceLayoutDefaults.left;
             workspaceLayout.right = saved && saved.right ? saved.right : workspaceLayoutDefaults.right;
-            workspaceLayout.bottom = saved && saved.bottom ? saved.bottom : workspaceLayoutDefaults.bottom;
+            workspaceLayoutBottomCustom = saved && saved.bottomCustom === true;
+            workspaceLayout.bottom = workspaceLayoutBottomCustom && saved.bottom
+              ? saved.bottom : workspaceLayoutDefaults.bottom;
             workspaceLayoutInitialised = true;
           }
           applyWorkspaceLayout(false);
@@ -4400,7 +5037,10 @@
 
         if (typeof window.ResizeObserver === "function" && elements.workspaceConsole) {
           workspaceLayoutResizeObserver = new window.ResizeObserver(scheduleWorkspaceSplitterPositions);
-          workspaceLayoutResizeObserver.observe(elements.workspaceConsole);
+          [elements.workspaceConsole, elements.channelPanel, elements.peerPanel,
+           elements.feedPanel, elements.transportPanel].forEach(function (node) {
+            if (node) { workspaceLayoutResizeObserver.observe(node); }
+          });
         }
         window.addEventListener("resize", initialiseWorkspaceLayout);
 
@@ -4619,7 +5259,10 @@
 
         function renderRoomMode() {
           var realtime = isRealtimeRoom();
-          if (elements.transportPanel) { elements.transportPanel.dataset.transportMode = realtime ? "realtime" : "interval"; }
+          if (elements.transportPanel) {
+            elements.transportPanel.dataset.transportMode = realtime ? "realtime" : "interval";
+            elements.transportPanel.dataset.joined = appState.joined === true ? "true" : "false";
+          }
           if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = realtime ? "RTP media I/O" : "Interval I/O"; }
           if (elements.transportTitle) { elements.transportTitle.textContent = realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"; }
           if (elements.transportIndex) { elements.transportIndex.textContent = realtime ? "04 / DIRECT" : "04 / CLOCK"; }
@@ -4671,15 +5314,21 @@
           }
         }
 
-        function setDirectoryMode(mode) {
-          var selected = normaliseRoomMode(mode);
-          appState.roomDirectory.selectedMode = selected;
-          elements.intervalModePath.setAttribute("aria-checked", String(selected === "interval"));
-          elements.realtimeModePath.setAttribute("aria-checked", String(selected === "realtime"));
-          elements.roomModeBrief.textContent = selected === "realtime"
-            ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
-            : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.";
-          elements.roomDirectoryJoin.textContent = selected === "realtime" ? "Arm direct room" : "Arm interval room";
+        function setDirectoryPath(path) {
+          var hangout = path === "hangout";
+          var mode = hangout ? "realtime" : normaliseRoomMode(path);
+          var kind = hangout ? "hangout" : "jam";
+          appState.roomDirectory.selectedMode = mode;
+          appState.roomDirectory.selectedKind = kind;
+          elements.intervalModePath.setAttribute("aria-checked", String(!hangout && mode === "interval"));
+          elements.realtimeModePath.setAttribute("aria-checked", String(!hangout && mode === "realtime"));
+          elements.hangoutModePath.setAttribute("aria-checked", String(hangout));
+          elements.roomModeBrief.textContent = hangout
+            ? "Hangout arms a realtime room with a shared synced stream — video URLs, HLS, or one of the built-in multiplayer games. The first peer in becomes the stream owner."
+            : (mode === "realtime"
+              ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
+              : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.");
+          elements.roomDirectoryJoin.textContent = hangout ? "Arm hangout room" : (mode === "realtime" ? "Arm direct room" : "Arm interval room");
         }
 
         function setRoomDirectoryFeedback(message, kind) {
@@ -4703,6 +5352,129 @@
           }
         }
 
+        function isHangoutRoom() {
+          return appState.roomKind === "hangout";
+        }
+
+        function hangoutBaseUrl() {
+          var signaling = typeof appState.signalingUrl === "string" ? appState.signalingUrl.trim() : "";
+          if (!/^wss?:\/\//i.test(signaling)) { return ""; }
+          try {
+            var endpoint = new URL(signaling);
+            endpoint.protocol = endpoint.protocol === "wss:" ? "https:" : "http:";
+            endpoint.hash = "";
+            endpoint.search = "";
+            endpoint.pathname = endpoint.pathname.replace(/\/rooms\/?$/, "").replace(/\/+$/, "") + "/";
+            return endpoint.toString();
+          } catch (error) {
+            return "";
+          }
+        }
+
+        function hangoutIsOwner() {
+          var hangout = appState.hangout;
+          return !!(hangout && hangout.ownerPeerId && hangout.ownerPeerId === appState.selfPeerId);
+        }
+
+        function hangoutFrameUrl(hangout) {
+          var base = hangoutBaseUrl();
+          var room = appState.room;
+          var peer = appState.selfPeerId;
+          if (!base || !room || !peer) { return ""; }
+          var suffix = "room=" + encodeURIComponent(room) + "&peer=" + encodeURIComponent(peer);
+          if (hangout.streamMode === "url" && hangout.streamActive) {
+            return base + "hangout/player?" + suffix;
+          }
+          if (hangout.streamMode === "game" && hangout.streamActive && hangout.streamGame) {
+            return base + "hangout/game?" + suffix + "&game=" + encodeURIComponent(hangout.streamGame);
+          }
+          return "";
+        }
+
+        function renderHangout() {
+          if (!elements.peerPanel) { return; }
+          var hangout = appState.hangout && typeof appState.hangout === "object" ? appState.hangout : null;
+          var active = isHangoutRoom() && appState.joined && hangout !== null;
+          var frameUrl = active ? hangoutFrameUrl(hangout) : "";
+          if (elements.peerPanel) {
+            elements.peerPanel.dataset.roomKind = frameUrl ? "hangout" : "jam";
+          }
+          if (!active) {
+            if (elements.hangoutStage) { elements.hangoutStage.hidden = true; }
+            if (elements.hangoutFrame) { elements.hangoutFrame.hidden = true; elements.hangoutFrame.removeAttribute("src"); }
+            return;
+          }
+          if (elements.hangoutStage) { elements.hangoutStage.hidden = false; }
+
+          var mode = hangout.streamMode || "none";
+          var playing = !!hangout.streamActive && mode !== "none";
+          var playback = hangout.playback || {};
+          var modeLabel = { none: "NO STREAM", webcam: "WEBCAM", url: "VIDEO URL", game: "GAME" }[mode] || mode.toUpperCase();
+          if (elements.hangoutState) {
+            elements.hangoutState.textContent = playing ? modeLabel + " LIVE" : (mode === "none" ? "NO STREAM" : modeLabel + " IDLE");
+          }
+          if (elements.hangoutPlayback) {
+            var position = Number(playback.position);
+            elements.hangoutPlayback.textContent = playing && mode === "url"
+              ? (playback.paused ? "PAUSED AT " + (Number.isFinite(position) ? position.toFixed(1) + "s" : "—")
+                                : "PLAYING · REV " + (playback.revision || 0))
+              : (hangout.streamTitle || "—");
+          }
+
+          var currentSrc = elements.hangoutFrame ? elements.hangoutFrame.getAttribute("src") || "" : "";
+          if (frameUrl && frameUrl !== currentSrc) {
+            elements.hangoutFrame.src = frameUrl;
+            elements.hangoutFrame.hidden = false;
+            if (elements.hangoutEmpty) { elements.hangoutEmpty.hidden = true; }
+          } else if (!frameUrl) {
+            elements.hangoutFrame.hidden = true;
+            elements.hangoutFrame.removeAttribute("src");
+            if (elements.hangoutEmpty) { elements.hangoutEmpty.hidden = false; }
+            if (elements.hangoutEmptyTitle) {
+              elements.hangoutEmptyTitle.textContent = mode === "webcam" ? "WEBCAM MODE" : "HANGOUT READY";
+            }
+            if (elements.hangoutEmptyMessage) {
+              elements.hangoutEmptyMessage.textContent = mode === "webcam"
+                ? "Webcam mode shares native camera video with the room using the realtime RTP path."
+                : "The owner can start a synced video stream or a multiplayer game. Everyone in the room follows the same playback clock.";
+            }
+          } else if (frameUrl === currentSrc) {
+            elements.hangoutFrame.hidden = false;
+            if (elements.hangoutEmpty) { elements.hangoutEmpty.hidden = true; }
+          }
+
+          var owner = hangoutIsOwner();
+          if (elements.hangoutOwnerControls) { elements.hangoutOwnerControls.hidden = !owner; }
+          if (elements.hangoutNote) { elements.hangoutNote.hidden = owner; }
+          if (owner && elements.hangoutStop) {
+            elements.hangoutStop.hidden = !(playing && mode !== "none");
+          }
+          if (elements.hangoutModeSelect && elements.hangoutModeSelect.value !== mode && mode !== "none") {
+            elements.hangoutModeSelect.value = mode === "game" ? "game" : (mode === "url" ? "url" : "webcam");
+          }
+          if (elements.hangoutGameSelect && hangout.streamGame) {
+            elements.hangoutGameSelect.value = hangout.streamGame;
+          }
+          if (elements.hangoutUrlInput && hangout.streamUrl && document.activeElement !== elements.hangoutUrlInput) {
+            elements.hangoutUrlInput.value = hangout.streamUrl;
+          }
+          if (elements.hangoutTitleInput && hangout.streamTitle && document.activeElement !== elements.hangoutTitleInput) {
+            elements.hangoutTitleInput.value = hangout.streamTitle;
+          }
+          if (elements.hangoutUrlInput) { elements.hangoutUrlInput.hidden = elements.hangoutModeSelect.value !== "url"; }
+          if (elements.hangoutTitleInput) { elements.hangoutTitleInput.hidden = elements.hangoutModeSelect.value !== "url"; }
+          if (elements.hangoutGameSelect) { elements.hangoutGameSelect.hidden = elements.hangoutModeSelect.value !== "game"; }
+        }
+
+        function submitHangoutSettings(settings) {
+          if (!bridge.send("room.hangoutSettings", settings)) {
+            showToast("Hangout settings could not reach the native companion.");
+            return false;
+          }
+          showToast("Hangout stream settings sent.");
+          return true;
+        }
+
         function roomDirectoryEntry(value, index) {
           value = value && typeof value === "object" ? value : {};
           var room = typeof value.room === "string" ? value.room.trim()
@@ -4719,6 +5491,7 @@
           return {
             id: room + "-" + index,
             room: room,
+            kind: value.kind === "hangout" ? "hangout" : "jam",
             mode: normaliseRoomMode(value.mode),
             peers: peers,
             bpm: Number.isFinite(bpm) && bpm > 0 ? Math.round(bpm) : null,
@@ -4756,22 +5529,24 @@
             var main = document.createElement("div");
             main.className = "directory-room-main";
             var tag = document.createElement("span");
-            tag.className = "directory-mode-tag" + (entry.mode === "realtime" ? " is-realtime" : "");
-            tag.textContent = entry.mode === "realtime" ? "REALTIME" : "INTERVAL";
+            tag.className = "directory-mode-tag" + (entry.kind === "hangout" ? " is-hangout" : (entry.mode === "realtime" ? " is-realtime" : ""));
+            tag.textContent = entry.kind === "hangout" ? "HANGOUT" : (entry.mode === "realtime" ? "REALTIME" : "INTERVAL");
             var name = document.createElement("strong");
             name.className = "directory-room-name";
             name.textContent = entry.room;
             var meta = document.createElement("span");
             meta.className = "directory-room-meta";
-            meta.textContent = entry.mode === "realtime"
-              ? String(entry.peers) + (entry.peers === 1 ? " PEER / DIRECT NATIVE RTP" : " PEERS / DIRECT NATIVE RTP")
-              : String(entry.peers) + (entry.peers === 1 ? " PEER" : " PEERS") + " / " +
-                (entry.bpm ? entry.bpm + " BPM" : "BPM PENDING") + " / " + (entry.bpi ? entry.bpi + " BPI" : "BPI PENDING");
+            meta.textContent = entry.kind === "hangout"
+              ? String(entry.peers) + (entry.peers === 1 ? " PEER / SYNCED STREAM" : " PEERS / SYNCED STREAM")
+              : (entry.mode === "realtime"
+                ? String(entry.peers) + (entry.peers === 1 ? " PEER / DIRECT NATIVE RTP" : " PEERS / DIRECT NATIVE RTP")
+                : String(entry.peers) + (entry.peers === 1 ? " PEER" : " PEERS") + " / " +
+                  (entry.bpm ? entry.bpm + " BPM" : "BPM PENDING") + " / " + (entry.bpi ? entry.bpi + " BPI" : "BPI PENDING"));
             var join = document.createElement("button");
             join.className = "directory-join";
             join.type = "button";
             join.textContent = "Join";
-            join.addEventListener("click", function () { requestRoomJoin(entry.room, entry.mode); });
+            join.addEventListener("click", function () { requestRoomJoin(entry.room, entry.mode, entry.kind); });
             main.appendChild(tag);
             main.appendChild(name);
             main.appendChild(meta);
@@ -4836,23 +5611,33 @@
           }
         }
 
-        function requestRoomJoin(room, mode) {
+        function requestRoomJoin(room, mode, kind) {
           room = typeof room === "string" ? room.trim() : "";
           if (!room) {
-            setRoomDirectoryView("create");
+            setDirectoryPath("interval");
             elements.directoryRoomCode.focus();
             showToast("Name the room before engaging a signal path.");
             return false;
           }
+          var roomKind = kind === "hangout" ? "hangout" : "jam";
+          var roomMode = roomKind === "hangout" ? "realtime" : normaliseRoomMode(mode);
           appState.room = room;
-          setRoomMode(mode);
+          appState.roomKind = roomKind;
+          setRoomMode(roomMode);
           elements.roomCode.value = room;
           elements.topRoomName.textContent = "ROOM " + room;
-          elements.inviteText.textContent = "ninjam://join/" + room;
-          if (!bridge.send("room.join", { room: room, roomId: room, mode: appState.roomMode })) { return false; }
+          elements.inviteText.textContent = roomKind === "hangout" ? "jamjar://hangout/" + room : "ninjam://join/" + room;
+          var joinPayload = {
+            room: room, roomId: room, mode: roomMode, kind: roomKind,
+            displayName: (appState.profile.name || "").trim() || "JamJar musician",
+            country: (appState.profile.country || "").trim().toUpperCase(),
+            instrument: (appState.profile.instrument || "").trim(),
+            listed: !elements.directoryListed || elements.directoryListed.checked
+          };
+          if (!bridge.send("room.join", joinPayload)) { return false; }
           setConnectionState(false, true, "request");
           closeRoomDirectory();
-          showToast((appState.roomMode === "realtime" ? "Direct RTP" : "Interval") + " room request sent to the native companion.");
+          showToast((roomKind === "hangout" ? "Hangout" : (roomMode === "realtime" ? "Direct RTP" : "Interval")) + " room request sent to the native companion.");
           return true;
         }
 
@@ -5099,6 +5884,162 @@
           return null;
         }
 
+        var profileStorageKey = "jamjar.profile.v1";
+        var countryOptions = [
+          ["US", "United States"], ["CA", "Canada"], ["GB", "United Kingdom"], ["IE", "Ireland"],
+          ["DE", "Germany"], ["FR", "France"], ["ES", "Spain"], ["IT", "Italy"], ["PT", "Portugal"],
+          ["NL", "Netherlands"], ["BE", "Belgium"], ["CH", "Switzerland"], ["AT", "Austria"],
+          ["SE", "Sweden"], ["NO", "Norway"], ["DK", "Denmark"], ["FI", "Finland"], ["PL", "Poland"],
+          ["CZ", "Czechia"], ["AU", "Australia"], ["NZ", "New Zealand"], ["JP", "Japan"],
+          ["KR", "South Korea"], ["CN", "China"], ["IN", "India"], ["BR", "Brazil"], ["MX", "Mexico"],
+          ["AR", "Argentina"], ["CL", "Chile"], ["CO", "Colombia"], ["ZA", "South Africa"],
+          ["NG", "Nigeria"], ["EG", "Egypt"], ["IL", "Israel"], ["AE", "United Arab Emirates"],
+          ["RU", "Russia"], ["UA", "Ukraine"], ["TR", "Türkiye"], ["GR", "Greece"], ["RO", "Romania"],
+          ["HU", "Hungary"], ["TH", "Thailand"], ["PH", "Philippines"], ["ID", "Indonesia"], ["MY", "Malaysia"]
+        ];
+        var instrumentSuggestions = [
+          "Vocals", "Guitar", "Bass", "Keys", "Piano", "Synth", "Drums", "Percussion",
+          "Violin", "Cello", "Viola", "Flute", "Saxophone", "Trumpet", "Trombone",
+          "Clarinet", "Harp", "Banjo", "Mandolin", "Ukulele", "Accordion", "Theremin", "Turntables"
+        ];
+        var instrumentIcons = {
+          vocals: "🎤", voice: "🎤", singing: "🎤",
+          guitar: "🎸", "electric guitar": "🎸", "acoustic guitar": "🎸", bass: "🎸", "bass guitar": "🎸",
+          keys: "🎹", keyboard: "🎹", piano: "🎹", synth: "🎹", synthesizer: "🎹", organ: "🎹",
+          drums: "🥁", percussion: "🥁", "drum kit": "🥁",
+          violin: "🎻", fiddle: "🎻", cello: "🪕", viola: "🪕",
+          flute: "🪈", saxophone: "🎷", sax: "🎷", trumpet: "🎺", trombone: "🎺",
+          clarinet: "🎷", harp: "🪉", banjo: "🪕", mandolin: "🪕", ukulele: "🪕", accordion: "🪗",
+          theremin: "📻", turntables: "💿", dj: "🎧"
+        };
+
+        function readPersistedProfile() {
+          try {
+            var raw = window.localStorage.getItem(profileStorageKey);
+            var parsed = raw ? JSON.parse(raw) : null;
+            if (parsed && typeof parsed === "object") {
+              return {
+                name: typeof parsed.name === "string" ? parsed.name.slice(0, 48) : "",
+                country: typeof parsed.country === "string" ? parsed.country.toUpperCase().slice(0, 2) : "",
+                instrument: typeof parsed.instrument === "string" ? parsed.instrument.slice(0, 48) : ""
+              };
+            }
+          } catch (error) {}
+          return { name: "", country: "", instrument: "" };
+        }
+
+        function persistProfile() {
+          try {
+            window.localStorage.setItem(profileStorageKey, JSON.stringify(appState.profile));
+          } catch (error) {}
+        }
+
+        function flagEmoji(country) {
+          if (typeof country !== "string" || !/^[A-Z]{2}$/.test(country)) { return ""; }
+          return String.fromCodePoint(
+            0x1F1E6 + country.charCodeAt(0) - 65,
+            0x1F1E6 + country.charCodeAt(1) - 65
+          );
+        }
+
+        function instrumentIcon(instrument) {
+          if (typeof instrument !== "string" || !instrument.trim()) { return ""; }
+          var key = instrument.trim().toLowerCase();
+          if (instrumentIcons[key]) { return instrumentIcons[key]; }
+          for (var name in instrumentIcons) {
+            if (key.indexOf(name) !== -1) { return instrumentIcons[name]; }
+          }
+          return "🎵";
+        }
+
+        function renderChannelProfile() {
+          var profile = appState.profile || {};
+          if (elements.channelFlag) { elements.channelFlag.textContent = flagEmoji(profile.country); }
+          if (elements.channelProfileName) {
+            elements.channelProfileName.textContent = profile.name.trim() || "JamJar musician";
+          }
+          if (elements.channelProfileInstrument) {
+            var icon = instrumentIcon(profile.instrument);
+            elements.channelProfileInstrument.textContent = icon
+              ? icon + " " + profile.instrument.trim() : (profile.instrument.trim() || "");
+          }
+        }
+
+        function initialiseProfileControls() {
+          if (elements.profileCountry) {
+            var blank = document.createElement("option");
+            blank.value = "";
+            blank.textContent = "No flag";
+            elements.profileCountry.appendChild(blank);
+            countryOptions.forEach(function (entry) {
+              var option = document.createElement("option");
+              option.value = entry[0];
+              option.textContent = flagEmoji(entry[0]) + " " + entry[1];
+              elements.profileCountry.appendChild(option);
+            });
+            elements.profileCountry.value = appState.profile.country || "";
+          }
+          if (elements.instrumentSuggestions) {
+            instrumentSuggestions.forEach(function (name) {
+              var option = document.createElement("option");
+              option.value = name;
+              elements.instrumentSuggestions.appendChild(option);
+            });
+          }
+          if (elements.profileName) { elements.profileName.value = appState.profile.name || ""; }
+          if (elements.profileInstrument) { elements.profileInstrument.value = appState.profile.instrument || ""; }
+          renderChannelProfile();
+
+          function profileChanged() {
+            appState.profile.name = elements.profileName ? elements.profileName.value.trim().slice(0, 48) : "";
+            appState.profile.country = elements.profileCountry ? elements.profileCountry.value : "";
+            appState.profile.instrument = elements.profileInstrument ? elements.profileInstrument.value.trim().slice(0, 48) : "";
+            persistProfile();
+            renderChannelProfile();
+          }
+          if (elements.profileName) { elements.profileName.addEventListener("input", profileChanged); }
+          if (elements.profileCountry) { elements.profileCountry.addEventListener("change", profileChanged); }
+          if (elements.profileInstrument) { elements.profileInstrument.addEventListener("input", profileChanged); }
+        }
+
+        function mirrorSelectOptions(source, target) {
+          if (!source || !target) { return; }
+          if (source.innerHTML !== target.innerHTML) {
+            target.innerHTML = source.innerHTML;
+          }
+          if (target.value !== source.value) { target.value = source.value; }
+          target.disabled = source.disabled;
+        }
+
+        function syncChannelSelects() {
+          mirrorSelectOptions(elements.audioInputDevice, elements.channelAudioInput);
+          mirrorSelectOptions(elements.cameraDevice, elements.channelCameraDevice);
+          if (elements.channelCameraToggle) {
+            var cameraActive = appState.cameraRunning || appState.cameraRequested;
+            elements.channelCameraToggle.setAttribute("aria-pressed", String(cameraActive));
+            elements.channelCameraToggle.textContent = appState.cameraPending
+              ? (appState.cameraPendingTarget ? "Starting" : "Stopping")
+              : (cameraActive ? "Stop camera" : "Start camera");
+            elements.channelCameraToggle.disabled = appState.cameraPending
+              || (!cameraActive && !appState.cameraSelectedSymbolicLink);
+          }
+        }
+
+        function sendPeerMix(peerId, patch) {
+          var mix = appState.peerMix[peerId] || { gain: 1, muted: false, solo: false };
+          var merged = {
+            gain: patch && patch.gain !== undefined ? patch.gain : mix.gain,
+            muted: patch && patch.muted !== undefined ? patch.muted : mix.muted,
+            solo: patch && patch.solo !== undefined ? patch.solo : mix.solo
+          };
+          appState.peerMix[peerId] = merged;
+          bridge.send("room.peerMix", { peerId: peerId, gain: merged.gain, muted: merged.muted, solo: merged.solo });
+        }
+
+        function peerMixState(peerId) {
+          return appState.peerMix[peerId] || { gain: 1, muted: false, solo: false };
+        }
+
         function renderAudioHardware() {
           var catalog = appState.audioCatalog;
           var status = appState.audioStatus || {};
@@ -5155,6 +6096,7 @@
           }
 
           renderAudioSetupSummary();
+          syncChannelSelects();
         }
 
         function applyAudioCatalog(payload) {
@@ -5985,6 +6927,7 @@
           renderCameraSetupSummary();
           updateLocalCameraSlate();
           renderLocalPreview();
+          syncChannelSelects();
         }
 
         function applyCameraCaptureStatus(payload) {
@@ -6381,151 +7324,675 @@
           }
         }
 
+        /*
+          WebCodecs realtime video: native ships depacketized Annex-B H.264
+          access units over the JSON event channel (base64). Each remote peer
+          gets a VideoDecoder; output frames are drawn to per-strip and stage
+          canvases by a single rAF loop. The JPEG img path remains the
+          fallback when VideoDecoder is unavailable.
+        */
+        var webcodecsSupported = typeof VideoDecoder === "function";
+        var realtimeVideoCodecs = new Map(); // peerId -> pipeline
+        var webcodecsFrameDirty = false;
+        var webcodecsStagePeerId = "";
+
+        function base64ToBytes(b64) {
+          var binary = window.atob(b64);
+          var bytes = new Uint8Array(binary.length);
+          for (var i = 0; i < binary.length; i++) { bytes[i] = binary.charCodeAt(i); }
+          return bytes;
+        }
+
+        // Split an Annex-B access unit into NAL units (header byte included).
+        function annexBToNals(au) {
+          var nals = [];
+          var start = -1;
+          for (var i = 0; i + 2 < au.length; i++) {
+            if (au[i] === 0 && au[i + 1] === 0 && au[i + 2] === 1) {
+              if (start >= 0) { nals.push(au.subarray(start, i)); }
+              start = i + 3;
+              i += 2;
+            } else if (i + 3 < au.length && au[i] === 0 && au[i + 1] === 0 &&
+                       au[i + 2] === 0 && au[i + 3] === 1) {
+              if (start >= 0) { nals.push(au.subarray(start, i)); }
+              start = i + 4;
+              i += 3;
+            }
+          }
+          if (start >= 0 && start < au.length) { nals.push(au.subarray(start)); }
+          return nals.filter(function (n) { return n.length > 1; });
+        }
+
+        // Annex-B -> AVCC (4-byte length prefixed) plus SPS/PPS extraction.
+        function annexBToAvcc(au) {
+          var nals = annexBToNals(au);
+          var sps = null, pps = null;
+          var total = 0;
+          nals.forEach(function (n) {
+            var type = n[0] & 0x1f;
+            if (type === 7 && !sps) { sps = n; }
+            if (type === 8 && !pps) { pps = n; }
+            total += 4 + n.length;
+          });
+          var out = new Uint8Array(total);
+          var offset = 0;
+          nals.forEach(function (n) {
+            var len = n.length;
+            out[offset] = (len >>> 24) & 0xff;
+            out[offset + 1] = (len >>> 16) & 0xff;
+            out[offset + 2] = (len >>> 8) & 0xff;
+            out[offset + 3] = len & 0xff;
+            out.set(n, offset + 4);
+            offset += 4 + len;
+          });
+          return { data: out, sps: sps, pps: pps };
+        }
+
+        // Build an avcC description from in-band SPS/PPS. The record embeds the
+        // complete SPS/PPS NAL units (including any high-profile RBSP tail), so
+        // the size is fixed regardless of profile.
+        function buildAvcC(sps, pps) {
+          var size = 11 + sps.length + pps.length;
+          var avcC = new Uint8Array(size);
+          var o = 0;
+          avcC[o++] = 1;                 // configurationVersion
+          avcC[o++] = sps[1];            // AVCProfileIndication
+          avcC[o++] = sps[2];            // profile_compatibility
+          avcC[o++] = sps[3];            // AVCLevelIndication
+          avcC[o++] = 0xff;              // 6 bits reserved + lengthSizeMinusOne=3
+          avcC[o++] = 0xe0 | 1;          // 3 bits reserved + numOfSequenceParameterSets=1
+          avcC[o++] = (sps.length >>> 8) & 0xff;
+          avcC[o++] = sps.length & 0xff;
+          avcC.set(sps, o); o += sps.length;
+          avcC[o++] = 1;                 // numOfPictureParameterSets
+          avcC[o++] = (pps.length >>> 8) & 0xff;
+          avcC[o++] = pps.length & 0xff;
+          avcC.set(pps, o);
+          return avcC.buffer;
+        }
+
+        function codecStringFromSps(sps) {
+          return "avc1." + [sps[1], sps[2], sps[3]]
+            .map(function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+        }
+
+        function getRealtimePipeline(peerId) {
+          var pipeline = realtimeVideoCodecs.get(peerId);
+          if (!pipeline) {
+            pipeline = {
+              peerId: peerId,
+              decoder: null,
+              configured: false,
+              needKeyframe: true,
+              frame: null,
+              frameWidth: 0,
+              frameHeight: 0,
+              canvas: null,
+              stageCanvas: null,
+              dirty: false
+            };
+            realtimeVideoCodecs.set(peerId, pipeline);
+          }
+          return pipeline;
+        }
+
+        function closeRealtimePipeline(peerId) {
+          var pipeline = realtimeVideoCodecs.get(peerId);
+          if (!pipeline) { return; }
+          try { if (pipeline.decoder) { pipeline.decoder.close(); } } catch (e) {}
+          if (pipeline.frame) { try { pipeline.frame.close(); } catch (e) {} }
+          realtimeVideoCodecs.delete(peerId);
+          if (webcodecsStagePeerId === peerId) { webcodecsStagePeerId = ""; }
+        }
+
+        function closeAllRealtimePipelines() {
+          realtimeVideoCodecs.forEach(function (pipeline, peerId) {
+            try { if (pipeline.decoder) { pipeline.decoder.close(); } } catch (e) {}
+            if (pipeline.frame) { try { pipeline.frame.close(); } catch (e) {} }
+          });
+          realtimeVideoCodecs.clear();
+          webcodecsStagePeerId = "";
+        }
+
+        function configureRealtimeDecoder(pipeline, unit, avcC, codecString) {
+          if (pipeline.decoder) { try { pipeline.decoder.close(); } catch (e) {} }
+          pipeline.decoder = new VideoDecoder({
+            output: function (frame) {
+              window.__wcFrames = (window.__wcFrames || 0) + 1;
+              if (pipeline.frame) { try { pipeline.frame.close(); } catch (e) {} }
+              pipeline.frame = frame;
+              pipeline.frameWidth = frame.displayWidth;
+              pipeline.frameHeight = frame.displayHeight;
+              webcodecsFrameDirty = true;
+            },
+            error: function (err) {
+              window.__wcErr = (window.__wcErr || 0) + 1;
+              window.__wcErrMsg = String(err && (err.message || err));
+              pipeline.configured = false;
+              pipeline.needKeyframe = true;
+            }
+          });
+          pipeline.decoder.configure({
+            codec: codecString,
+            description: avcC,
+            optimizeForLatency: true,
+            hardwareAcceleration: "no-preference"
+          });
+          pipeline.configured = true;
+          pipeline.needKeyframe = false;
+        }
+
+        function handleRealtimeVideoAu(payload) {
+          if (!webcodecsSupported || !payload || !Array.isArray(payload.frames)) { return; }
+          window.__wcAu = (window.__wcAu || 0) + payload.frames.length;
+          payload.frames.forEach(function (unit) {
+            if (!unit || typeof unit.peerId !== "string" || !unit.data) { return; }
+            var pipeline = getRealtimePipeline(unit.peerId);
+            var au = base64ToBytes(unit.data);
+            var avcc = annexBToAvcc(au);
+            var isKey = unit.keyFrame === true || (avcc.sps !== null && avcc.pps !== null);
+
+            if (pipeline.needKeyframe && !isKey) { return; }
+
+            var resChanged = pipeline.frameWidth !== 0 &&
+              (pipeline.frameWidth !== (unit.width || pipeline.frameWidth) ||
+               pipeline.frameHeight !== (unit.height || pipeline.frameHeight));
+            if (!pipeline.configured || resChanged ||
+                (isKey && avcc.sps && avcc.pps && !pipeline._hasDescription)) {
+              if (!avcc.sps || !avcc.pps) { pipeline.needKeyframe = true; return; }
+              try {
+                configureRealtimeDecoder(pipeline, unit, buildAvcC(avcc.sps, avcc.pps),
+                                          codecStringFromSps(avcc.sps));
+                pipeline._hasDescription = true;
+              } catch (e) {
+                window.__wcCfgErr = (window.__wcCfgErr || 0) + 1;
+                window.__wcCfgMsg = String(e && (e.message || e));
+                pipeline.needKeyframe = true;
+                return;
+              }
+            }
+            if (!pipeline.decoder || pipeline.decoder.state === "closed") { return; }
+
+            // Drop policy: if the decoder queue is backing up, reset and wait
+            // for the next keyframe rather than adding seconds of latency.
+            if (pipeline.decoder.decodeQueueSize > 12) {
+              try { pipeline.decoder.reset(); } catch (e) {}
+              pipeline.needKeyframe = true;
+              return;
+            }
+
+            try {
+              pipeline.decoder.decode(new EncodedVideoChunk({
+                type: isKey ? "key" : "delta",
+                timestamp: Math.max(0, Number(unit.timestampMicros) || 0),
+                duration: Math.max(1, Number(unit.durationMicros) || 33333),
+                data: avcc.data
+              }));
+            } catch (e) {
+              window.__wcThrow = (window.__wcThrow || 0) + 1;
+              window.__wcThrowMsg = String(e && (e.message || e));
+              pipeline.needKeyframe = true;
+            }
+          });
+        }
+
+        // rAF draw loop: paints each pipeline's latest VideoFrame into its
+        // strip canvas and the focused peer into the stage canvas.
+        function drawWebcodecsFrames() {
+          if (realtimeVideoCodecs.size === 0) {
+            window.requestAnimationFrame(drawWebcodecsFrames);
+            return;
+          }
+          realtimeVideoCodecs.forEach(function (pipeline) {
+            var frame = pipeline.frame;
+            if (!frame) { return; }
+            var targets = [];
+            if (pipeline.canvas) { targets.push(pipeline.canvas); }
+            if (webcodecsStagePeerId === pipeline.peerId && pipeline.stageCanvas) {
+              targets.push(pipeline.stageCanvas);
+            }
+            targets.forEach(function (canvas) {
+              var dpr = window.devicePixelRatio || 1;
+              var w = Math.max(2, Math.round(canvas.clientWidth * dpr));
+              var h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+              if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+              }
+              var scale = Math.min(w / frame.displayWidth, h / frame.displayHeight);
+              var dw = frame.displayWidth * scale;
+              var dh = frame.displayHeight * scale;
+              var ctx = canvas.getContext("2d");
+              ctx.fillStyle = "#04070a";
+              ctx.fillRect(0, 0, w, h);
+              ctx.drawImage(frame, (w - dw) / 2, (h - dh) / 2, dw, dh);
+            });
+          });
+          window.requestAnimationFrame(drawWebcodecsFrames);
+        }
+        window.requestAnimationFrame(drawWebcodecsFrames);
+
+        function attachStripCanvas(card) {
+          if (!webcodecsSupported) { return null; }
+          var refs = card._refs;
+          if (!refs || refs.camCanvas) { return refs ? refs.camCanvas : null; }
+          var camera = refs.camera;
+          var canvas = document.createElement("canvas");
+          canvas.className = "peer-cam-canvas";
+          canvas.setAttribute("aria-hidden", "true");
+          camera.appendChild(canvas);
+          refs.camCanvas = canvas;
+          return canvas;
+        }
+
+        function attachStageCanvas() {
+          if (!webcodecsSupported) { return null; }
+          if (elements.webcodecsStageCanvas) { return elements.webcodecsStageCanvas; }
+          var canvas = document.createElement("canvas");
+          canvas.id = "webcodecs-stage-canvas";
+          canvas.className = "webcodecs-stage-canvas";
+          canvas.setAttribute("aria-hidden", "true");
+          elements.intervalVideoViewport.appendChild(canvas);
+          elements.webcodecsStageCanvas = canvas;
+          return canvas;
+        }
+
+        var peerCardCache = new Map();
+
+        function buildPeerCard(peer, peerId, displayName, isHost) {
+          var card = document.createElement("article");
+          card.className = "peer";
+          card.dataset.peer = peerId;
+          card.dataset.peerName = displayName.toLowerCase();
+          var peerFlag = peer && typeof peer.country === "string" ? flagEmoji(peer.country.trim().toUpperCase()) : "";
+          var peerInstrumentIcon = peer && typeof peer.instrument === "string" ? instrumentIcon(peer.instrument) : "";
+
+          var camera = document.createElement("div");
+          camera.className = "peer-camera";
+          camera.setAttribute("aria-label", "Remote camera status for " + displayName);
+          var camImage = document.createElement("img");
+          camImage.className = "peer-cam-image";
+          camImage.alt = "";
+          camImage.setAttribute("aria-hidden", "true");
+          camImage.draggable = false;
+          camera.appendChild(camImage);
+          var cameraLabel = document.createElement("span");
+          cameraLabel.textContent = "CAMERA / CHANNEL";
+          var cameraState = document.createElement("strong");
+          cameraState.textContent = "WAITING FOR NATIVE A/V";
+          camera.appendChild(cameraLabel);
+          camera.appendChild(cameraState);
+
+          var avatar = document.createElement("div");
+          avatar.className = "peer-avatar";
+          avatar.setAttribute("aria-hidden", "true");
+          avatar.textContent = displayName.charAt(0).toUpperCase();
+
+          var info = document.createElement("div");
+          info.className = "peer-info";
+          var name = document.createElement("h2");
+          name.className = "peer-name";
+          name.textContent = displayName;
+          var detail = document.createElement("div");
+          detail.className = "peer-instrument";
+          detail.textContent = (isHost ? "ROOM HOST / CONNECTED" : "CONNECTED")
+            + (peer && typeof peer.instrument === "string" && peer.instrument.trim()
+              ? " · " + peer.instrument.trim() : "");
+          info.appendChild(name);
+          info.appendChild(detail);
+          if (peerFlag || peerInstrumentIcon) {
+            var badges = document.createElement("div");
+            badges.className = "peer-badges";
+            if (peerFlag) {
+              var flag = document.createElement("span");
+              flag.className = "peer-flag";
+              flag.textContent = peerFlag;
+              flag.title = "Country: " + peer.country.trim().toUpperCase();
+              badges.appendChild(flag);
+            }
+            if (peerInstrumentIcon) {
+              var icon = document.createElement("span");
+              icon.className = "peer-instrument-icon";
+              icon.textContent = peerInstrumentIcon;
+              icon.title = "Instrument: " + peer.instrument.trim();
+              badges.appendChild(icon);
+            }
+            info.appendChild(badges);
+          }
+
+          var identity = document.createElement("div");
+          identity.className = "peer-identity";
+          identity.appendChild(avatar);
+          identity.appendChild(info);
+
+          var level = document.createElement("div");
+          level.className = "peer-level";
+          var levelHeader = document.createElement("div");
+          levelHeader.className = "peer-level-header";
+          var levelLabel = document.createElement("strong");
+          levelHeader.appendChild(levelLabel);
+          var levelTrack = document.createElement("div");
+          levelTrack.className = "level-track small-level";
+          var levelFill = document.createElement("span");
+          levelFill.className = "level-fill";
+          levelTrack.appendChild(levelFill);
+          level.appendChild(levelHeader);
+          level.appendChild(levelTrack);
+
+          var mixer = document.createElement("div");
+          mixer.className = "peer-mixer";
+          var buttons = document.createElement("div");
+          buttons.className = "peer-mix-buttons";
+          var muteButton = document.createElement("button");
+          muteButton.type = "button";
+          muteButton.className = "peer-mix-btn";
+          muteButton.textContent = "M";
+          muteButton.title = "Mute " + displayName;
+          var soloButton = document.createElement("button");
+          soloButton.type = "button";
+          soloButton.className = "peer-mix-btn";
+          soloButton.textContent = "S";
+          soloButton.title = "Solo " + displayName;
+          buttons.appendChild(muteButton);
+          buttons.appendChild(soloButton);
+
+          var faderWrap = document.createElement("div");
+          faderWrap.className = "peer-fader-wrap";
+          var fader = document.createElement("input");
+          fader.type = "range";
+          fader.className = "peer-fader";
+          fader.min = "0";
+          fader.max = "200";
+          fader.step = "1";
+          fader.value = "100";
+          fader.setAttribute("aria-label", "Channel level for " + displayName);
+          faderWrap.appendChild(fader);
+
+          var meter = document.createElement("div");
+          meter.className = "peer-meter";
+          meter.setAttribute("aria-hidden", "true");
+          var meterFill = document.createElement("div");
+          meterFill.className = "peer-meter-fill";
+          meter.appendChild(meterFill);
+
+          var gainLabel = document.createElement("span");
+          gainLabel.className = "peer-gain-value";
+          gainLabel.textContent = "100";
+
+          mixer.appendChild(buttons);
+          mixer.appendChild(faderWrap);
+          mixer.appendChild(meter);
+          mixer.appendChild(gainLabel);
+
+          card.appendChild(camera);
+          card.appendChild(identity);
+          card.appendChild(level);
+          card.appendChild(mixer);
+
+          card._refs = {
+            camera: camera,
+            camImage: camImage,
+            cameraState: cameraState,
+            detail: detail,
+            levelLabel: levelLabel,
+            levelTrack: levelTrack,
+            levelFill: levelFill,
+            meterFill: meterFill,
+            muteButton: muteButton,
+            soloButton: soloButton,
+            fader: fader,
+            gainLabel: gainLabel
+          };
+
+          muteButton.addEventListener("click", function () {
+            var mix = peerMixState(peerId);
+            sendPeerMix(peerId, { muted: !mix.muted });
+            syncPeerMixControls(card);
+          });
+          soloButton.addEventListener("click", function () {
+            var mix = peerMixState(peerId);
+            sendPeerMix(peerId, { solo: !mix.solo });
+            syncPeerMixControls(card);
+          });
+          card._faderDragging = false;
+          fader.addEventListener("pointerdown", function () { card._faderDragging = true; });
+          ["pointerup", "pointercancel"].forEach(function (evt) {
+            fader.addEventListener(evt, function () { card._faderDragging = false; });
+            window.addEventListener(evt, function () { card._faderDragging = false; });
+          });
+          fader.addEventListener("blur", function () { card._faderDragging = false; });
+          fader.addEventListener("wheel", function (event) {
+            event.preventDefault();
+            var step = event.shiftKey ? 1 : 5;
+            var next = Math.max(0, Math.min(200, Number(fader.value) + (event.deltaY < 0 ? step : -step)));
+            if (next !== Number(fader.value)) {
+              fader.value = String(next);
+              fader.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          }, { passive: false });
+          fader.addEventListener("input", function () {
+            var gain = Math.max(0, Math.min(2, Number(fader.value) / 100));
+            sendPeerMix(peerId, { gain: gain });
+            syncPeerMixControls(card);
+          });
+
+          return card;
+        }
+
+        function syncPeerMixControls(card) {
+          var refs = card && card._refs;
+          if (!refs) { return; }
+          var mix = peerMixState(card.dataset.peer);
+          var gain = Math.max(0, Math.min(2, Number(mix.gain) || 0));
+          refs.muteButton.classList.toggle("is-on", mix.muted === true);
+          refs.soloButton.classList.toggle("is-on", mix.solo === true);
+          if (!card._faderDragging && document.activeElement !== refs.fader) {
+            refs.fader.value = String(Math.round(gain * 100));
+          }
+          refs.gainLabel.textContent = mix.muted ? "MUTE" : (mix.solo ? "SOLO" : String(Math.round(gain * 100)));
+        }
+
         function renderPeers(peers, selfPeerId) {
           var remotePeers = Array.isArray(peers) ? peers.filter(function (peer) {
             return peer && typeof peer === "object" && !peer.self && peer.id !== selfPeerId;
           }) : [];
           renderRoomMode();
-          elements.peerList.textContent = "";
           elements.mixSummary.textContent = remotePeers.length === 0
             ? "NO REMOTE PEERS"
             : remotePeers.length + (remotePeers.length === 1 ? " REMOTE PEER" : " REMOTE PEERS");
 
-          if (remotePeers.length === 0) {
-            var empty = document.createElement("article");
-            empty.className = "peer peer-empty";
-            var emptyInfo = document.createElement("div");
-            emptyInfo.className = "peer-info";
-            var emptyName = document.createElement("h2");
-            emptyName.className = "peer-name";
-            emptyName.textContent = "No remote peers";
-            var emptyDetail = document.createElement("div");
-            emptyDetail.className = "peer-instrument";
-            emptyDetail.textContent = "WAITING FOR ROOM MEMBERS";
-            emptyInfo.appendChild(emptyName);
-            emptyInfo.appendChild(emptyDetail);
-            empty.appendChild(emptyInfo);
-            elements.peerList.appendChild(empty);
-            return;
-          }
-
+          var seen = new Set();
           remotePeers.forEach(function (peer) {
             var peerId = typeof peer.id === "string" && peer.id.trim() ? peer.id.trim() : "unknown-peer";
+            seen.add(peerId);
             var displayName = typeof peer.displayName === "string" && peer.displayName.trim()
               ? peer.displayName.trim() : peerId;
-            var card = document.createElement("article");
-            card.className = "peer";
-            card.dataset.peer = peerId;
-
-            var camera = document.createElement("div");
-            camera.className = "peer-camera";
-            camera.setAttribute("aria-label", "Remote camera status for " + displayName);
-            var cameraLabel = document.createElement("span");
-            cameraLabel.textContent = "CAMERA / CHANNEL";
-            var cameraState = document.createElement("strong");
-            cameraState.textContent = "WAITING FOR NATIVE A/V";
-            camera.appendChild(cameraLabel);
-            camera.appendChild(cameraState);
-
-            var avatar = document.createElement("div");
-            avatar.className = "peer-avatar";
-            avatar.setAttribute("aria-hidden", "true");
-            avatar.textContent = displayName.charAt(0).toUpperCase();
-
-            var info = document.createElement("div");
-            info.className = "peer-info";
-            var name = document.createElement("h2");
-            name.className = "peer-name";
-            name.textContent = displayName;
-            var detail = document.createElement("div");
-            detail.className = "peer-instrument";
-            detail.textContent = peer.host ? "ROOM HOST / CONNECTED" : "CONNECTED";
-            info.appendChild(name);
-            info.appendChild(detail);
-
-            var identity = document.createElement("div");
-            identity.className = "peer-identity";
-            identity.appendChild(avatar);
-            identity.appendChild(info);
-
-            var level = document.createElement("div");
-            level.className = "peer-level";
-            var levelHeader = document.createElement("div");
-            levelHeader.className = "peer-level-header";
-            var levelLabel = document.createElement("strong");
-            var released = Number(peer.releasedAudioIntervals);
-            released = Number.isFinite(released) && released > 0 ? Math.floor(released) : 0;
-            var peak = Number(peer.intervalPeak);
-            peak = Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
-            var media = appState.media || {};
-            var outbound = Number(media.outboundAudioIntervals);
-            var outboundPackets = Number(media.outboundWirePackets);
-            var inboundPackets = Number(media.inboundWirePackets);
-            var received = Number(media.receivedAudioIntervals);
-            var rejectedPackets = Number(media.rejectedInboundPackets);
-            var workerRunning = media.running === true;
-            var captureAccepted = media.captureFormatAccepted === true;
-            var channelReady = Number(appState.readyDataChannelPeerCount) > 0;
-            var levelText = "MEDIA OFFLINE";
-            var stateText = "START AUDIO ENGINE";
-            var levelPercent = 0;
-
-            if (released > 0) {
-              var decibels = peak > 0.00001 ? 20 * Math.log(peak) / Math.LN10 : -Infinity;
-              levelText = "INTERVAL PEAK / TAKE " + released;
-              stateText = Number.isFinite(decibels) ? decibels.toFixed(1) + " dB" : "SILENT TAKE";
-              levelPercent = Number.isFinite(decibels)
-                ? Math.max(0, Math.min(100, ((decibels + 60) / 60) * 100)) : 0;
-            } else if (!workerRunning) {
-              levelText = "MEDIA OFFLINE";
-              stateText = captureAccepted ? "WORKER WAITING" : "SELECT 48 kHz";
-            } else if (!captureAccepted) {
-              levelText = "CAPTURE FORMAT";
-              stateText = "SELECT 48 kHz";
-            } else if (!channelReady) {
-              levelText = "DATA CHANNEL";
-              stateText = "NEGOTIATING";
-            } else if (Number.isFinite(rejectedPackets) && rejectedPackets > 0) {
-              levelText = "REMOTE PACKET REJECTED";
-              stateText = "RX " + (Number.isFinite(inboundPackets) ? inboundPackets : 0)
-                + " / DROP " + rejectedPackets;
-            } else if (Number.isFinite(received) && received > 0) {
-              levelText = "REMOTE TAKE RECEIVED";
-              stateText = "ALIGNING N+2";
-            } else if (!Number.isFinite(outbound) || outbound === 0) {
-              levelText = "LOCAL TAKE";
-              stateText = "CAPTURING";
+            var card = peerCardCache.get(peerId);
+            if (!card) {
+              card = buildPeerCard(peer, peerId, displayName, peer.host === true);
+              peerCardCache.set(peerId, card);
             } else {
-              levelText = "REMOTE TAKE";
-              stateText = "TX " + outbound + " / RX "
-                + (Number.isFinite(inboundPackets) ? inboundPackets : 0);
+              var refs = card._refs;
+              if (refs) {
+                refs.detail.textContent = peer.host ? "ROOM HOST / CONNECTED" : "CONNECTED";
+              }
             }
-
-            levelLabel.textContent = levelText;
-            levelHeader.appendChild(levelLabel);
-            var levelTrack = document.createElement("div");
-            levelTrack.className = "level-track small-level";
-            levelTrack.setAttribute("aria-label", levelText + ": " + stateText);
-            var levelFill = document.createElement("span");
-            levelFill.className = "level-fill";
-            levelFill.style.width = levelPercent.toFixed(1) + "%";
-            levelTrack.appendChild(levelFill);
-            level.appendChild(levelHeader);
-            level.appendChild(levelTrack);
-
-            var controls = document.createElement("div");
-            controls.className = "peer-controls";
-            var unavailable = document.createElement("span");
-            unavailable.className = "peer-gain-value";
-            unavailable.textContent = stateText;
-            controls.appendChild(unavailable);
-
-            card.appendChild(camera);
-            card.appendChild(identity);
-            card.appendChild(level);
-            card.appendChild(controls);
+            updatePeerCard(card, peer);
             elements.peerList.appendChild(card);
           });
+
+          peerCardCache.forEach(function (card, peerId) {
+            if (!seen.has(peerId)) {
+              card.remove();
+              peerCardCache.delete(peerId);
+              delete appState.peerMix[peerId];
+            }
+          });
+
+          if (remotePeers.length === 0) {
+            elements.peerList.textContent = "";
+          }
+          syncRemoteCamToStrips();
+        }
+
+        // Swapping an <img> src blanks it until the new JPEG arrives. Decode
+        // into an offscreen Image first and only then point the visible img
+        // at the (now cached) URL, so the previous frame stays on screen.
+        function swapImageWhenReady(img, url) {
+          if (!img || !url) { return; }
+          if (img.getAttribute("src") === url) { return; }
+          var pre = img._jamPreloader;
+          if (!pre) { pre = img._jamPreloader = new Image(); }
+          if (pre._jamUrl === url) { return; }
+          pre._jamUrl = url;
+          pre.onload = function () {
+            pre._jamUrl = "";
+            if (img.getAttribute("src") !== url) { img.src = url; }
+          };
+          pre.onerror = function () { pre._jamUrl = ""; };
+          pre.src = url;
+        }
+
+        var lastStripFrameSwap = {};
+
+        function syncRemoteCamToStrips() {
+          var videos = appState.peerVideos || {};
+          var cam = appState.remoteCam || {};
+          var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+          peerCardCache.forEach(function (card) {
+            var refs = card._refs;
+            if (!refs || !refs.camImage) { return; }
+            var peerId = card.dataset.peer || "";
+            var entry = videos[peerId];
+            var url = "";
+            var throttled = false;
+            var useWebcodecs = false;
+            if (entry) {
+              if (entry.kind === "realtime") {
+                var pipeline = realtimeVideoCodecs.get(peerId) || null;
+                var canvas = attachStripCanvas(card);
+                if (canvas && pipeline) { pipeline.canvas = canvas; }
+                useWebcodecs = !!(pipeline && pipeline.frame);
+                refs.camera.classList.toggle("has-webcodecs", useWebcodecs);
+                if (!useWebcodecs) {
+                  // JPEG fallback: each swap is a full fetch+decode in
+                  // WebView2; cap strip refreshes just under the publish rate.
+                  var lastSwap = lastStripFrameSwap[peerId] || 0;
+                  throttled = now - lastSwap < 33;
+                  if (!throttled) { lastStripFrameSwap[peerId] = now; }
+                  url = nativeRealtimeFrameUrl(peerId, Number(entry.generation));
+                }
+              } else if (entry.kind === "interval") {
+                var frameCount = Number(entry.frameCount) || 0;
+                if (frameCount > 0) {
+                  url = nativeIntervalFrameUrl(peerId, Number(entry.generation), frameCount - 1);
+                }
+              }
+            }
+            if (!url && !useWebcodecs) {
+              var match = !!cam.key && (card.dataset.peer === cam.key
+                || card.dataset.peerName === cam.key
+                || (card.dataset.peer || "").toLowerCase() === cam.key);
+              if (match && cam.url) { url = cam.url; }
+            }
+            if (url || useWebcodecs) {
+              if (url && !throttled) { swapImageWhenReady(refs.camImage, url); }
+              if (useWebcodecs) { refs.camImage.removeAttribute("src"); }
+              refs.camera.classList.add("has-cam");
+            } else {
+              refs.camera.classList.remove("has-cam");
+              refs.camera.classList.remove("has-webcodecs");
+              refs.camImage.removeAttribute("src");
+            }
+          });
+          updateWebcodecsStage();
+        }
+
+        // The stage mirrors whichever realtime peer published most recently.
+        function updateWebcodecsStage() {
+          if (!webcodecsSupported) { return; }
+          var videos = appState.peerVideos || {};
+          var bestPeer = "";
+          var bestGeneration = -1;
+          Object.keys(videos).forEach(function (peerId) {
+            var entry = videos[peerId];
+            if (!entry || entry.kind !== "realtime") { return; }
+            var pipeline = realtimeVideoCodecs.get(peerId);
+            if (!pipeline || !pipeline.frame) { return; }
+            var generation = Number(entry.generation) || 0;
+            if (generation > bestGeneration) {
+              bestGeneration = generation;
+              bestPeer = peerId;
+            }
+          });
+          webcodecsStagePeerId = bestPeer;
+          var viewport = elements.intervalVideoViewport;
+          if (!viewport) { return; }
+          if (bestPeer) {
+            var canvas = attachStageCanvas();
+            var pipeline = realtimeVideoCodecs.get(bestPeer);
+            if (canvas && pipeline) { pipeline.stageCanvas = canvas; }
+            viewport.classList.add("has-webcodecs");
+          } else {
+            viewport.classList.remove("has-webcodecs");
+          }
+        }
+
+        function updatePeerCard(card, peer) {
+          var refs = card._refs;
+          if (!refs) { return; }
+          var released = Number(peer.releasedAudioIntervals);
+          released = Number.isFinite(released) && released > 0 ? Math.floor(released) : 0;
+          var peak = Number(peer.intervalPeak);
+          peak = Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
+          var media = appState.media || {};
+          var outbound = Number(media.outboundAudioIntervals);
+          var inboundPackets = Number(media.inboundWirePackets);
+          var received = Number(media.receivedAudioIntervals);
+          var rejectedPackets = Number(media.rejectedInboundPackets);
+          var workerRunning = media.running === true;
+          var captureAccepted = media.captureFormatAccepted === true;
+          var channelReady = Number(appState.readyDataChannelPeerCount) > 0;
+          var levelText = "MEDIA OFFLINE";
+          var stateText = "START AUDIO ENGINE";
+          var levelPercent = 0;
+
+          if (released > 0) {
+            var decibels = peak > 0.00001 ? 20 * Math.log(peak) / Math.LN10 : -Infinity;
+            levelText = "INTERVAL PEAK / TAKE " + released;
+            stateText = Number.isFinite(decibels) ? decibels.toFixed(1) + " dB" : "SILENT TAKE";
+            levelPercent = Number.isFinite(decibels)
+              ? Math.max(0, Math.min(100, ((decibels + 60) / 60) * 100)) : 0;
+          } else if (!workerRunning) {
+            levelText = "MEDIA OFFLINE";
+            stateText = captureAccepted ? "WORKER WAITING" : "SELECT 48 kHz";
+          } else if (!captureAccepted) {
+            levelText = "CAPTURE FORMAT";
+            stateText = "SELECT 48 kHz";
+          } else if (!channelReady) {
+            levelText = "DATA CHANNEL";
+            stateText = "NEGOTIATING";
+          } else if (Number.isFinite(rejectedPackets) && rejectedPackets > 0) {
+            levelText = "REMOTE PACKET REJECTED";
+            stateText = "RX " + (Number.isFinite(inboundPackets) ? inboundPackets : 0)
+              + " / DROP " + rejectedPackets;
+          } else if (Number.isFinite(received) && received > 0) {
+            levelText = "REMOTE TAKE RECEIVED";
+            stateText = "ALIGNING N+2";
+          } else if (!Number.isFinite(outbound) || outbound === 0) {
+            levelText = "LOCAL TAKE";
+            stateText = "CAPTURING";
+          } else {
+            levelText = "REMOTE TAKE";
+            stateText = "TX " + outbound + " / RX "
+              + (Number.isFinite(inboundPackets) ? inboundPackets : 0);
+          }
+
+          refs.levelLabel.textContent = levelText;
+          refs.levelTrack.setAttribute("aria-label", levelText + ": " + stateText);
+          refs.levelFill.style.width = levelPercent.toFixed(1) + "%";
+          refs.meterFill.style.height = levelPercent.toFixed(1) + "%";
+          syncPeerMixControls(card);
         }
 
         function applyMediaState(payload) {
@@ -6748,12 +8215,19 @@
           itself. It never receives camera handles, H.264 packets, blobs,
           filesystem paths, or arbitrary URLs.
         */
-        function nativeIntervalFrameUrl(generation, frameIndex) {
-          if (!Number.isSafeInteger(generation) || generation < 1 ||
+        function nativePeerQuery(peerId) {
+          var id = typeof peerId === "string" ? peerId.trim() : "";
+          if (!id || id.length > 128) { return ""; }
+          return "p=" + encodeURIComponent(id);
+        }
+
+        function nativeIntervalFrameUrl(peerId, generation, frameIndex) {
+          var peer = nativePeerQuery(peerId);
+          if (!peer || !Number.isSafeInteger(generation) || generation < 1 ||
               !Number.isSafeInteger(frameIndex) || frameIndex < 0 || frameIndex > 239) {
             return "";
           }
-          return nativeIntervalFrameRoute + "?g=" + String(generation) + "&f=" + String(frameIndex);
+          return nativeIntervalFrameRoute + "?" + peer + "&g=" + String(generation) + "&f=" + String(frameIndex);
         }
 
         function clearNativeIntervalImage() {
@@ -6764,9 +8238,10 @@
           elements.intervalVideoViewport.classList.remove("has-native-interval-image");
         }
 
-        function nativeRealtimeFrameUrl(generation) {
-          if (!Number.isSafeInteger(generation) || generation < 1) { return ""; }
-          return nativeRealtimeFrameRoute + "?g=" + String(generation);
+        function nativeRealtimeFrameUrl(peerId, generation) {
+          var peer = nativePeerQuery(peerId);
+          if (!peer || !Number.isSafeInteger(generation) || generation < 1) { return ""; }
+          return nativeRealtimeFrameRoute + "?" + peer + "&g=" + String(generation);
         }
 
         function clearNativeRealtimeVideo() {
@@ -6784,6 +8259,8 @@
           var generation = Number(payload.realtimePresentationGeneration || payload.generation);
           if (payload.clear || !available || !Number.isSafeInteger(generation) || generation < 1) {
             clearNativeRealtimeVideo();
+            appState.remoteCam = { key: "", url: "" };
+            syncRemoteCamToStrips();
             elements.videoPeerName.textContent = "NO DIRECT RTP VIDEO";
             elements.remoteInterval.textContent = "DIRECT RTP";
             elements.avLockState.firstChild.nodeValue = "A/V WAITING — ";
@@ -6792,7 +8269,11 @@
             elements.videoSourceHint.textContent = "WAITING FOR A NATIVE REALTIME VIDEO FRAME";
             return;
           }
-          var resource = nativeRealtimeFrameUrl(generation);
+          var peer = typeof payload.peerId === "string" && payload.peerId.trim()
+            ? payload.peerId.trim()
+            : (typeof payload.realtimePeerId === "string" ? payload.realtimePeerId.trim()
+            : (typeof payload.peerName === "string" ? payload.peerName.trim() : ""));
+          var resource = nativeRealtimeFrameUrl(peer, generation);
           if (!resource) { return; }
           activeRealtimeVideoGeneration = generation;
           clearNativeIntervalPresentation();
@@ -6801,8 +8282,6 @@
           elements.intervalVideoViewport.classList.remove("has-native-video");
           elements.intervalVideoImage.dataset.nativeResource = resource;
           elements.intervalVideoImage.setAttribute("aria-hidden", "false");
-          var peer = typeof payload.realtimePeerId === "string" ? payload.realtimePeerId.trim()
-            : (typeof payload.peerName === "string" ? payload.peerName.trim() : "");
           elements.intervalVideoImage.alt = peer ? "Direct RTP video from " + peer : "Direct RTP video";
           elements.videoPeerName.textContent = (peer || "DIRECT RTP PEER").toUpperCase();
           elements.remoteInterval.textContent = "DIRECT RTP";
@@ -6810,6 +8289,11 @@
           elements.intervalVideoViewport.dataset.videoState = "live";
           elements.videoSourceState.textContent = "DIRECT RTP VIDEO / NATIVE";
           elements.videoSourceHint.textContent = "NATIVE REALTIME FRAME / DIRECT PEER PATH";
+          appState.remoteCam = {
+            key: (peer || payload.realtimePeerId || "").toString().trim().toLowerCase(),
+            url: resource
+          };
+          syncRemoteCamToStrips();
           elements.intervalVideoImage.onload = function () {
             if (isRealtimeRoom() && activeRealtimeVideoGeneration === generation &&
                 elements.intervalVideoImage.dataset.nativeResource === resource) {
@@ -6821,7 +8305,13 @@
               elements.videoSourceHint.textContent = "NATIVE REALTIME FRAME WAITING";
             }
           };
-          elements.intervalVideoImage.src = resource;
+          // The presenter republishes ~30fps; each src swap is a JPEG
+          // fetch+decode, so refresh the stage image at the publish rate.
+          var now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+          if (now - (setRealtimeVideo._lastFrameSwap || 0) >= 33) {
+            setRealtimeVideo._lastFrameSwap = now;
+            swapImageWhenReady(elements.intervalVideoImage, resource);
+          }
         }
 
         function cancelNativeFrameLoop() {
@@ -6843,6 +8333,8 @@
 
         function renderNoRemoteVideo() {
           appState.videoInterval = null;
+          appState.remoteCam = { key: "", url: "" };
+          syncRemoteCamToStrips();
           elements.videoPeerName.textContent = "NO REMOTE VIDEO";
           elements.remoteInterval.textContent = "NO COMPLETED INTERVAL";
           elements.avLockState.firstChild.nodeValue = "A/V WAITING — ";
@@ -6886,6 +8378,8 @@
             }
           };
           elements.intervalVideoImage.src = asset.url;
+          appState.remoteCam = { key: String(presentation.peerName || "").toLowerCase(), url: asset.url };
+          syncRemoteCamToStrips();
         }
 
         function frameIndexForElapsedMicros(presentation, elapsedMicros) {
@@ -6966,6 +8460,9 @@
           if (activeNativePresentation && activeNativePresentation.generation === generation) { return true; }
           if (pendingNativePresentation && pendingNativePresentation.generation === generation) { return true; }
 
+          var peerId = typeof payload.peerId === "string" && payload.peerId.trim()
+            ? payload.peerId.trim()
+            : (typeof payload.peerName === "string" ? payload.peerName.trim() : "");
           var frames = [];
           for (var index = 0; index < payload.frames.length; index += 1) {
             var rawFrame = payload.frames[index] || {};
@@ -6976,7 +8473,7 @@
               return false;
             }
             if (index > 0 && offsetMicros < frames[index - 1].offsetMicros) { return false; }
-            var url = nativeIntervalFrameUrl(generation, index);
+            var url = nativeIntervalFrameUrl(peerId, generation, index);
             if (!url) { return false; }
             frames.push({ offsetMicros: offsetMicros, durationMicros: durationMicros, url: url });
           }
@@ -7107,6 +8604,15 @@
               var joinRequested = payload.joinRequested === true;
               var nativeRoom = typeof payload.room === "string" ? payload.room.trim() : "";
               if (typeof payload.mode === "string") { setRoomMode(payload.mode); }
+              if (typeof payload.kind === "string") {
+                appState.roomKind = payload.kind === "hangout" ? "hangout" : "jam";
+              }
+              if (payload.hangout && typeof payload.hangout === "object") {
+                appState.hangout = payload.hangout;
+              } else {
+                appState.hangout = null;
+              }
+              renderHangout();
               if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
                 appState.signalingUrl = payload.signalingUrl.trim();
               }
@@ -7154,6 +8660,30 @@
               } else {
                 elements.pathState.textContent = "NEGOTIATING";
               }
+              var peerVideos = {};
+              if (Array.isArray(payload.remoteVideos)) {
+                payload.remoteVideos.forEach(function (entry) {
+                  if (entry && typeof entry.peerId === "string" && entry.peerId
+                      && Number(entry.generation) > 0) {
+                    peerVideos[entry.peerId] = entry;
+                  }
+                });
+              }
+              appState.peerVideos = peerVideos;
+              // Drop WebCodecs pipelines for peers that left the room.
+              if (webcodecsSupported) {
+                if (!connected) {
+                  closeAllRealtimePipelines();
+                } else {
+                  var livePeerIds = {};
+                  peers.forEach(function (peer) {
+                    if (peer && peer.id) { livePeerIds[peer.id] = true; }
+                  });
+                  realtimeVideoCodecs.forEach(function (pipeline, pipelinePeerId) {
+                    if (!livePeerIds[pipelinePeerId]) { closeRealtimePipeline(pipelinePeerId); }
+                  });
+                }
+              }
               renderPeers(peers, payload.peerId);
             } else if (type === "transport") {
               if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
@@ -7192,6 +8722,8 @@
               } else if (payload.pending === null) {
                 setPendingTiming(null);
               }
+            } else if (type === "realtimeVideoAu") {
+              handleRealtimeVideoAu(payload);
             } else if (type === "realtimeVideo") {
               setRealtimeVideo(payload);
             } else if (type === "intervalVideo" || type === "videoState") {
@@ -7246,7 +8778,7 @@
 
         setAudioSetupOpen(appState.audioSetupOpen, false);
         setCameraSetupOpen(appState.cameraSetupOpen, false);
-        setDirectoryMode(appState.roomDirectory.selectedMode);
+        setDirectoryPath(appState.roomDirectory.selectedKind === "hangout" ? "hangout" : appState.roomDirectory.selectedMode);
         renderRoomMode();
         renderTiming();
         renderMeter(null);
@@ -7256,6 +8788,12 @@
         renderAudioHardware();
         renderCameraHardware();
         renderLocalPreview();
+        renderHangout();
+        if (elements.channelPreviewSlot && elements.localPreview) {
+          elements.channelPreviewSlot.appendChild(elements.localPreview);
+        }
+        syncChannelSelects();
+        initialiseProfileControls();
         initialiseWorkspaceLayout();
 
         // The WebView owns responsive layout while the optional GPU preview
@@ -7291,12 +8829,40 @@
         elements.roomDirectoryCreateTab.addEventListener("click", function () { setRoomDirectoryView("create"); });
         elements.roomDirectoryBack.addEventListener("click", function () { setRoomDirectoryView("browse"); loadRoomDirectory(); });
         elements.roomDirectoryRefresh.addEventListener("click", loadRoomDirectory);
-        elements.intervalModePath.addEventListener("click", function () { setDirectoryMode("interval"); });
-        elements.realtimeModePath.addEventListener("click", function () { setDirectoryMode("realtime"); });
+        elements.intervalModePath.addEventListener("click", function () { setDirectoryPath("interval"); });
+        elements.realtimeModePath.addEventListener("click", function () { setDirectoryPath("realtime"); });
+        elements.hangoutModePath.addEventListener("click", function () { setDirectoryPath("hangout"); });
         elements.roomDirectoryCreateView.addEventListener("submit", function (event) {
           event.preventDefault();
-          requestRoomJoin(elements.directoryRoomCode.value, appState.roomDirectory.selectedMode);
+          requestRoomJoin(elements.directoryRoomCode.value, appState.roomDirectory.selectedMode, appState.roomDirectory.selectedKind);
         });
+
+        if (elements.hangoutModeSelect) {
+          elements.hangoutModeSelect.addEventListener("change", function () {
+            renderHangout();
+          });
+        }
+        if (elements.hangoutApply) {
+          elements.hangoutApply.addEventListener("click", function () {
+            var mode = elements.hangoutModeSelect ? elements.hangoutModeSelect.value : "none";
+            var settings = { streamMode: mode, streamActive: mode !== "none" };
+            if (mode === "url") {
+              var url = elements.hangoutUrlInput ? elements.hangoutUrlInput.value.trim() : "";
+              if (!url) { showToast("Enter a stream URL first."); return; }
+              settings.streamUrl = url;
+              settings.streamTitle = elements.hangoutTitleInput ? elements.hangoutTitleInput.value.trim() : "";
+            }
+            if (mode === "game") {
+              settings.streamGame = elements.hangoutGameSelect ? elements.hangoutGameSelect.value : "battleships";
+            }
+            submitHangoutSettings(settings);
+          });
+        }
+        if (elements.hangoutStop) {
+          elements.hangoutStop.addEventListener("click", function () {
+            submitHangoutSettings({ streamMode: "none", streamActive: false });
+          });
+        }
         elements.roomDirectoryLayer.addEventListener("click", function (event) {
           if (event.target === elements.roomDirectoryLayer) { closeRoomDirectory(); }
         });
@@ -7380,6 +8946,28 @@
         elements.audioOutputChannels.addEventListener("change", function () {
           requestAudioSelection("outputChannels");
         });
+
+        if (elements.channelAudioInput) {
+          elements.channelAudioInput.addEventListener("change", function () {
+            if (elements.audioInputDevice.value !== elements.channelAudioInput.value) {
+              elements.audioInputDevice.value = elements.channelAudioInput.value;
+            }
+            requestAudioSelection("input");
+          });
+        }
+        if (elements.channelCameraDevice) {
+          elements.channelCameraDevice.addEventListener("change", function () {
+            if (elements.cameraDevice.value !== elements.channelCameraDevice.value) {
+              elements.cameraDevice.value = elements.channelCameraDevice.value;
+            }
+            elements.cameraDevice.dispatchEvent(new Event("change"));
+          });
+        }
+        if (elements.channelCameraToggle) {
+          elements.channelCameraToggle.addEventListener("click", function () {
+            requestCameraToggle();
+          });
+        }
 
         elements.tempoForm.addEventListener("submit", function (event) {
           event.preventDefault();

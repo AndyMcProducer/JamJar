@@ -215,7 +215,39 @@ public:
                                std::int64_t timestampMicros,
                                bool keyFrame,
                                std::string* reason = nullptr);
+    // The snapshot with the highest generation across all peers, kept for
+    // the single-focus stage view.
     [[nodiscard]] std::shared_ptr<const RealtimeVideoSnapshot> getLatestSnapshot() const;
+    [[nodiscard]] std::shared_ptr<const RealtimeVideoSnapshot> getLatestSnapshot (
+        const std::string& peerId) const;
+    // Every peer's newest snapshot, for per-peer channel-strip previews.
+    [[nodiscard]] std::vector<std::shared_ptr<const RealtimeVideoSnapshot>> getLatestSnapshots() const;
+    void removePeer (const std::string& peerId);
+    [[nodiscard]] std::uint64_t getSubmittedAccessUnits() const noexcept
+    {
+        return submittedAccessUnits.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t getDecodedFrames() const noexcept
+    {
+        return decodedOutputFrames.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t getPublishedSnapshots() const noexcept
+    {
+        return publishedSnapshots.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t getConvertFailures() const noexcept
+    {
+        return convertFailures.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint64_t getSubmitFailures() const noexcept
+    {
+        return submitFailures.load (std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::string getLastFailureDetail() const
+    {
+        const std::lock_guard lock (mutex);
+        return lastFailureDetail;
+    }
     void clear();
 
 private:
@@ -223,8 +255,15 @@ private:
 
     mutable std::mutex mutex;
     std::unordered_map<std::string, std::unique_ptr<DecoderState>> decoders;
+    std::unordered_map<std::string, std::shared_ptr<const RealtimeVideoSnapshot>> latestSnapshots;
     std::shared_ptr<const RealtimeVideoSnapshot> latestSnapshot;
     std::uint64_t nextGeneration = 0;
+    std::atomic<std::uint64_t> submittedAccessUnits { 0 };
+    std::atomic<std::uint64_t> decodedOutputFrames { 0 };
+    std::atomic<std::uint64_t> publishedSnapshots { 0 };
+    std::atomic<std::uint64_t> convertFailures { 0 };
+    std::atomic<std::uint64_t> submitFailures { 0 };
+    std::string lastFailureDetail;
     RemoteVideoPresenterSettings settings;
 };
 

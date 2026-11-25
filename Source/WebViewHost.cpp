@@ -129,9 +129,34 @@ const juce::DynamicObject* childObject (const juce::DynamicObject& parent, const
 
 struct IntervalVideoFrameRequest
 {
+    std::string peerId;
     std::uint64_t generation = 0;
     std::uint32_t frameIndex = 0;
 };
+
+std::optional<std::string> parsePeerIdQueryValue (const std::string_view text)
+{
+    // The page sends encodeURIComponent(peerId). Reject anything that does
+    // not decode to a bounded network identifier before it reaches the
+    // presenter map.
+    if (text.empty() || text.size() > 384)
+        return std::nullopt;
+
+    const auto decoded = juce::URL::removeEscapeChars (
+        juce::String::fromUTF8 (text.data(), static_cast<int> (text.size())));
+    const auto peerId = decoded.toStdString();
+    if (peerId.empty() || peerId.size() > 128)
+        return std::nullopt;
+    for (const char c : peerId)
+    {
+        const auto lower = static_cast<char> (c >= 'A' && c <= 'Z' ? c + 32 : c);
+        const bool ok = (lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9')
+                     || c == '-' || c == '_' || c == '.' || c == ':';
+        if (! ok)
+            return std::nullopt;
+    }
+    return peerId;
+}
 
 std::optional<std::uint64_t> parseUnsignedQueryValue (const std::string_view text)
 {
@@ -146,6 +171,46 @@ std::optional<std::uint64_t> parseUnsignedQueryValue (const std::string_view tex
 }
 
 std::optional<IntervalVideoFrameRequest> parseIntervalVideoFrameRequest (const juce::String& query)
+{
+    const auto text = query.toStdString();
+    constexpr auto peerPrefix = "?p=";
+    constexpr std::size_t peerPrefixLength = 3;
+    constexpr auto generationSeparator = "&g=";
+    constexpr std::size_t generationSeparatorLength = 3;
+    constexpr auto frameSeparator = "&f=";
+    constexpr std::size_t frameSeparatorLength = 3;
+
+    if (text.size() <= peerPrefixLength || text.rfind (peerPrefix, 0) != 0)
+        return std::nullopt;
+
+    const auto generationAt = text.find (generationSeparator, peerPrefixLength);
+    const auto frameAt = generationAt == std::string::npos
+        ? std::string::npos
+        : text.find (frameSeparator, generationAt + generationSeparatorLength);
+    if (generationAt == std::string::npos || frameAt == std::string::npos)
+        return std::nullopt;
+
+    const auto peerId = parsePeerIdQueryValue (
+        std::string_view { text }.substr (peerPrefixLength, generationAt - peerPrefixLength));
+    const auto generation = parseUnsignedQueryValue (
+        std::string_view { text }.substr (generationAt + generationSeparatorLength,
+                                          frameAt - generationAt - generationSeparatorLength));
+    const auto frame = parseUnsignedQueryValue (
+        std::string_view { text }.substr (frameAt + frameSeparatorLength));
+    if (! peerId.has_value() || ! generation.has_value() || ! frame.has_value()
+        || *generation == 0 || *frame > 239)
+        return std::nullopt;
+
+    return IntervalVideoFrameRequest { *peerId, *generation, static_cast<std::uint32_t> (*frame) };
+}
+
+struct RealtimeVideoFrameRequest
+{
+    std::string peerId;
+    std::uint64_t generation = 0;
+};
+
+std::optional<IntervalVideoFrameRequest> parseLocalPreviewFrameRequest (const juce::String& query)
 {
     const auto text = query.toStdString();
     constexpr auto prefix = "?g=";
@@ -168,17 +233,32 @@ std::optional<IntervalVideoFrameRequest> parseIntervalVideoFrameRequest (const j
         || *frame > 239)
         return std::nullopt;
 
-    return IntervalVideoFrameRequest { *generation, static_cast<std::uint32_t> (*frame) };
+    return IntervalVideoFrameRequest { {}, *generation, static_cast<std::uint32_t> (*frame) };
 }
 
-std::optional<std::uint64_t> parseRealtimeVideoFrameRequest (const juce::String& query)
+std::optional<RealtimeVideoFrameRequest> parseRealtimeVideoFrameRequest (const juce::String& query)
 {
     const auto text = query.toStdString();
-    constexpr auto prefix = "?g=";
-    constexpr std::size_t prefixLength = 3;
-    if (text.size() <= prefixLength || text.rfind (prefix, 0) != 0)
+    constexpr auto peerPrefix = "?p=";
+    constexpr std::size_t peerPrefixLength = 3;
+    constexpr auto generationSeparator = "&g=";
+    constexpr std::size_t generationSeparatorLength = 3;
+
+    if (text.size() <= peerPrefixLength || text.rfind (peerPrefix, 0) != 0)
         return std::nullopt;
-    return parseUnsignedQueryValue (std::string_view { text }.substr (prefixLength));
+
+    const auto generationAt = text.find (generationSeparator, peerPrefixLength);
+    if (generationAt == std::string::npos)
+        return std::nullopt;
+
+    const auto peerId = parsePeerIdQueryValue (
+        std::string_view { text }.substr (peerPrefixLength, generationAt - peerPrefixLength));
+    const auto generation = parseUnsignedQueryValue (
+        std::string_view { text }.substr (generationAt + generationSeparatorLength));
+    if (! peerId.has_value() || ! generation.has_value() || *generation == 0)
+        return std::nullopt;
+
+    return RealtimeVideoFrameRequest { *peerId, *generation };
 }
 
 bool looksLikeCompleteJpeg (const std::vector<std::uint8_t>& bytes)
@@ -441,7 +521,7 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::intervalVideoRes
 
     try
     {
-        frame = provider (request->generation, request->frameIndex);
+        frame = provider (request->peerId, request->generation, request->frameIndex);
     }
     catch (...)
     {
@@ -468,7 +548,7 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::localCameraPrevi
     const juce::String& query,
     const std::shared_ptr<ResourceProviderState>& resourceProviderState)
 {
-    const auto request = parseIntervalVideoFrameRequest (query);
+    const auto request = parseLocalPreviewFrameRequest (query);
     if (! request.has_value() || request->frameIndex != 0 || resourceProviderState == nullptr)
         return std::nullopt;
 
@@ -511,8 +591,8 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::realtimeVideoRes
     const juce::String& query,
     const std::shared_ptr<ResourceProviderState>& resourceProviderState)
 {
-    const auto generation = parseRealtimeVideoFrameRequest (query);
-    if (! generation.has_value() || *generation == 0 || resourceProviderState == nullptr)
+    const auto request = parseRealtimeVideoFrameRequest (query);
+    if (! request.has_value() || request->generation == 0 || resourceProviderState == nullptr)
         return std::nullopt;
 
     RealtimeVideoFrameProvider provider;
@@ -523,8 +603,11 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::realtimeVideoRes
     if (! provider)
         return std::nullopt;
 
-    const auto frame = provider (*generation);
-    if (! frame.has_value() || frame->generation != *generation
+    const auto frame = provider (request->peerId, request->generation);
+    // As with the interval route the generation is a cache-buster, but the
+    // realtime presenter only keeps the newest snapshot per peer: accept any
+    // returned frame rather than demanding an exact generation match.
+    if (! frame.has_value()
         || frame->jpeg.size() > maxRealtimeVideoBytes || ! looksLikeCompleteJpeg (frame->jpeg))
         return std::nullopt;
 
@@ -596,6 +679,8 @@ void WebViewHost::publishState()
         auto payload = makeObject();
         auto& object = objectFor (payload);
         object.setProperty ("room", room->getProperty ("id"));
+        object.setProperty ("kind", room->getProperty ("kind"));
+        object.setProperty ("hangout", room->getProperty ("hangout"));
         object.setProperty ("mode", room->getProperty ("mode"));
         // Keep the WebView's presence display tied to the native signalling
         // state. A submitted join command is not the same thing as actually
@@ -619,6 +704,8 @@ void WebViewHost::publishState()
         object.setProperty ("signalingUrl", nativeTransport != nullptr
                                             ? nativeTransport->getProperty ("signalingUrl")
                                             : juce::var {});
+        if (nativeVideo != nullptr)
+            object.setProperty ("remoteVideos", nativeVideo->getProperty ("remoteVideos"));
         emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("room", payload));
 
         // Before server acceptance, the engine has a locally seeded fallback
@@ -671,8 +758,9 @@ void WebViewHost::publishState()
             && static_cast<std::uint64_t> (remoteGeneration)
                    != lastPublishedIntervalVideoGeneration)
         {
+            const auto peerId = nativeVideo->getProperty ("remotePeerId").toString().toStdString();
             const auto presentation = engine.getIntervalVideoPresentation (
-                static_cast<std::uint64_t> (remoteGeneration));
+                peerId, static_cast<std::uint64_t> (remoteGeneration));
             if (presentation.has_value())
             {
                 auto videoPayload = makeObject();
@@ -681,6 +769,7 @@ void WebViewHost::publishState()
                 video.setProperty ("state", "prepared");
                 video.setProperty ("interval", static_cast<juce::int64> (presentation->intervalId));
                 video.setProperty ("peerName", juce::String::fromUTF8 (presentation->peerId.c_str()));
+                video.setProperty ("peerId", juce::String::fromUTF8 (presentation->peerId.c_str()));
                 video.setProperty ("resource", intervalVideoResourcePath);
                 video.setProperty ("generation", static_cast<juce::int64> (presentation->generation));
                 video.setProperty ("playoutBoundaryMicros",
@@ -752,6 +841,7 @@ void WebViewHost::publishState()
             video.setProperty ("resource", realtimeVideoResourcePath);
             video.setProperty ("generation", realtimeGeneration);
             video.setProperty ("peerName", nativeVideo->getProperty ("realtimePeerId"));
+            video.setProperty ("peerId", nativeVideo->getProperty ("realtimePeerId"));
             video.setProperty ("width", nativeVideo->getProperty ("realtimeFrameWidth"));
             video.setProperty ("height", nativeVideo->getProperty ("realtimeFrameHeight"));
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
@@ -764,6 +854,35 @@ void WebViewHost::publishState()
             objectFor (videoPayload).setProperty ("clear", true);
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
             lastPublishedRealtimeVideoGeneration = 0;
+        }
+
+        // Raw depacketized H.264 access units for the page's WebCodecs
+        // decoder. Base64 keeps the JSON event channel intact; the mailbox
+        // depth bounds backlog so a slow page sees dropped deltas, not lag.
+        const auto accessUnits = engine.drainRealtimeVideoAccessUnits();
+        if (! accessUnits.empty())
+        {
+            auto frames = juce::Array<juce::var>();
+            frames.ensureStorageAllocated (static_cast<int> (accessUnits.size()));
+            for (const auto& unit : accessUnits)
+            {
+                auto frame = makeObject();
+                auto& object = objectFor (frame);
+                object.setProperty ("peerId", juce::String (unit.peerId));
+                object.setProperty ("sequence", static_cast<juce::int64> (unit.sequence));
+                object.setProperty ("timestampMicros", static_cast<juce::int64> (unit.timestampMicros));
+                object.setProperty ("durationMicros", static_cast<juce::int64> (unit.durationMicros));
+                object.setProperty ("keyFrame", unit.keyFrame);
+                object.setProperty ("width", static_cast<int> (unit.width));
+                object.setProperty ("height", static_cast<int> (unit.height));
+                object.setProperty ("frameRate", static_cast<int> (unit.frameRate));
+                object.setProperty ("data", juce::Base64::toBase64 (
+                    unit.bytes.data(), unit.bytes.size()));
+                frames.add (frame);
+            }
+            auto auPayload = makeObject();
+            objectFor (auPayload).setProperty ("frames", frames);
+            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideoAu", auPayload));
         }
     }
 

@@ -18,10 +18,11 @@ public:
     MainComponent()
         : browser (engine)
     {
-        browser.setIntervalVideoFrameProvider ([this] (const std::uint64_t generation,
+        browser.setIntervalVideoFrameProvider ([this] (const std::string& peerId,
+                                                       const std::uint64_t generation,
                                                        const std::uint32_t frameIndex)
         {
-            const auto frame = engine.getIntervalVideoFrame (generation, frameIndex);
+            const auto frame = engine.getIntervalVideoFrame (peerId, generation, frameIndex);
             if (! frame.has_value())
                 return std::optional<WebViewHost::IntervalVideoFrame> {};
 
@@ -44,9 +45,10 @@ public:
             result.jpeg = frame->jpeg;
             return std::optional<WebViewHost::LocalCameraPreviewFrame> { std::move (result) };
         });
-        browser.setRealtimeVideoFrameProvider ([this] (const std::uint64_t generation)
+        browser.setRealtimeVideoFrameProvider ([this] (const std::string& peerId,
+                                                        const std::uint64_t generation)
         {
-            const auto frame = engine.getRealtimeVideoFrame (generation);
+            const auto frame = engine.getRealtimeVideoFrame (peerId, generation);
             if (! frame.has_value())
                 return std::optional<WebViewHost::RealtimeVideoFrame> {};
 

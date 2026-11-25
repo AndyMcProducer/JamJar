@@ -35,6 +35,9 @@ struct RealtimeMediaWorkerSettings
     int opusBitrateBps = 96'000;
     std::size_t maximumInboundPackets = 256;
     RealtimeMediaWorkerCallbacks callbacks;
+    // Optional per-peer linear gain lookup (mute/solo already resolved by the
+    // owner). Missing peers mix at unity.
+    std::function<std::unordered_map<std::string, float>()> peerMixGains;
 
     [[nodiscard]] bool isValid() const noexcept;
 };

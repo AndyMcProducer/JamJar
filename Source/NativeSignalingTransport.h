@@ -52,8 +52,19 @@ public:
         std::string roomId;
         std::string peerId;
         std::string displayName;
+        // Optional public profile shown to room members: ISO alpha-2 country
+        // code (drives the flag) and a free-text instrument label.
+        std::string country;
+        std::string instrument;
+        // Whether the created room advertises itself in the public /rooms
+        // directory. Only honoured when this peer creates the room.
+        bool roomListed = true;
         std::vector<IceServer> iceServers;
         RoomMode roomMode = RoomMode::interval;
+        // "jam" rooms carry A/V media; "hangout" rooms carry synced external
+        // media plus optional cams. The signalling service always pairs a
+        // hangout with realtime mode, so roomMode should be realtime then.
+        std::string roomKind = "jam";
         std::optional<InitialTiming> initialTiming;
 
         // The outer interval transport currently emits <= 12 KiB fragments.
@@ -80,6 +91,8 @@ public:
         dataChannelClosed,
         peerControl,
         intervalData,
+        hangoutChanged,
+        playbackChanged,
         realtimeAudio,
         realtimeVideo,
         realtimeTrackOpened,
@@ -176,6 +189,15 @@ public:
                                        std::uint32_t beatsPerInterval,
                                        std::optional<std::uint64_t> effectiveIntervalId = std::nullopt,
                                        std::string* reason = nullptr);
+
+    // Hangout rooms only. settingsJson/updateJson must be a JSON object
+    // literal containing the fields to send (e.g. {"streamMode":"url",...});
+    // the transport adds the message type and request id. The signalling
+    // service enforces hangout ownership and field validation.
+    [[nodiscard]] bool sendHangoutSettings (const std::string& settingsJson,
+                                            std::string* reason = nullptr);
+    [[nodiscard]] bool sendPlaybackUpdate (const std::string& updateJson,
+                                           std::string* reason = nullptr);
 
 private:
     struct Impl;

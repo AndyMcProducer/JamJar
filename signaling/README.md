@@ -40,7 +40,7 @@ the OHM Cloudflare tunnel. It intentionally does **not** publish a host port.
 From WSL:
 
 ```bash
-cd "/mnt/e/Web stuff/NINJAM-P2P/signaling"
+cd "/mnt/e/Web stuff/JamJar/signaling"
 docker compose up -d --build
 docker compose ps
 ```
@@ -57,7 +57,10 @@ peers that cannot establish a direct WebRTC connection.
 
 `GET /rooms` returns only active room summaries. It is CORS-enabled so the
 bundled WebView can show a room picker before it opens a native signalling
-connection. It never exposes peer IDs, SDP, ICE, chat, or media:
+connection. Only rooms whose creator sent `"listed": true` (the default) in the
+join message appear in the directory — unlisted rooms still work normally for
+their members, they just aren't advertised. It never exposes peer IDs, SDP, ICE,
+chat, or media:
 
 ```json
 {
@@ -145,7 +148,8 @@ Optional `requestId` values are reflected in replies to correlate requests.
   "peerId": "alice-9f3",
   "displayName": "Alice",
   "mode": "interval",
-  "initialTiming": { "bpm": 120, "bpi": 16, "epochMs": 1760000000000 }
+  "initialTiming": { "bpm": 120, "bpi": 16, "epochMs": 1760000000000 },
+  "listed": true
 }
 
 // Server → joining peer

@@ -48,6 +48,34 @@ constexpr std::size_t kMaximumRealtimeVideoAccessUnitBytes = 4 * 1024 * 1024;
     return config.roomMode == NativeSignalingTransport::RoomMode::realtime;
 }
 
+// RTP does not carry the sender's FrameInfo::isKeyFrame flag, so the
+// depacketizer never marks received access units. The depacketized payload
+// is Annex-B, so scan for an IDR slice NAL (type 5) to recover the flag the
+// native decoder needs before it will configure.
+[[nodiscard]] bool annexBContainsIdrNal (const rtc::binary& frame) noexcept
+{
+    const auto byteAt = [&frame] (std::size_t index) -> std::uint8_t
+    {
+        return std::to_integer<std::uint8_t> (frame[index]);
+    };
+
+    for (std::size_t index = 0; index + 4 < frame.size(); ++index)
+    {
+        const bool startCode = byteAt (index) == 0x00 && byteAt (index + 1) == 0x00
+                            && ((byteAt (index + 2) == 0x01)
+                                || (byteAt (index + 2) == 0x00 && byteAt (index + 3) == 0x01));
+        if (! startCode)
+            continue;
+
+        const auto headerIndex = byteAt (index + 2) == 0x01 ? index + 3 : index + 4;
+        if (headerIndex >= frame.size())
+            return false;
+        if ((byteAt (headerIndex) & 0x1Fu) == 5u)
+            return true;
+    }
+    return false;
+}
+
 [[nodiscard]] juce::String asJuceString (std::string_view text)
 {
     return juce::String::fromUTF8 (text.data(), static_cast<int> (text.size()));
@@ -363,7 +391,14 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         object.setProperty ("roomId", asJuceString (currentConfig.roomId));
         object.setProperty ("peerId", asJuceString (currentConfig.peerId));
         object.setProperty ("displayName", asJuceString (currentConfig.displayName));
+        if (! currentConfig.country.empty())
+            object.setProperty ("country", asJuceString (currentConfig.country));
+        if (! currentConfig.instrument.empty())
+            object.setProperty ("instrument", asJuceString (currentConfig.instrument));
+        object.setProperty ("listed", currentConfig.roomListed);
         object.setProperty ("mode", roomModeName (currentConfig.roomMode));
+        if (currentConfig.roomKind != "jam")
+            object.setProperty ("kind", asJuceString (currentConfig.roomKind));
 
         if (currentConfig.roomMode == RoomMode::interval && currentConfig.initialTiming.has_value())
         {
@@ -489,7 +524,8 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         Event event;
         event.kind = video ? EventKind::realtimeVideo : EventKind::realtimeAudio;
         event.peerId = std::move (peerId);
-        event.mediaKeyFrame = info.isKeyFrame;
+        event.mediaKeyFrame = video ? (info.isKeyFrame || annexBContainsIdrNal (frame))
+                                    : info.isKeyFrame;
         if (info.timestampSeconds.has_value())
             event.mediaTimestampMicros = std::chrono::duration_cast<std::chrono::microseconds> (
                 *info.timestampSeconds).count();
@@ -1316,6 +1352,24 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             return;
         }
 
+        if (*type == "hangout-changed" || *type == "hangout-accepted")
+        {
+            Event event;
+            event.kind = EventKind::hangoutChanged;
+            event.payloadJson = original;
+            queueEventForGeneration (callbackGeneration, std::move (event));
+            return;
+        }
+
+        if (*type == "playback" || *type == "playback-accepted")
+        {
+            Event event;
+            event.kind = EventKind::playbackChanged;
+            event.payloadJson = original;
+            queueEventForGeneration (callbackGeneration, std::move (event));
+            return;
+        }
+
         if (*type == "offer" || *type == "answer")
         {
             if (! peerId.has_value() || ! isIdentifier (*peerId))
@@ -1426,9 +1480,28 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             setReason (reason, "Display name must be 1–48 printable characters.");
             return false;
         }
+        if ((! newConfig.country.empty()
+             && (newConfig.country.size() != 2
+                 || ! std::all_of (newConfig.country.begin(), newConfig.country.end(),
+                                   [] (const char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); })))
+            || newConfig.instrument.size() > 48)
+        {
+            setReason (reason, "Profile country must be an ISO alpha-2 code and instrument at most 48 characters.");
+            return false;
+        }
         if (newConfig.roomMode != RoomMode::interval && newConfig.roomMode != RoomMode::realtime)
         {
             setReason (reason, "Room mode is invalid.");
+            return false;
+        }
+        if (newConfig.roomKind != "jam" && newConfig.roomKind != "hangout")
+        {
+            setReason (reason, "Room kind must be jam or hangout.");
+            return false;
+        }
+        if (newConfig.roomKind == "hangout" && newConfig.roomMode != RoomMode::realtime)
+        {
+            setReason (reason, "Hangout rooms use the realtime transport.");
             return false;
         }
         if (newConfig.roomMode == RoomMode::interval && newConfig.initialTiming.has_value()
@@ -1845,6 +1918,47 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
 
         return sendSignalingForCurrentConnection (makeJson (std::move (request)), reason);
     }
+
+    [[nodiscard]] bool sendRoomFields (const char* type,
+                                       const std::string& fieldsJson,
+                                       std::string* reason)
+    {
+        if (fieldsJson.empty() || fieldsJson.size() > 8 * 1024)
+        {
+            setReason (reason, "Hangout fields must be a JSON object under 8 KiB.");
+            return false;
+        }
+
+        juce::var parsed;
+        const juce::DynamicObject* fields = nullptr;
+        std::string parseError;
+        if (! parseObject (fieldsJson, parsed, fields, &parseError) || fields == nullptr)
+        {
+            setReason (reason, "Hangout fields must be a JSON object: " + parseError);
+            return false;
+        }
+
+        const auto open = fieldsJson.find ('{');
+        const auto close = fieldsJson.rfind ('}');
+        if (open == std::string::npos || close == std::string::npos || close <= open)
+        {
+            setReason (reason, "Hangout fields must be a JSON object.");
+            return false;
+        }
+
+        const auto body = fieldsJson.substr (open + 1, close - open - 1);
+        const auto hasBody = body.find_first_not_of (" \t\r\n") != std::string::npos;
+
+        // Our type/requestId are appended last so they win over any
+        // duplicate keys a caller might have included in the fields.
+        std::string json = "{";
+        if (hasBody)
+            json += body + ",";
+        json += "\"type\":\"" + std::string (type)
+              + "\",\"requestId\":\"" + nextRequestId() + "\"}";
+
+        return sendSignalingForCurrentConnection (json, reason);
+    }
 };
 
 NativeSignalingTransport::NativeSignalingTransport()
@@ -1997,6 +2111,30 @@ bool NativeSignalingTransport::scheduleTiming (double bpm,
         && impl->requestTiming (bpm, beatsPerInterval, effectiveIntervalId, reason);
 #else
     juce::ignoreUnused (bpm, beatsPerInterval, effectiveIntervalId);
+    setReason (reason, "This libdatachannel build has WebSocket support disabled.");
+    return false;
+#endif
+}
+
+bool NativeSignalingTransport::sendHangoutSettings (const std::string& settingsJson,
+                                                    std::string* reason)
+{
+#if RTC_ENABLE_WEBSOCKET
+    return impl != nullptr && impl->sendRoomFields ("hangout-settings", settingsJson, reason);
+#else
+    juce::ignoreUnused (settingsJson);
+    setReason (reason, "This libdatachannel build has WebSocket support disabled.");
+    return false;
+#endif
+}
+
+bool NativeSignalingTransport::sendPlaybackUpdate (const std::string& updateJson,
+                                                   std::string* reason)
+{
+#if RTC_ENABLE_WEBSOCKET
+    return impl != nullptr && impl->sendRoomFields ("playback-update", updateJson, reason);
+#else
+    juce::ignoreUnused (updateJson);
     setReason (reason, "This libdatachannel build has WebSocket support disabled.");
     return false;
 #endif

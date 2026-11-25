@@ -934,8 +934,15 @@ void IntervalMediaWorker::processQueuedVideo (const std::int64_t nowRoomMicros)
     {
         const auto result = videoEncoder.advanceTo (nowRoomMicros, pendingVideoOutbound);
         if (! result)
-            reportError (IntervalMediaWorkerError::videoEncodeFailed,
-                         describeVideoIntervalEncodeError (result.error));
+        {
+            // A boundary keyframe retimed up to keyframeLeadMicros early can
+            // finalize the previous interval ahead of the room clock's current
+            // time. The next worker tick resumes normally, so this race is
+            // not an encode failure and must not latch lastError.
+            if (result.error != video::VideoIntervalEncodeError::advanceBeforeTimeline)
+                reportError (IntervalMediaWorkerError::videoEncodeFailed,
+                             describeVideoIntervalEncodeError (result.error));
+        }
     }
 }
 

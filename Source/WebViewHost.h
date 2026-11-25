@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace ninjam
@@ -29,6 +30,7 @@ public:
     };
 
     using IntervalVideoFrameProvider = std::function<std::optional<IntervalVideoFrame>(
+        const std::string& peerId,
         std::uint64_t generation,
         std::uint32_t frameIndex)>;
 
@@ -53,6 +55,7 @@ public:
     };
 
     using RealtimeVideoFrameProvider = std::function<std::optional<RealtimeVideoFrame>(
+        const std::string& peerId,
         std::uint64_t generation)>;
 
     explicit WebViewHost (CompanionEngine& engine);

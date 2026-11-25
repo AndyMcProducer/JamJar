@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <exception>
@@ -59,6 +60,11 @@ constexpr std::size_t kMinimumNativePreviewFrameBytes = 4 * 1024;
 constexpr std::size_t kMaximumNativePreviewFrameBytes = 16 * 1024 * 1024;
 constexpr std::size_t kMaximumEncoderOutputBuffersPerInput = 32;
 constexpr std::size_t kMaximumDecoderOutputBuffersPerInput = 32;
+// finish() flushes every frame the transform still holds for the interval.
+// A decoder may legitimately retain more than the per-input cap (B-frame
+// reorder delay plus driver buffering), so the interval drain is bounded by
+// the largest possible take instead: 12 s at 120 fps.
+constexpr std::size_t kMaximumDecoderIntervalDrainOutputs = 2048;
 // Hardware encoder MFTs are event-driven. Keep their event pump bounded and
 // local to the dedicated capture worker so a broken driver cannot accumulate
 // unbounded input credits or turn a missed event into a busy loop.
@@ -1385,12 +1391,21 @@ namespace
 
 [[nodiscard]] MediaFoundationVideoResult drainDecoder (
     MediaFoundationH264Decoder::Impl& impl,
-    std::vector<DecodedNv12VideoFrame>& completedFrames)
+    std::vector<DecodedNv12VideoFrame>& completedFrames,
+    std::size_t maxOutputBuffers = kMaximumDecoderOutputBuffersPerInput)
 {
     if (impl.decoder == nullptr)
         return makeFailure (MediaFoundationVideoError::notRunning, E_POINTER, "decoder is not initialised");
 
-    for (std::size_t outputIndex = 0; outputIndex < kMaximumDecoderOutputBuffersPerInput; ++outputIndex)
+    // MFTs may pad the NV12 buffer beyond width*height*3/2 (stride/dimension
+    // alignment). cbSize is the transform's own required size and is refreshed
+    // whenever the output type changes, so honour it up to a hard sanity cap.
+    const auto frameBufferCap = std::min<std::size_t> (
+        std::max<std::size_t> (impl.settings.maxDecodedFrameBytes,
+                               impl.decoderOutputInfo.cbSize),
+        512ULL * 1024ULL * 1024ULL);
+
+    for (std::size_t outputIndex = 0; outputIndex < maxOutputBuffers; ++outputIndex)
     {
         MFT_OUTPUT_DATA_BUFFER output {};
         ComPtr<IMFSample> suppliedSample;
@@ -1399,10 +1414,22 @@ namespace
         {
             const auto allocationResult = createTransformOutputSample (
                 impl.decoderOutputInfo, impl.settings.maxDecodedFrameBytes,
-                impl.settings.maxDecodedFrameBytes, suppliedSample);
+                frameBufferCap, suppliedSample);
             if (FAILED (allocationResult))
+            {
+                char detail[192];
+                std::snprintf (detail, sizeof (detail),
+                               "could not allocate an NV12 decoder output buffer "
+                               "(hr=0x%08lX cbSize=%llu maxBytes=%llu output=%ux%u stride=%d)",
+                               static_cast<unsigned long> (allocationResult),
+                               static_cast<unsigned long long> (impl.decoderOutputInfo.cbSize),
+                               static_cast<unsigned long long> (frameBufferCap),
+                               static_cast<unsigned> (impl.outputWidth),
+                               static_cast<unsigned> (impl.outputHeight),
+                               static_cast<int> (impl.outputStride));
                 return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
-                                    allocationResult, "could not allocate an NV12 decoder output buffer");
+                                    allocationResult, detail);
+            }
             suppliedRawSample = suppliedSample.Get();
             output.pSample = suppliedRawSample;
         }
@@ -1431,11 +1458,18 @@ namespace
         if (output.pSample != nullptr && output.pSample != suppliedRawSample)
             suppliedSample.Attach (output.pSample);
 
-        if (suppliedSample == nullptr || output.dwStatus == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
+        // NO_SAMPLE means the transform has nothing more to emit right now
+        // (common once a drained interval is fully flushed). Continuing to
+        // call ProcessOutput without new input just spins until the output
+        // cap is hit, so treat it as end-of-output for this pass.
+        if (output.dwStatus == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)
+            return makeSuccess();
+
+        if (suppliedSample == nullptr)
             continue;
 
         DecodedNv12VideoFrame frame;
-        const auto copyResult = copySampleBytes (*suppliedSample.Get(), impl.settings.maxDecodedFrameBytes,
+        const auto copyResult = copySampleBytes (*suppliedSample.Get(), frameBufferCap,
                                                  frame.nv12);
         if (FAILED (copyResult))
             return makeFailure (MediaFoundationVideoError::decoderOutputFailed,
@@ -1582,7 +1616,8 @@ MediaFoundationVideoResult MediaFoundationH264Decoder::finish (
         return makeFailure (MediaFoundationVideoError::decoderOutputFailed, result,
                             "H.264 decoder rejected the interval drain command");
 
-    const auto drainResult = drainDecoder (*impl, completedFrames);
+    const auto drainResult = drainDecoder (*impl, completedFrames,
+                                           kMaximumDecoderIntervalDrainOutputs);
     if (! drainResult)
         return drainResult;
 
