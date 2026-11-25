@@ -1938,10 +1938,34 @@
         gap: 13px;
       }
 
-      .header-session .room-readout {
+      /* The header keeps only profile + join controls; the room/clock
+         readout stays in the DOM for state scripts but is not shown. */
+      .header-session .room-readout { display: none !important; }
+
+      .header-profile {
+        display: flex;
         min-width: 0;
-        justify-content: flex-start;
+        align-items: center;
+        gap: 6px;
       }
+
+      .topbar-field {
+        width: auto;
+        height: 32px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #0a1016;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 10px;
+        letter-spacing: 0.04em;
+      }
+      .topbar-field:focus { outline: 0; border-color: var(--cyan); }
+      .topbar-field::placeholder { color: var(--dim); }
+      #profileName { width: 104px; }
+      #profileCountry { width: 78px; }
+      #profileInstrument { width: 118px; }
 
       .header-room-control {
         display: flex;
@@ -2842,6 +2866,11 @@
         .header-session[data-room-mode="joined"] .room-readout > span[aria-hidden]:not(.live-dot),
         .header-session[data-room-mode="joined"] #topClock { display: none; }
 
+        .header-profile { gap: 5px; }
+        #profileName { width: 88px; }
+        #profileCountry { width: 66px; }
+        #profileInstrument { width: 100px; }
+
         .header-room-control { width: 100%; }
         .header-room-input { width: 100%; min-width: 0; }
         .header-room-status { max-width: 130px; }
@@ -2914,6 +2943,9 @@
         .header-room-input { font-size: 10px; }
         .header-join-button { min-width: 48px; padding: 0 7px; }
         .connection-pill { display: none; }
+        #profileName { width: 72px; }
+        #profileCountry { width: 58px; }
+        #profileInstrument { display: none; }
         .input-section { grid-template-columns: minmax(0, 1fr) auto; }
         .audio-setup-toggle-main,
         .camera-setup-toggle-main { gap: 6px; }
@@ -3770,6 +3802,13 @@
             <span id="topClock">—</span>
           </div>
 
+          <div class="header-profile" aria-label="Your stage profile">
+            <input class="topbar-field" id="profileName" maxlength="48" autocomplete="off" spellcheck="false" placeholder="name" aria-label="Your name">
+            <select class="topbar-field topbar-select" id="profileCountry" aria-label="Your country"></select>
+            <input class="topbar-field" id="profileInstrument" list="instrumentSuggestions" maxlength="48" autocomplete="off" spellcheck="false" placeholder="instrument" aria-label="Your instrument">
+            <datalist id="instrumentSuggestions"></datalist>
+          </div>
+
           <div class="header-room-control">
             <label class="visually-hidden" for="roomCode">Room code</label>
             <input class="room-input header-room-input" id="roomCode" maxlength="18" autocomplete="off" spellcheck="false" placeholder="room code">
@@ -3804,21 +3843,6 @@
               <span class="peer-flag" id="channelFlag" aria-hidden="true"></span>
               <strong id="channelProfileName">—</strong>
               <span id="channelProfileInstrument"></span>
-            </div>
-            <div class="channel-profile">
-              <label class="channel-field">
-                <span class="field-label">Name</span>
-                <input class="channel-input" id="profileName" maxlength="48" autocomplete="off" spellcheck="false" placeholder="stage name">
-              </label>
-              <label class="channel-field">
-                <span class="field-label">Country</span>
-                <select class="device-select" id="profileCountry"></select>
-              </label>
-              <label class="channel-field">
-                <span class="field-label">Instrument</span>
-                <input class="channel-input" id="profileInstrument" list="instrumentSuggestions" maxlength="48" autocomplete="off" spellcheck="false" placeholder="guitar, keys, vocals…">
-                <datalist id="instrumentSuggestions"></datalist>
-              </label>
             </div>
             <div class="channel-inputs">
               <label class="channel-field">
