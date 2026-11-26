@@ -150,7 +150,8 @@ juce_add_gui_app(NINJAMCompanion
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-256.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png"
     NEEDS_WEBVIEW2 TRUE
-    NEEDS_WEB_BROWSER TRUE)
+    NEEDS_WEB_BROWSER TRUE
+    NEEDS_CURL TRUE)
 
 # Sources shared by the standalone app and the VST3/AU plugin. The app adds
 # Main.cpp/WebViewHost/NativeGpuCameraPreview on top; the plugin adds its own
@@ -271,6 +272,7 @@ juce_add_plugin(JamJarPlugin
     BUNDLE_ID "com.jamjar.plugin"
     IS_SYNTH FALSE
     NEEDS_WEBVIEW2 FALSE
+    NEEDS_CURL TRUE
     COPY_PLUGIN_AFTER_BUILD TRUE
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-256.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png")
