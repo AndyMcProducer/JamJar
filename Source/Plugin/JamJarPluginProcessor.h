@@ -4,6 +4,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <atomic>
+
 namespace ninjam
 {
 
@@ -29,7 +31,6 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -41,11 +42,13 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    double getTailLengthSeconds() const override;
 
     CompanionEngine& getEngine() noexcept { return engine; }
 
 private:
     CompanionEngine engine { true };
+    std::atomic<double> pluginSampleRate { 0.0 };
     std::vector<const float*> inputPointers;
     std::vector<float*> outputPointers;
 

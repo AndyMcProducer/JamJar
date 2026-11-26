@@ -290,6 +290,11 @@ void CompanionEngine::processPluginAudioBlock (const float* const* inputChannelD
                              outputChannelData, totalNumOutputChannels, numSamples);
 }
 
+int CompanionEngine::getRemotePlayoutQueuedSamples() const noexcept
+{
+    return audio.getStatus().queuedRemotePlayoutSamples;
+}
+
 CompanionEngine::~CompanionEngine()
 {
 #if NINJAM_HAS_OPUS_CODEC

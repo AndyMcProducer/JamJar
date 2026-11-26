@@ -20,6 +20,13 @@ void JamJarPluginAudioProcessor::prepareToPlay (double sampleRate,
                                                 int samplesPerBlock)
 {
     engine.preparePluginAudio (sampleRate, samplesPerBlock);
+    pluginSampleRate.store (sampleRate, std::memory_order_relaxed);
+
+    // The engine adds no delay to the host path: the dry signal is summed
+    // back into the same block and monitor/remote/metronome content is
+    // generated at the current output position. Report zero so the host
+    // does not shift this track when compensating other plugins.
+    setLatencySamples (0);
 
     // Channel counts are only known inside processBlock; start with a sane
     // bound and grow there if a host ever exceeds it.
@@ -30,6 +37,16 @@ void JamJarPluginAudioProcessor::prepareToPlay (double sampleRate,
 void JamJarPluginAudioProcessor::releaseResources()
 {
     engine.releasePluginAudio();
+    pluginSampleRate.store (0.0, std::memory_order_relaxed);
+}
+
+double JamJarPluginAudioProcessor::getTailLengthSeconds() const
+{
+    const auto rate = pluginSampleRate.load (std::memory_order_relaxed);
+    if (rate <= 0.0)
+        return 0.0;
+
+    return static_cast<double> (engine.getRemotePlayoutQueuedSamples()) / rate;
 }
 
 void JamJarPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,

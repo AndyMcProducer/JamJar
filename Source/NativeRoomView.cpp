@@ -1082,6 +1082,8 @@ void NativeRoomView::applyState (const juce::var& state)
         status += "  —  " + error;
     else if (detail.isNotEmpty() && ! joined)
         status += "  —  " + detail;
+    if (audioRunning && ! propBool (audio, "is48kHzCompatible"))
+        status += "  —  audio requires a 48 kHz host/device rate";
     if (statusLabel.getText() != status
         && ! statusLabel.getText().startsWith ("Enter a room"))
         statusLabel.setText (status, juce::dontSendNotification);

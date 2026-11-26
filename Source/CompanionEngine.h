@@ -112,6 +112,10 @@ public:
                                   float* const* outputChannelData,
                                   int totalNumOutputChannels,
                                   int numSamples) noexcept;
+    // Samples of decoded remote audio still sitting in the playout ring.
+    // The plugin reports this as its tail length so hosts keep rendering
+    // queued jam audio instead of cutting it at transport stop.
+    int getRemotePlayoutQueuedSamples() const noexcept;
 
     juce::var dispatch (const juce::var& request);
     juce::var getState();
