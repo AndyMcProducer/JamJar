@@ -64,30 +64,36 @@ void JamJarPluginAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         outputPointers.resize (static_cast<size_t> (numChannels));
     }
 
+    // Snapshot the host's dry signal before anything touches the buffer:
+    // processBlock is in-place and the engine clears its output channels,
+    // which would destroy the input the capture ring, monitor send, and the
+    // dry passthrough below all still need.
+    if (dryBuffer.getNumChannels() < numChannels || dryBuffer.getNumSamples() < numSamples)
+        dryBuffer.setSize (numChannels, numSamples);
+
     for (int channel = 0; channel < numChannels; ++channel)
     {
-        inputPointers[static_cast<size_t> (channel)] = buffer.getReadPointer (channel);
+        dryBuffer.copyFrom (channel, 0, buffer, channel, 0, numSamples);
+        inputPointers[static_cast<size_t> (channel)] = dryBuffer.getReadPointer (channel);
         outputPointers[static_cast<size_t> (channel)] = buffer.getWritePointer (channel);
     }
 
     // The engine clears every output channel and writes monitor/playout/
     // metronome content only, exactly as it does under the standalone device
-    // callback. Capture the host's dry input first so the insert can add it
-    // back after the engine pass without the engine seeing a second buffer.
+    // callback. Its input pointers reference the dry snapshot, so nothing it
+    // writes can corrupt what it reads.
     engine.processPluginAudioBlock (inputPointers.data(), numChannels,
                                     outputPointers.data(), numChannels,
                                     numSamples);
 
     // Dry passthrough: the standalone app has no host mix to preserve, but a
-    // plugin must never swallow the DAW's signal. Channels the engine did not
-    // write (everything beyond the mapped stereo pair, and the dry lanes
-    // themselves) receive the input unchanged.
-    const auto channelsToCopy = juce::jmin (numChannels, 32);
+    // plugin must never swallow the DAW's signal.
+    const auto channelsToCopy = juce::jmin (numChannels, dryBuffer.getNumChannels());
     for (int channel = 0; channel < channelsToCopy; ++channel)
     {
-        const auto* input = buffer.getReadPointer (channel);
+        const auto* dry = dryBuffer.getReadPointer (channel);
         auto* output = buffer.getWritePointer (channel);
-        juce::FloatVectorOperations::add (output, input, numSamples);
+        juce::FloatVectorOperations::add (output, dry, numSamples);
     }
 }
 

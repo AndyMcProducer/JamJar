@@ -51,6 +51,9 @@ private:
     std::atomic<double> pluginSampleRate { 0.0 };
     std::vector<const float*> inputPointers;
     std::vector<float*> outputPointers;
+    // processBlock is in-place: the engine clears the buffer while writing its
+    // own output, so the host's dry signal must be copied aside first.
+    juce::AudioBuffer<float> dryBuffer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (JamJarPluginAudioProcessor)
 };

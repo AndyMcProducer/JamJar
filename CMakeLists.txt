@@ -343,6 +343,34 @@ if (WIN32)
         d3d11 dxgi d3dcompiler)
 endif()
 
+# --- Headless VST3 host smoke test ------------------------------------------
+# Loads the built plugin through JUCE's headless VST3 format and pushes audio
+# through processBlock without needing a DAW or an audio device.
+juce_add_console_app(JamJarPluginHostTest
+    COMPANY_NAME "JamJar"
+    PRODUCT_NAME "JamJarPluginHostTest")
+
+target_sources(JamJarPluginHostTest PRIVATE tools/PluginHostSmokeTest.cpp)
+
+target_compile_definitions(JamJarPluginHostTest
+    PRIVATE
+        JUCE_ASIO=1
+        JUCE_ASIO_USE_EXTERNAL_SDK=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_VST3_HOST_CROSS_PLATFORM_UID=1
+        JUCE_REPORT_APP_USAGE=0)
+
+target_link_libraries(JamJarPluginHostTest
+    PRIVATE
+        juce::juce_audio_basics
+        juce::juce_audio_processors_headless
+        juce::juce_data_structures
+        juce::juce_events
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
 # The UI is deliberately a separately-built web bundle. If it exists at
 # configure time, keep a copy next to the executable for the native resource
 # provider, and stage one unambiguous runnable bundle at dist/JamJar. The
