@@ -154,7 +154,9 @@ target_sources(NINJAMCompanion
         Source/NativeSignalingTransport.h
         Source/NativeSignalingTransport.cpp
         Source/WebViewHost.h
-        Source/WebViewHost.cpp)
+        Source/WebViewHost.cpp
+        Source/NativeRoomView.h
+        Source/NativeRoomView.cpp)
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_sources(NINJAMCompanion
