@@ -257,6 +257,9 @@ private:
     // while realtime RTP peers only decode H.264. Deriving it at bridge start
     // keeps room transitions from carrying a stale codec into a new mode.
     [[nodiscard]] transport::CodecKind effectiveCaptureCodec() const noexcept;
+    // True while this peer owns an active "webcam" hangout stream; the room
+    // then republishes the owner's camera over the realtime RTP path.
+    [[nodiscard]] bool hangoutWebcamStreamOwnedBySelf() const;
     void stopCameraBridge();
     void publishLocalCameraPreview (video::MediaFoundationJpegPreviewFrame&& preview);
     void clearLocalCameraPreview();

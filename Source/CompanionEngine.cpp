@@ -2791,6 +2791,10 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
         case EventKind::playbackChanged:
         {
             applyHangoutEventPayload (event.payloadJson);
+            // A webcam stream toggled mid-room must start the owner's camera
+            // without waiting for the next join or timing event.
+            if (hangoutWebcamStreamOwnedBySelf())
+                (void) ensureJoinedRoomMedia();
             lastNetworkDetail = "Hangout stream state updated.";
             return;
         }
@@ -3261,6 +3265,13 @@ bool CompanionEngine::ensureJoinedRoomMedia()
         if (! startRealtimeMediaWorker())
             return false;
 
+        // A hangout room's webcam stream republishes the owner's camera over
+        // this same realtime path. Enable capture once the server marks the
+        // stream live instead of requiring a manual camera.start; a running
+        // bridge is left alone and the user can still stop capture manually.
+        if (! cameraCaptureEnabled && hangoutWebcamStreamOwnedBySelf())
+            cameraCaptureEnabled = true;
+
         // A camera can be started before a room exists for native preview.
         // Once this room is realtime, replace that local-only bridge with the
         // direct H.264/RTP bridge exactly once. Do not restart a bridge that
@@ -3400,6 +3411,23 @@ transport::CodecKind CompanionEngine::effectiveCaptureCodec() const noexcept
                || ! vp8IntervalCodecAvailable()
         ? transport::CodecKind::h264
         : transport::CodecKind::vp8;
+}
+
+bool CompanionEngine::hangoutWebcamStreamOwnedBySelf() const
+{
+    if (roomKind != "hangout")
+        return false;
+
+    const auto* hangout = roomHangout.getDynamicObject();
+    if (hangout == nullptr
+        || hangout->getProperty ("streamMode").toString() != "webcam")
+        return false;
+
+    const auto active = hangout->getProperty ("streamActive");
+    if (! active.isBool() || ! static_cast<bool> (active))
+        return false;
+
+    return hangout->getProperty ("ownerPeerId").toString() == peerId;
 }
 
 bool CompanionEngine::startCameraPreflight (
