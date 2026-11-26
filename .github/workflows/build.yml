@@ -1,0 +1,138 @@
+name: Build JamJar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install OpenSSL
+        run: choco install openssl -y --no-progress
+
+      - name: Provision JUCE
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git "$env:RUNNER_TEMP\JUCE"
+          "JUCE_DIR=$env:RUNNER_TEMP\JUCE" >> $env:GITHUB_ENV
+
+      - name: Provision libopus
+        shell: pwsh
+        run: |
+          curl.exe -L -o "$env:RUNNER_TEMP\opus.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+          tar -xzf "$env:RUNNER_TEMP\opus.tar.gz" -C $env:RUNNER_TEMP
+          "OPUS_DIR=$env:RUNNER_TEMP\opus-1.5.2" >> $env:GITHUB_ENV
+
+      - name: Provision WebView2 SDK package
+        shell: pwsh
+        run: |
+          $pkg = "$env:USERPROFILE\.nuget\packages\microsoft.web.webview2\1.0.3595.46"
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          curl.exe -L -o "$env:RUNNER_TEMP\webview2.nupkg" https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.3595.46
+          tar -xf "$env:RUNNER_TEMP\webview2.nupkg" -C $pkg
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          -DNINJAM_JUCE_DIR="$env:JUCE_DIR"
+          -DNINJAM_OPUS_DIR="$env:OPUS_DIR"
+
+      - name: Build
+        run: cmake --build build --config Release --target NINJAMCompanion
+
+      - name: Stage portable bundle
+        shell: pwsh
+        run: |
+          $out = "dist/JamJar-portable"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "build/NINJAMCompanion_artefacts/Release/JamJar.exe" $out
+          Copy-Item "build/NINJAMCompanion_artefacts/Release/web" $out -Recurse -Force
+          Copy-Item "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll" $out
+          Copy-Item "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll" $out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-windows-x64
+          path: dist/JamJar-portable/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          brew install openssl@3 ninja pkg-config
+
+      - name: Provision JUCE
+        run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+
+      - name: Provision libopus
+        run: |
+          curl -L -o "$RUNNER_TEMP/opus.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+          tar -xzf "$RUNNER_TEMP/opus.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DNINJAM_JUCE_DIR="$RUNNER_TEMP/JUCE"
+          -DNINJAM_OPUS_DIR="$RUNNER_TEMP/opus-1.5.2"
+          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+
+      - name: Build
+        run: cmake --build build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-macos-arm64
+          path: build/NINJAMCompanion_artefacts/Release/JamJar.app
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libasound2-dev libfreetype6-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libxkbcommon-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libssl-dev libglu1-mesa-dev
+
+      - name: Provision JUCE
+        run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
+
+      - name: Provision libopus
+        run: |
+          curl -L -o "$RUNNER_TEMP/opus.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+          tar -xzf "$RUNNER_TEMP/opus.tar.gz" -C "$RUNNER_TEMP"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DNINJAM_JUCE_DIR="$RUNNER_TEMP/JUCE"
+          -DNINJAM_OPUS_DIR="$RUNNER_TEMP/opus-1.5.2"
+          -DOPENSSL_ROOT_DIR=/usr
+
+      - name: Build
+        run: cmake --build build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-linux-x64
+          path: build/NINJAMCompanion_artefacts/Release/JamJar
