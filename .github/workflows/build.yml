@@ -30,6 +30,24 @@ jobs:
           tar -xzf "$env:RUNNER_TEMP\opus.tar.gz" -C $env:RUNNER_TEMP
           "OPUS_DIR=$env:RUNNER_TEMP\opus-1.5.2" >> $env:GITHUB_ENV
 
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-libvpx-${{ runner.os }}-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-libvpx-${{ runner.os }}-x64-windows-
+
+      - name: Provision libvpx (vcpkg)
+        shell: pwsh
+        run: |
+          $vcpkgRoot = "C:\vcpkg"
+          if (-not (Test-Path "$vcpkgRoot\vcpkg.exe")) {
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot
+            & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+          }
+          & "$vcpkgRoot\vcpkg.exe" install libvpx:x64-windows
+          "NINJAM_VPX_DIR=$vcpkgRoot\installed\x64-windows" >> $env:GITHUB_ENV
+
       - name: Provision WebView2 SDK package
         shell: pwsh
         run: |
@@ -43,6 +61,7 @@ jobs:
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
           -DNINJAM_JUCE_DIR="$env:JUCE_DIR"
           -DNINJAM_OPUS_DIR="$env:OPUS_DIR"
+          -DNINJAM_VPX_DIR="$env:NINJAM_VPX_DIR"
 
       - name: Build
         run: cmake --build build --config Release --target NINJAMCompanion
@@ -83,11 +102,28 @@ jobs:
           curl -L -o "$RUNNER_TEMP/opus.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
           tar -xzf "$RUNNER_TEMP/opus.tar.gz" -C "$RUNNER_TEMP"
 
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ~/vcpkg/installed
+          key: vcpkg-libvpx-${{ runner.os }}-arm64-osx-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-libvpx-${{ runner.os }}-arm64-osx-
+
+      - name: Provision libvpx (vcpkg)
+        run: |
+          if [ ! -x "$HOME/vcpkg/vcpkg" ]; then
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
+            "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+          "$HOME/vcpkg/vcpkg" install libvpx:arm64-osx
+          echo "NINJAM_VPX_DIR=$HOME/vcpkg/installed/arm64-osx" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DNINJAM_JUCE_DIR="$RUNNER_TEMP/JUCE"
           -DNINJAM_OPUS_DIR="$RUNNER_TEMP/opus-1.5.2"
+          -DNINJAM_VPX_DIR="$NINJAM_VPX_DIR"
           -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 
       - name: Build
@@ -124,11 +160,28 @@ jobs:
           curl -L -o "$RUNNER_TEMP/opus.tar.gz" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
           tar -xzf "$RUNNER_TEMP/opus.tar.gz" -C "$RUNNER_TEMP"
 
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ~/vcpkg/installed
+          key: vcpkg-libvpx-${{ runner.os }}-x64-linux-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-libvpx-${{ runner.os }}-x64-linux-
+
+      - name: Provision libvpx (vcpkg)
+        run: |
+          if [ ! -x "$HOME/vcpkg/vcpkg" ]; then
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
+            "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+          "$HOME/vcpkg/vcpkg" install libvpx:x64-linux
+          echo "NINJAM_VPX_DIR=$HOME/vcpkg/installed/x64-linux" >> "$GITHUB_ENV"
+
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DNINJAM_JUCE_DIR="$RUNNER_TEMP/JUCE"
           -DNINJAM_OPUS_DIR="$RUNNER_TEMP/opus-1.5.2"
+          -DNINJAM_VPX_DIR="$NINJAM_VPX_DIR"
           -DOPENSSL_ROOT_DIR=/usr
 
       - name: Build
