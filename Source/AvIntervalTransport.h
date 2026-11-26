@@ -36,7 +36,8 @@ enum class CodecKind : std::uint8_t
     opus = 1,
     h264 = 2,
     vp9 = 3,
-    av1 = 4
+    av1 = 4,
+    vp8 = 5
 };
 
 // A manifest is delivered before its fragments. It deliberately repeats the

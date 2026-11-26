@@ -81,7 +81,8 @@ enum class WirePacketKind : std::uint8_t
     return (manifest.stream == transport::StreamKind::audio
             && manifest.codec == transport::CodecKind::opus)
         || (manifest.stream == transport::StreamKind::video
-            && manifest.codec == transport::CodecKind::h264);
+            && (manifest.codec == transport::CodecKind::h264
+                || manifest.codec == transport::CodecKind::vp8));
 }
 
 [[nodiscard]] IntervalReceiveResult rejectedResult (
@@ -303,7 +304,8 @@ IntervalReceiveResult IntervalReceivePipeline::decodeCompleted (
         return decodeAudio (completed);
 
     if (completed.manifest.stream == transport::StreamKind::video
-        && completed.manifest.codec == transport::CodecKind::h264)
+        && (completed.manifest.codec == transport::CodecKind::h264
+            || completed.manifest.codec == transport::CodecKind::vp8))
         return decodeVideo (std::move (completed));
 
     return rejectedResult (IntervalReceiveError::unsupportedStreamCodec,

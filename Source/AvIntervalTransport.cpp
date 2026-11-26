@@ -123,6 +123,7 @@ void writeI64 (std::span<std::uint8_t> wire, std::size_t offset, std::int64_t va
 
         case StreamKind::video:
             return codec == CodecKind::h264
+                || codec == CodecKind::vp8
                 || codec == CodecKind::vp9
                 || codec == CodecKind::av1;
     }

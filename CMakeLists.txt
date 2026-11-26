@@ -16,6 +16,8 @@ set(NINJAM_LIBDATACHANNEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libdatach
     CACHE PATH "Path to a libdatachannel source tree")
 set(NINJAM_OPUS_DIR "C:/SDKs/opus-1.5.2"
     CACHE PATH "Path to the official libopus source tree")
+set(NINJAM_VPX_DIR "" CACHE PATH
+    "Path to a libvpx install root (include/vpx + lib). Empty disables VP8 interval video.")
 
 if (NOT EXISTS "${NINJAM_JUCE_DIR}/CMakeLists.txt")
     message(FATAL_ERROR "JUCE was not found at '${NINJAM_JUCE_DIR}'. Set NINJAM_JUCE_DIR to a JUCE 8 source tree.")
@@ -121,6 +123,26 @@ if (NINJAM_ENABLE_OPUS_CODEC)
     endif()
 endif()
 
+# libvpx is optional: interval VP8 video stays disabled until a platform
+# libvpx install is supplied. The codec wrapper compiles either way and
+# reports notCompiled when NINJAM_HAS_VPX is off.
+set(NINJAM_HAS_VPX OFF)
+set(NINJAM_VPX_INCLUDE_DIR "")
+set(NINJAM_VPX_LIBRARY "")
+if (NINJAM_VPX_DIR AND EXISTS "${NINJAM_VPX_DIR}/include/vpx/vpx_encoder.h")
+    set(NINJAM_VPX_INCLUDE_DIR "${NINJAM_VPX_DIR}/include")
+    if (WIN32 AND EXISTS "${NINJAM_VPX_DIR}/lib/vpx.lib")
+        set(NINJAM_VPX_LIBRARY "${NINJAM_VPX_DIR}/lib/vpx.lib")
+    elseif (EXISTS "${NINJAM_VPX_DIR}/lib/libvpx.a")
+        set(NINJAM_VPX_LIBRARY "${NINJAM_VPX_DIR}/lib/libvpx.a")
+    endif()
+    if (NINJAM_VPX_LIBRARY)
+        set(NINJAM_HAS_VPX ON)
+    else()
+        message(WARNING "NINJAM_VPX_DIR was set but no usable vpx library was found; VP8 interval video stays disabled.")
+    endif()
+endif()
+
 juce_add_gui_app(NINJAMCompanion
     COMPANY_NAME "JamJar"
     PRODUCT_NAME "JamJar"
@@ -169,7 +191,9 @@ set(NINJAM_SHARED_OPUS_SOURCES
     Source/CameraIntervalBridge.h
     Source/CameraIntervalBridge.cpp
     Source/RemoteVideoPresenter.h
-    Source/RemoteVideoPresenter.cpp)
+    Source/RemoteVideoPresenter.cpp
+    Source/Vp8IntervalCodec.h
+    Source/Vp8IntervalCodec.cpp)
 
 target_sources(NINJAMCompanion
     PRIVATE
@@ -194,7 +218,8 @@ target_compile_definitions(NINJAMCompanion
         JUCE_REPORT_APP_USAGE=0
         NINJAM_WEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/web"
         NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
-        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>)
+        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
+        NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(NINJAMCompanion
     PRIVATE
@@ -217,6 +242,11 @@ endif()
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_link_libraries(NINJAMCompanion PRIVATE Opus::opus)
+endif()
+
+if (NINJAM_HAS_VPX)
+    target_include_directories(NINJAMCompanion PRIVATE "${NINJAM_VPX_INCLUDE_DIR}")
+    target_link_libraries(NINJAMCompanion PRIVATE "${NINJAM_VPX_LIBRARY}")
 endif()
 
 if (WIN32)
@@ -264,7 +294,8 @@ target_compile_definitions(JamJarPlugin
         JUCE_IGNORE_VST3_MISMATCHED_PARAMETER_ID_WARNING=1
         JUCE_REPORT_APP_USAGE=0
         NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
-        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>)
+        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
+        NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(JamJarPlugin
     PRIVATE
@@ -283,6 +314,11 @@ endif()
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_link_libraries(JamJarPlugin PRIVATE Opus::opus)
+endif()
+
+if (NINJAM_HAS_VPX)
+    target_include_directories(JamJarPlugin PRIVATE "${NINJAM_VPX_INCLUDE_DIR}")
+    target_link_libraries(JamJarPlugin PRIVATE "${NINJAM_VPX_LIBRARY}")
 endif()
 
 if (WIN32)

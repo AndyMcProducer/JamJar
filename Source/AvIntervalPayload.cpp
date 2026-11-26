@@ -163,8 +163,9 @@ bool validateVideoManifest (const IntervalStreamManifest& manifest, std::string*
     if (!validateManifest (manifest, reason))
         return false;
 
-    if (manifest.stream != StreamKind::video || manifest.codec != CodecKind::h264)
-        return fail (reason, "The inner video payload requires an H.264 video manifest.");
+    if (manifest.stream != StreamKind::video
+        || (manifest.codec != CodecKind::h264 && manifest.codec != CodecKind::vp8))
+        return fail (reason, "The inner video payload requires an H.264 or VP8 video manifest.");
 
     if (manifest.av.videoFrameCount == 0
         || manifest.av.videoCaptureStartRoomPtsMicros < manifest.av.intervalStartRoomMicros
