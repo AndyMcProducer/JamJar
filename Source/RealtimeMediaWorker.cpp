@@ -14,9 +14,12 @@ namespace
 {
 
 constexpr auto workerSleep = std::chrono::milliseconds (2);
-constexpr auto mixWindowMicros = std::int64_t { 10'000 };
+// A peer whose last packet arrived within this window contributes its most
+// recent frame while its queue is empty, hiding single-frame dropouts.
+constexpr auto concealmentWindowMicros = std::int64_t { 200'000 };
 constexpr int maximumCaptureDrainsPerIteration = 8;
 constexpr int maximumInboundPacketsPerIteration = 64;
+constexpr int maximumMixFramesPerIteration = 8;
 
 [[nodiscard]] std::int64_t monotonicNowMicros() noexcept
 {
@@ -71,11 +74,10 @@ bool RealtimeMediaWorker::configure (RealtimeMediaWorkerSettings requested,
 
     settings = std::move (requested);
     decoders.clear();
+    peerAudio.clear();
     capturedFrames = 0;
     captureFrameSequence = 0;
     captureSequenceValid = false;
-    pendingMix.clear();
-    nextMixReleaseMicros = 0;
     captureFormatAccepted.store (false, std::memory_order_release);
     configured.store (true, std::memory_order_release);
     setError ({});
@@ -121,7 +123,7 @@ void RealtimeMediaWorker::stop()
 
     std::scoped_lock lock (inboundMutex);
     inboundPackets.clear();
-    pendingMix.clear();
+    peerAudio.clear();
     decoders.clear();
 }
 
@@ -321,49 +323,110 @@ void RealtimeMediaWorker::processInboundPackets()
         }
 
         decodedPackets.fetch_add (1, std::memory_order_relaxed);
-        pendingMix.push_back (std::move (decoded));
-        if (nextMixReleaseMicros == 0)
-            nextMixReleaseMicros = monotonicNowMicros() + mixWindowMicros;
+
+        auto& queue = peerAudio[inbound.peerId];
+        queue.lastFrame = decoded.interleaved;
+        queue.hasLastFrame = true;
+        queue.lastArrivalMicros = monotonicNowMicros();
+        if (queue.frames.size() >= PeerAudioQueue::maximumBufferedFrames)
+        {
+            queue.frames.pop_front();
+            droppedOutputFrames.fetch_add (opusSamplesPerFrame, std::memory_order_relaxed);
+        }
+        queue.frames.push_back (decoded.interleaved);
     }
 }
 
 void RealtimeMediaWorker::releaseMixedRemoteAudio (const bool force)
 {
-    if (pendingMix.empty() || settings.audioEngine == nullptr)
+    if (settings.audioEngine == nullptr)
         return;
-    if (! force && monotonicNowMicros() < nextMixReleaseMicros)
+
+    // The remote path is fixed 48 kHz PCM. Queueing it into a device running
+    // at any other rate would pitch-shift and time-stretch the jam audio, so
+    // hold the playout ring empty until the capture side reports 48 kHz.
+    if (! captureFormatAccepted.load (std::memory_order_acquire))
+        return;
+
+    const auto queued = static_cast<int> (settings.audioEngine->getStatus()
+                                              .queuedRemotePlayoutSamples);
+    const auto deficit = force ? maximumMixFramesPerIteration
+                               : targetQueuedPlayoutSamples - queued;
+    const auto framesToQueue = juce::jmin (maximumMixFramesPerIteration,
+                                           juce::jmax (0, deficit)
+                                               / static_cast<int> (opusSamplesPerFrame));
+    for (int index = 0; index < framesToQueue; ++index)
+        mixOneOutputFrame();
+}
+
+void RealtimeMediaWorker::mixOneOutputFrame()
+{
+    if (settings.audioEngine == nullptr)
         return;
 
     std::array<float, opusSamplesPerFrame> left {};
     std::array<float, opusSamplesPerFrame> right {};
+
+    // Every peer contributes at most one 20 ms frame per output slot, in
+    // arrival order. Peers with an empty queue but a recent packet repeat
+    // their last frame (cheap concealment); peers silent beyond the
+    // concealment window contribute silence.
+    const auto nowMicros = monotonicNowMicros();
     const auto mixGains = settings.peerMixGains ? settings.peerMixGains()
                                               : std::unordered_map<std::string, float> {};
-    const auto gain = 1.0f / static_cast<float> (pendingMix.size());
-    for (const auto& source : pendingMix)
+
+    int contributors = 0;
+    for (auto& [peerId, queue] : peerAudio)
     {
-        const auto mixIterator = mixGains.find (source.peerId);
+        const std::array<float, opusSamplesPerFrame * 2>* source = nullptr;
+        std::array<float, opusSamplesPerFrame * 2> concealed {};
+
+        if (! queue.frames.empty())
+        {
+            source = &queue.frames.front();
+            queue.frames.pop_front();
+        }
+        else if (queue.hasLastFrame
+                 && nowMicros - queue.lastArrivalMicros <= concealmentWindowMicros)
+        {
+            concealed = queue.lastFrame;
+            source = &concealed;
+        }
+
+        if (source == nullptr)
+            continue;
+
+        const auto mixIterator = mixGains.find (peerId);
         const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
-        const auto effectiveGain = gain * std::clamp (sourceGain, 0.0f, 2.0f);
+        const auto effectiveGain = std::clamp (sourceGain, 0.0f, 2.0f);
+        ++contributors;
         for (std::size_t frame = 0; frame < opusSamplesPerFrame; ++frame)
         {
-            left[frame] += source.interleaved[frame * 2] * effectiveGain;
-            right[frame] += source.interleaved[frame * 2 + 1] * effectiveGain;
+            left[frame] += (*source)[frame * 2] * effectiveGain;
+            right[frame] += (*source)[frame * 2 + 1] * effectiveGain;
+        }
+    }
+
+    if (contributors > 1)
+    {
+        const auto scale = 1.0f / static_cast<float> (contributors);
+        for (std::size_t frame = 0; frame < opusSamplesPerFrame; ++frame)
+        {
+            left[frame] *= scale;
+            right[frame] *= scale;
         }
     }
 
     const std::array<const float*, 2> planar { left.data(), right.data() };
-    const auto queued = settings.audioEngine->queueRemotePlayout (planar.data(), 2,
-                                                                    static_cast<int> (opusSamplesPerFrame));
-    if (queued.samplesQueued == static_cast<int> (opusSamplesPerFrame))
+    const auto result = settings.audioEngine->queueRemotePlayout (
+        planar.data(), 2, static_cast<int> (opusSamplesPerFrame));
+    if (result.samplesQueued == static_cast<int> (opusSamplesPerFrame))
         queuedOutputFrames.fetch_add (opusSamplesPerFrame, std::memory_order_relaxed);
     else
     {
         droppedOutputFrames.fetch_add (opusSamplesPerFrame, std::memory_order_relaxed);
         settings.audioEngine->clearRemotePlayout();
     }
-
-    pendingMix.clear();
-    nextMixReleaseMicros = 0;
 }
 
 void RealtimeMediaWorker::setError (std::string detail)

@@ -63,12 +63,22 @@ public:
 
         // The native JUCE room view is the primary UI on every platform; the
         // bundled WebView page remains available behind a toggle for
-        // comparison and fallback while the native surface matures.
-        nativeView.setBounds (getLocalBounds());
-        addAndMakeVisible (nativeView);
-        browser.setVisible (false);
+        // comparison and fallback while the native surface matures. Passing
+        // --web on the command line starts in the web UI directly, which the
+        // CDP-based test drivers rely on.
+        const auto parameters = juce::JUCEApplication::getInstance() != nullptr
+            ? juce::JUCEApplication::getInstance()->getCommandLineParameters()
+            : juce::StringArray {};
+        const auto startWithWeb = parameters.contains ("--web");
 
-        uiToggle.setButtonText ("Web UI");
+        addChildComponent (nativeView);
+        addChildComponent (browser);
+        nativeView.setBounds (getLocalBounds());
+        nativeView.setVisible (! startWithWeb);
+        browser.setBounds (getLocalBounds());
+        browser.setVisible (startWithWeb);
+
+        uiToggle.setButtonText (startWithWeb ? "Native UI" : "Web UI");
         uiToggle.setTooltip ("Switch between the native JUCE interface and the bundled web page");
         uiToggle.onClick = [this]
         {

@@ -92,10 +92,22 @@ private:
         std::array<float, opusSamplesPerFrame * 2> interleaved {};
     };
 
+    // Per-peer decoded-frame FIFO. Frames leave in capture order, so a peer's
+    // audio stays gapless regardless of how network jitter groups arrivals.
+    struct PeerAudioQueue
+    {
+        static constexpr std::size_t maximumBufferedFrames = 50; // ~1 s at 20 ms
+        std::deque<std::array<float, opusSamplesPerFrame * 2>> frames;
+        std::array<float, opusSamplesPerFrame * 2> lastFrame {};
+        bool hasLastFrame = false;
+        std::int64_t lastArrivalMicros = 0;
+    };
+
     void workerLoop();
     void drainLocalCapture();
     void processInboundPackets();
     void releaseMixedRemoteAudio (bool force = false);
+    void mixOneOutputFrame();
     void setError (std::string detail);
     [[nodiscard]] static std::int64_t samplesToMicros (std::uint64_t samples) noexcept;
 
@@ -127,8 +139,11 @@ private:
     std::size_t capturedFrames = 0;
     std::uint64_t captureFrameSequence = 0;
     bool captureSequenceValid = false;
-    std::vector<PendingSourceFrame> pendingMix;
-    std::int64_t nextMixReleaseMicros = 0;
+    std::unordered_map<std::string, PeerAudioQueue> peerAudio;
+    // Jitter-buffer depth target in 48 kHz output samples (~100 ms). The
+    // worker only queues another 20 ms mix frame while the playout ring
+    // sits below this, so network jitter is absorbed before the device.
+    static constexpr int targetQueuedPlayoutSamples = 4'800;
 };
 
 } // namespace ninjam::media
