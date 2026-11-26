@@ -322,6 +322,14 @@ if (NINJAM_HAS_VPX)
     target_link_libraries(JamJarPlugin PRIVATE "${NINJAM_VPX_LIBRARY}")
 endif()
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # juce_gui_extra is part of the plugin shared code, and its Linux sources
+    # include GTK/WebKit headers even though the JamJar editor never creates a
+    # browser. JUCE loads those libraries dynamically at runtime, so the
+    # NOLINK pkg-config target (headers only) is sufficient.
+    target_link_libraries(JamJarPlugin PRIVATE juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)
+endif()
+
 if (WIN32)
     target_link_libraries(JamJarPlugin PRIVATE
         mf mfplat mfreadwrite mfuuid ole32 windowscodecs
