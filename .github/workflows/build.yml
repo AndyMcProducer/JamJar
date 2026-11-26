@@ -42,8 +42,17 @@ jobs:
         run: |
           $vcpkgRoot = "C:\vcpkg"
           if (-not (Test-Path "$vcpkgRoot\vcpkg.exe")) {
+            # The cache restores installed/ into $vcpkgRoot, so the directory
+            # can exist without the vcpkg tool. Stash installed/, clone,
+            # then put it back so `vcpkg install` sees the packages as done.
+            $stash = "$env:RUNNER_TEMP\vcpkg-installed"
+            if (Test-Path $vcpkgRoot) {
+              if (Test-Path "$vcpkgRoot\installed") { Move-Item "$vcpkgRoot\installed" $stash }
+              Remove-Item $vcpkgRoot -Recurse -Force
+            }
             git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot
             & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+            if (Test-Path $stash) { Move-Item $stash "$vcpkgRoot\installed" }
           }
           & "$vcpkgRoot\vcpkg.exe" install libvpx:x64-windows
           "NINJAM_VPX_DIR=$vcpkgRoot\installed\x64-windows" >> $env:GITHUB_ENV
@@ -112,8 +121,19 @@ jobs:
       - name: Provision libvpx (vcpkg)
         run: |
           if [ ! -x "$HOME/vcpkg/vcpkg" ]; then
+            # The cache restores installed/ into ~/vcpkg, so the directory can
+            # exist without the vcpkg tool. Stash installed/, clone, restore.
+            if [ -d "$HOME/vcpkg" ]; then
+              if [ -d "$HOME/vcpkg/installed" ]; then
+                mv "$HOME/vcpkg/installed" "$RUNNER_TEMP/vcpkg-installed"
+              fi
+              rm -rf "$HOME/vcpkg"
+            fi
             git clone --depth 1 https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
             "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+            if [ -d "$RUNNER_TEMP/vcpkg-installed" ]; then
+              mv "$RUNNER_TEMP/vcpkg-installed" "$HOME/vcpkg/installed"
+            fi
           fi
           "$HOME/vcpkg/vcpkg" install libvpx:arm64-osx
           echo "NINJAM_VPX_DIR=$HOME/vcpkg/installed/arm64-osx" >> "$GITHUB_ENV"
@@ -170,8 +190,19 @@ jobs:
       - name: Provision libvpx (vcpkg)
         run: |
           if [ ! -x "$HOME/vcpkg/vcpkg" ]; then
+            # The cache restores installed/ into ~/vcpkg, so the directory can
+            # exist without the vcpkg tool. Stash installed/, clone, restore.
+            if [ -d "$HOME/vcpkg" ]; then
+              if [ -d "$HOME/vcpkg/installed" ]; then
+                mv "$HOME/vcpkg/installed" "$RUNNER_TEMP/vcpkg-installed"
+              fi
+              rm -rf "$HOME/vcpkg"
+            fi
             git clone --depth 1 https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
             "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+            if [ -d "$RUNNER_TEMP/vcpkg-installed" ]; then
+              mv "$RUNNER_TEMP/vcpkg-installed" "$HOME/vcpkg/installed"
+            fi
           fi
           "$HOME/vcpkg/vcpkg" install libvpx:x64-linux
           echo "NINJAM_VPX_DIR=$HOME/vcpkg/installed/x64-linux" >> "$GITHUB_ENV"
