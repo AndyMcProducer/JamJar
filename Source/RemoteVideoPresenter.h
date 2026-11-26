@@ -4,12 +4,14 @@
 #include "MediaFoundationVideo.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -254,11 +256,52 @@ public:
 private:
     struct DecoderState;
 
+    // Decode work is deliberately kept off the caller's thread: submit() runs
+    // on the engine message thread for every inbound RTP access unit, and a
+    // synchronous Media Foundation decode plus NV12->BGR->JPEG conversion per
+    // frame saturates that thread badly enough to starve command dispatch.
+    // Access units are queued here and a single worker owns every decoder, so
+    // the MFT owner-thread constraint still holds.
+    struct PendingAccessUnit
+    {
+        std::string peerId;
+        std::vector<std::uint8_t> bytes;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t frameRate = 0;
+        std::int64_t timestampMicros = 0;
+        bool keyFrame = false;
+    };
+
+    enum class WorkItemKind : std::uint8_t
+    {
+        accessUnit,
+        clearAll,
+        removePeer,
+    };
+
+    struct WorkItem
+    {
+        WorkItemKind kind = WorkItemKind::accessUnit;
+        std::string peerId;
+        PendingAccessUnit accessUnit;
+    };
+
+    void workerLoop() noexcept;
+    void processAccessUnit (const PendingAccessUnit& item);
+    bool enqueueWorkItem (WorkItem&& item);
+
     mutable std::mutex mutex;
     std::unordered_map<std::string, std::unique_ptr<DecoderState>> decoders;
     std::unordered_map<std::string, std::shared_ptr<const RealtimeVideoSnapshot>> latestSnapshots;
     std::shared_ptr<const RealtimeVideoSnapshot> latestSnapshot;
     std::uint64_t nextGeneration = 0;
+
+    std::mutex queueMutex;
+    std::condition_variable queueCv;
+    std::deque<WorkItem> queue;
+    bool stopping = false;
+    std::thread workerThread;
     std::atomic<std::uint64_t> submittedAccessUnits { 0 };
     std::atomic<std::uint64_t> decodedOutputFrames { 0 };
     std::atomic<std::uint64_t> publishedSnapshots { 0 };
