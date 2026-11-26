@@ -37,7 +37,9 @@ private:
     juce::var dispatchCommand (const char* method, const juce::var& payload = {});
     juce::var peerMixState (const juce::String& peerId) const;
     void joinOrLeave();
-    void joinListedRoom (const juce::String& roomIdText);
+    void joinListedRoom (const juce::String& roomIdText,
+                         const juce::String& kind,
+                         const juce::String& mode);
     void sendChat();
     void dispatchDeviceSelect();
 
@@ -61,6 +63,7 @@ private:
     juce::TextEditor roomId;
     juce::ToggleButton intervalModeButton { "Interval" };
     juce::ToggleButton realtimeModeButton { "Realtime" };
+    juce::ToggleButton hangoutButton { "Hangout" };
     juce::ToggleButton listedButton { "Public" };
     juce::TextButton joinButton { "Join" };
     juce::Label statusLabel;
@@ -104,6 +107,7 @@ private:
     juce::StringArray cameraIds;
     bool audioRunning = false;
     bool cameraRunning = false;
+    bool audioTypeHasSeparateIO = true;
     int frameTick = 0;
     std::uint64_t localPreviewGeneration = 0;
 

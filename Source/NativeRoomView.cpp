@@ -472,16 +472,18 @@ public:
         auto r = juce::Rectangle<int> (8, 4, width - 16, height - 8);
         g.setColour (textColour);
         g.setFont (uiFont (13.0f, true));
-        g.drawText (propString (room, "roomId").isNotEmpty()
-                        ? propString (room, "roomId")
-                        : propString (room, "room"),
-                    r.removeFromTop (18), juce::Justification::centredLeft, 1);
+        auto roomName = propString (room, "roomId");
+        if (roomName.isEmpty()) roomName = propString (room, "room");
+        if (roomName.isEmpty()) roomName = propString (room, "id");
+        if (roomName.isEmpty()) roomName = propString (room, "name");
+        g.drawText (roomName, r.removeFromTop (18), juce::Justification::centredLeft, 1);
 
         g.setFont (uiFont (10.0f));
         g.setColour (mutedColour);
         juce::String detail = propString (room, "kind") + juce::String (juce::CharPointer_UTF8 ("  ·  "))
                             + propString (room, "mode");
-        const auto peers = propNumber (room, "peerCount", -1.0);
+        const auto peers = propNumber (room, "peerCount",
+                                       propNumber (room, "peers", -1.0));
         if (peers >= 0.0)
             detail += juce::String (juce::CharPointer_UTF8 ("  ·  ")) + juce::String (static_cast<int> (peers)) + " peer"
                     + (peers == 1.0 ? "" : "s");
@@ -501,8 +503,9 @@ public:
         auto id = propString (room, "roomId");
         if (id.isEmpty()) id = propString (room, "room");
         if (id.isEmpty()) id = propString (room, "id");
+        if (id.isEmpty()) id = propString (room, "name");
         if (id.isEmpty()) return;
-        view.joinListedRoom (id);
+        view.joinListedRoom (id, propString (room, "kind"), propString (room, "mode"));
     }
 
     juce::Array<juce::var> rooms;
@@ -585,6 +588,17 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         realtimeModeButton.setToggleState (true, juce::dontSendNotification);
         intervalModeButton.setToggleState (false, juce::dontSendNotification);
     };
+    hangoutButton.setClickingTogglesState (true);
+    hangoutButton.setTooltip ("Hangout rooms always run realtime with a shared stream stage");
+    hangoutButton.onClick = [this]
+    {
+        if (hangoutButton.getToggleState())
+        {
+            // The signalling service pairs hangout rooms with realtime mode.
+            realtimeModeButton.setToggleState (true, juce::dontSendNotification);
+            intervalModeButton.setToggleState (false, juce::dontSendNotification);
+        }
+    };
     listedButton.setClickingTogglesState (true);
     listedButton.setToggleState (true, juce::dontSendNotification);
     listedButton.setTooltip ("List this room in the public directory");
@@ -599,6 +613,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                      static_cast<juce::Component*> (&roomId),
                      static_cast<juce::Component*> (&intervalModeButton),
                      static_cast<juce::Component*> (&realtimeModeButton),
+                     static_cast<juce::Component*> (&hangoutButton),
                      static_cast<juce::Component*> (&listedButton),
                      static_cast<juce::Component*> (&joinButton),
                      static_cast<juce::Component*> (&statusLabel) })
@@ -803,14 +818,17 @@ void NativeRoomView::joinOrLeave()
         return;
     }
 
-    const auto mode = realtimeModeButton.getToggleState() ? "realtime" : "interval";
+    const auto isHangout = hangoutButton.getToggleState();
+    const auto mode = (isHangout || realtimeModeButton.getToggleState())
+                          ? "realtime"
+                          : "interval";
     auto payload = makeVarObject (
         { { "roomId", id },
           { "displayName", profileName.getText().trim().isNotEmpty()
                               ? profileName.getText().trim()
                               : juce::String ("JamJar musician") },
           { "mode", mode },
-          { "kind", "jam" },
+          { "kind", isHangout ? "hangout" : "jam" },
           { "listed", listedButton.getToggleState() } });
 
     const auto country = countryCodeFromLabel (profileCountry.getText());
@@ -823,9 +841,20 @@ void NativeRoomView::joinOrLeave()
     dispatchCommand ("room.join", payload);
 }
 
-void NativeRoomView::joinListedRoom (const juce::String& id)
+void NativeRoomView::joinListedRoom (const juce::String& id,
+                                     const juce::String& kind,
+                                     const juce::String& mode)
 {
     roomId.setText (id, juce::dontSendNotification);
+
+    // Mirror the directory entry's signal path so the join payload matches
+    // what the room was advertised as (hangout rooms force realtime).
+    const auto isHangout = kind == "hangout";
+    hangoutButton.setToggleState (isHangout, juce::dontSendNotification);
+    const auto wantRealtime = isHangout || mode == "realtime";
+    realtimeModeButton.setToggleState (wantRealtime, juce::dontSendNotification);
+    intervalModeButton.setToggleState (! wantRealtime, juce::dontSendNotification);
+
     joinOrLeave();
 }
 
@@ -883,8 +912,26 @@ void NativeRoomView::fetchPublicRooms()
         if (error.isEmpty())
         {
             const auto parsed = juce::JSON::parse (body);
-            const auto* root = parsed.getDynamicObject();
-            const auto* list = root != nullptr ? root->getProperty ("rooms").getArray() : nullptr;
+            // The directory endpoint has shipped several envelope shapes;
+            // accept the same ones the web page does.
+            juce::var listVar;
+            if (const auto* root = parsed.getDynamicObject())
+            {
+                for (const char* key : { "rooms", "data", "items" })
+                {
+                    listVar = root->getProperty (key);
+                    if (! listVar.isVoid() && ! listVar.isUndefined()
+                        && listVar.getArray() != nullptr)
+                        break;
+                    listVar = juce::var {};
+                }
+            }
+            else if (parsed.isArray())
+            {
+                listVar = parsed;
+            }
+
+            const auto* list = listVar.getArray();
             if (list == nullptr)
                 error = "Directory returned an unexpected payload.";
             else
@@ -936,6 +983,11 @@ void NativeRoomView::repopulateAudioDevices()
         const auto name = type->getProperty ("name").toString();
         if (name == selectedType || selectedType.isEmpty())
         {
+            audioTypeHasSeparateIO = type->getProperty ("separateInputsAndOutputs")
+                                         .isBool()
+                                     ? static_cast<bool> (
+                                           type->getProperty ("separateInputsAndOutputs"))
+                                     : true;
             if (const auto* inputs = type->getProperty ("inputs").getArray())
                 for (const auto& input : *inputs)
                     audioInputBox.addItem (input.toString(), audioInputBox.getNumItems() + 1);
@@ -950,10 +1002,23 @@ void NativeRoomView::repopulateAudioDevices()
 void NativeRoomView::dispatchDeviceSelect()
 {
     const auto type = audioTypeBox.getText();
-    const auto input = audioInputBox.getText();
-    const auto output = audioOutputBox.getText();
+    auto input = audioInputBox.getText();
+    auto output = audioOutputBox.getText();
     if (type.isEmpty())
         return;
+
+    // Drivers without separate input/output endpoints (e.g. ASIO) require
+    // both names to identify the same device. Each combo fires its own
+    // change event, so mirror whichever side the user just picked instead of
+    // sending a mismatched pair the engine must reject.
+    if (! audioTypeHasSeparateIO)
+    {
+        if (input.isNotEmpty())
+            output = input;
+        else if (output.isNotEmpty())
+            input = output;
+    }
+
     dispatchCommand ("device.select",
                      makeVarObject ({ { "type", type },
                                       { "input", input },
@@ -1334,6 +1399,7 @@ void NativeRoomView::resized()
         place (roomId, 110);
         place (intervalModeButton, 74);
         place (realtimeModeButton, 78);
+        place (hangoutButton, 70);
         place (listedButton, 62);
         place (joinButton, 56);
         statusLabel.setBounds (x + 8, top.getY(),
@@ -1377,6 +1443,9 @@ void NativeRoomView::resized()
         row (cameraToggleButton, 28);
         row (metronomeButton, 26);
         row (monitorButton, 26);
+        if (localTile != nullptr)
+            localTile->setBounds (left.getX() + 6, y, left.getWidth() - 12,
+                                  juce::jmax (60, left.getBottom() - y - 4));
     }
     bounds.removeFromLeft (8);
 
@@ -1388,8 +1457,6 @@ void NativeRoomView::resized()
 
     if (stageTile != nullptr)
         stageTile->setBounds (stage);
-    if (localTile != nullptr)
-        localTile->setBounds (stage.getRight() - 170, stage.getY() + 8, 162, 108);
 }
 
 void NativeRoomView::paint (juce::Graphics& g)

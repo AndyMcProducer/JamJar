@@ -61,11 +61,9 @@ public:
         });
         setOpaque (true);
 
-        // The native JUCE room view is the primary UI on every platform; the
-        // bundled WebView page remains available behind a toggle for
-        // comparison and fallback while the native surface matures. Passing
-        // --web on the command line starts in the web UI directly, which the
-        // CDP-based test drivers rely on.
+        // The native JUCE room view is the primary UI on every platform. The
+        // bundled WebView page stays reachable only via --web for the
+        // CDP-based test drivers; there is no in-app switcher.
         const auto parameters = juce::JUCEApplication::getInstance() != nullptr
             ? juce::JUCEApplication::getInstance()->getCommandLineParameters()
             : juce::StringArray {};
@@ -77,25 +75,6 @@ public:
         nativeView.setVisible (! startWithWeb);
         browser.setBounds (getLocalBounds());
         browser.setVisible (startWithWeb);
-
-        uiToggle.setButtonText (startWithWeb ? "Native UI" : "Web UI");
-        uiToggle.setTooltip ("Switch between the native JUCE interface and the bundled web page");
-        uiToggle.onClick = [this]
-        {
-            const auto useWeb = browser.isVisible();
-            browser.setVisible (! useWeb);
-            nativeView.setVisible (useWeb);
-            uiToggle.setButtonText (useWeb ? "Native UI" : "Web UI");
-            if (useWeb)
-            {
-                // The web page owns the native GPU preview overlay bounds;
-                // hide the D3D child before it can cover the native view.
-                hideNativeGpuPreview();
-                engine.dispatch (makeOverlayBoundsRequest (false));
-            }
-            resized();
-        };
-        addAndMakeVisible (uiToggle);
         resized();
 
         // This is deliberately a sibling placed after the windowed WebView2
@@ -130,9 +109,7 @@ public:
 
     void resized() override
     {
-        constexpr int toggleWidth = 96;
-        uiToggle.setBounds (getWidth() - toggleWidth - 8, 6, toggleWidth, 26);
-        auto content = getLocalBounds().withTrimmedTop (36);
+        auto content = getLocalBounds();
         if (nativeView.isVisible())
             nativeView.setBounds (content);
         else
@@ -271,7 +248,6 @@ private:
     WebViewHost browser;
     NativeRoomView nativeView;
     NativeGpuCameraPreview gpuPreview;
-    juce::TextButton uiToggle;
     bool gpuPreviewAvailable = false;
     bool gpuPreviewAvailabilityPublished = false;
     bool gpuPreviewShowing = false;
