@@ -5,6 +5,10 @@ project(NINJAMCompanion VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# The VST3/AU plugin links libopus, libdatachannel, and libvpx static archives
+# into a shared object, so every static dependency must be built with PIC.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(NINJAM_BUILD_TRANSPORT_TESTS "Build standalone interval A/V transport tests" ON)
 option(NINJAM_BUILD_LOCAL_INTEGRATION_TESTS
        "Build the localhost signalling/WebRTC integration executable" OFF)
