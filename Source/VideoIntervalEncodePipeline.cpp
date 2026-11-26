@@ -270,7 +270,7 @@ bool VideoIntervalEncodePipeline::appendCompletedInterval (
     {
         const auto& item = pending[index];
         if (item.width != first.width || item.height != first.height
-            || item.frameRate != first.frameRate)
+            || item.frameRate != first.frameRate || item.codec != first.codec)
         {
             diagnostics.droppedIncompleteIntervalAccessUnits += currentCount;
             result.droppedIncompleteIntervalAccessUnits += currentCount;
@@ -333,7 +333,7 @@ bool VideoIntervalEncodePipeline::appendCompletedInterval (
 
     if (! transport::makeIntervalStreamManifest (output.metadata,
                                                   transport::StreamKind::video,
-                                                  transport::CodecKind::h264,
+                                                  first.codec,
                                                   output.payload.size(),
                                                   settings.fragmentPayloadBytes,
                                                   output.manifest,
@@ -481,6 +481,7 @@ VideoIntervalEncodeResult VideoIntervalEncodePipeline::append (
     stored.width = accessUnit.width;
     stored.height = accessUnit.height;
     stored.frameRate = accessUnit.frameRate;
+    stored.codec = accessUnit.codec;
     pending.push_back (std::move (stored));
     queuedBytes += inputBytes;
     ++diagnostics.acceptedAccessUnits;

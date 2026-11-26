@@ -963,6 +963,7 @@ void IntervalMediaWorker::appendVideoAccessUnit (H264CaptureAccessUnit&& accessU
         accessUnit.width,
         accessUnit.height,
         accessUnit.frameRate,
+        accessUnit.codec,
     };
     const auto result = videoEncoder.append (input, pendingVideoOutbound);
     if (! result)
@@ -1124,6 +1125,7 @@ void IntervalMediaWorker::submitReceivedVideo (receive::ReceivedVideoInterval&& 
     segment.peerId = video.peerId;
     segment.metadata = video.metadata;
     segment.stream = playout::AvPlayoutStream::video;
+    segment.codec = video.codec;
     segment.payload = std::move (video.encodedPayload);
 
     const auto submit = playoutScheduler.submit (std::move (segment), nowRoomMicros);
@@ -1213,6 +1215,7 @@ void IntervalMediaWorker::pollPlayout (const std::int64_t nowRoomMicros)
                 video.peerId = std::move (segment.peerId);
                 video.metadata = segment.metadata;
                 video.playoutBoundaryRoomMicros = interval.playoutBoundaryRoomMicros;
+                video.codec = segment.codec;
                 video.encodedIntervalPayload = std::move (segment.payload);
                 videoPlans.push_back (std::move (video));
             }

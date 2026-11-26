@@ -33,6 +33,11 @@ struct TimestampedH264AccessUnit
     std::uint32_t width = 1'280;
     std::uint32_t height = 720;
     std::uint32_t frameRate = 15;
+
+    // Identifies the elementary stream inside `bytes`. VP8 interval capture
+    // reuses this struct; the name is historical. Kept last so existing
+    // positional aggregate initialisers keep compiling.
+    transport::CodecKind codec = transport::CodecKind::h264;
 };
 
 enum class VideoIntervalEncodeError : std::uint8_t
@@ -171,6 +176,7 @@ private:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t frameRate = 0;
+        transport::CodecKind codec = transport::CodecKind::h264;
     };
 
     [[nodiscard]] bool intervalBounds (std::uint64_t intervalId,

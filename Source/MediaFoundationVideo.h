@@ -171,6 +171,10 @@ struct MediaFoundationVideoCaptureSettings
     std::uint32_t frameRate = 15;
     std::uint32_t targetBitrateBitsPerSecond = 1'500'000;
     std::size_t maxEncodedAccessUnitBytes = 4 * 1024 * 1024;
+    // Interval capture may select VP8 (libvpx) instead of the Media
+    // Foundation H.264 MFT. Realtime capture always stays on H.264 because
+    // the direct RTP/WebCodecs receiver path only decodes that stream.
+    transport::CodecKind codec = transport::CodecKind::h264;
     MediaFoundationJpegPreviewSettings localPreview;
     MediaFoundationNv12PreviewSettings nativePreview;
 
@@ -187,6 +191,9 @@ enum class H264EncoderKind : std::uint8_t
     none,
     hardware,
     software,
+    // Interval-only libvpx/VP8 path. The enum name is historical; `vp8`
+    // means no Media Foundation transform is involved at all.
+    vp8,
 };
 
 struct MediaFoundationVideoCaptureStatus
@@ -222,6 +229,9 @@ struct CapturedH264AccessUnit
     std::int64_t captureTimestamp100ns = 0;
     std::uint32_t durationMicros = 0;
     bool randomAccess = false;
+    // Identifies the elementary stream inside `bytes`. VP8 interval capture
+    // reuses this struct; the name is historical.
+    transport::CodecKind codec = transport::CodecKind::h264;
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint8_t> codecConfig;
     std::uint32_t width = 0;

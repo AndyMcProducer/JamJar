@@ -494,14 +494,24 @@ if (NINJAM_BUILD_TRANSPORT_TESTS AND WIN32)
         tests/MediaFoundationVideoTests.cpp
         Source/MediaFoundationVideo.h
         Source/MediaFoundationVideo.cpp
+        Source/Vp8IntervalCodec.h
+        Source/Vp8IntervalCodec.cpp
         Source/AvIntervalPayload.h
         Source/AvIntervalTransport.h
         Source/IntervalProtocol.h)
     target_include_directories(NINJAMMediaFoundationVideoTests
         PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_compile_features(NINJAMMediaFoundationVideoTests PRIVATE cxx_std_20)
+    target_compile_definitions(NINJAMMediaFoundationVideoTests
+        PRIVATE NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
     target_link_libraries(NINJAMMediaFoundationVideoTests
         PRIVATE mf mfplat mfreadwrite mfuuid ole32)
+    if (NINJAM_HAS_VPX)
+        target_include_directories(NINJAMMediaFoundationVideoTests
+            PRIVATE "${NINJAM_VPX_INCLUDE_DIR}")
+        target_link_libraries(NINJAMMediaFoundationVideoTests
+            PRIVATE "${NINJAM_VPX_LIBRARY}")
+    endif()
     set_target_properties(NINJAMMediaFoundationVideoTests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
     add_test(NAME NINJAMMediaFoundationVideoTests COMMAND NINJAMMediaFoundationVideoTests)

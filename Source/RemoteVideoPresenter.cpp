@@ -1,7 +1,9 @@
 #include "RemoteVideoPresenter.h"
+#include "Vp8IntervalCodec.h"
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <new>
@@ -121,6 +123,87 @@ constexpr std::size_t kMinimumSnapshotBytes = 1'024;
     }
 
     return parameterSets;
+}
+
+// Scratch I420 planes owned by one VP8 interval decode so libvpx output is
+// copied into caller storage exactly like the Media Foundation NV12 path.
+struct Vp8IntervalDecodeScratch
+{
+    std::vector<std::uint8_t> y;
+    std::vector<std::uint8_t> u;
+    std::vector<std::uint8_t> v;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+// Decodes one VP8 access unit into a single NV12 presentation frame. VP8 is
+// error-resilient with no B-frame reorder, so every AU yields exactly one
+// image and there is no finish()/drain step.
+[[nodiscard]] bool decodeVp8IntervalAccessUnit (
+    Vp8IntervalDecoder& decoder,
+    const transport::VideoAccessUnitView& accessUnit,
+    const std::uint32_t width,
+    const std::uint32_t height,
+    Vp8IntervalDecodeScratch& scratch,
+    std::vector<DecodedNv12VideoFrame>& completedFrames,
+    std::string& detail)
+{
+    if (scratch.width != width || scratch.height != height)
+    {
+        scratch.y.assign (static_cast<std::size_t> (width) * height, 0);
+        scratch.u.assign (static_cast<std::size_t> (width) * height / 4u, 0);
+        scratch.v.assign (static_cast<std::size_t> (width) * height / 4u, 0);
+        scratch.width = width;
+        scratch.height = height;
+    }
+
+    Vp8DecodedFrame decoded;
+    decoded.width = width;
+    decoded.height = height;
+    decoded.y = scratch.y.data();
+    decoded.u = scratch.u.data();
+    decoded.v = scratch.v.data();
+    decoded.strideY = static_cast<int> (width);
+    decoded.strideU = static_cast<int> (width / 2u);
+    decoded.strideV = static_cast<int> (width / 2u);
+
+    const auto status = decoder.decode (accessUnit.bytes, decoded);
+    if (! status)
+    {
+        detail = status.message;
+        return false;
+    }
+
+    DecodedNv12VideoFrame frame;
+    frame.timestamp100ns = static_cast<std::int64_t> (accessUnit.ptsDeltaMicros) * 10;
+    frame.durationMicros = accessUnit.durationMicros;
+    frame.width = width;
+    frame.height = height;
+    frame.stride = static_cast<std::int32_t> (width);
+
+    const auto lumaBytes = static_cast<std::size_t> (width) * height;
+    const auto chromaHeight = height / 2u;
+    const auto chromaWidth = width / 2u;
+    frame.nv12.resize (lumaBytes + static_cast<std::size_t> (width) * chromaHeight);
+    for (std::uint32_t y = 0; y < height; ++y)
+        std::memcpy (frame.nv12.data() + static_cast<std::size_t> (y) * width,
+                     scratch.y.data() + static_cast<std::size_t> (y) * width, width);
+
+    auto* const nv12Chroma = frame.nv12.data() + lumaBytes;
+    for (std::uint32_t y = 0; y < chromaHeight; ++y)
+    {
+        const auto* const uRow = scratch.u.data() + static_cast<std::size_t> (y) * chromaWidth;
+        const auto* const vRow = scratch.v.data() + static_cast<std::size_t> (y) * chromaWidth;
+        auto* const destination = nv12Chroma + static_cast<std::size_t> (y) * width;
+        for (std::uint32_t x = 0; x < chromaWidth; ++x)
+        {
+            destination[x * 2u] = uRow[x];
+            destination[x * 2u + 1u] = vRow[x];
+        }
+    }
+
+    completedFrames.push_back (std::move (frame));
+    return true;
 }
 
 [[nodiscard]] bool validDecodedFrameLayout (const DecodedNv12VideoFrame& frame,
@@ -482,6 +565,7 @@ const char* describeRemoteVideoPresenterError (const RemoteVideoPresenterError e
         case RemoteVideoPresenterError::jpegEncodingFailed:           return "remote JPEG encoding failed";
         case RemoteVideoPresenterError::snapshotTooLarge:             return "remote JPEG snapshot exceeds its bound";
         case RemoteVideoPresenterError::unsupportedPlatform:          return "remote video presentation requires Windows";
+        case RemoteVideoPresenterError::unsupportedCodec:             return "remote video interval uses an unsupported codec";
     }
 
     return "unknown remote-video presenter error";
@@ -561,7 +645,7 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
         std::string parseDetail;
         if (! transport::makeIntervalStreamManifest (playout.metadata,
                                                       transport::StreamKind::video,
-                                                      transport::CodecKind::h264,
+                                                      playout.codec,
                                                       playout.encodedIntervalPayload.size(),
                                                       transport::kMaxFragmentPayloadBytes,
                                                       manifest, &parseDetail))
@@ -592,9 +676,19 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
             return setReason (reason, detail);
         }
 
+        const auto intervalCodec = playout.codec;
+        if (intervalCodec != transport::CodecKind::h264
+            && intervalCodec != transport::CodecKind::vp8)
+        {
+            const auto detail = std::string { "The remote video interval uses a codec this presenter cannot decode." };
+            recordFailure (RemoteVideoPresenterError::unsupportedCodec, detail);
+            return setReason (reason, detail);
+        }
+        const bool isVp8Interval = intervalCodec == transport::CodecKind::vp8;
+
         std::vector<std::uint8_t> recoveredCodecConfig;
         auto codecConfig = payload.codecConfig;
-        if (codecConfig.empty())
+        if (! isVp8Interval && codecConfig.empty())
         {
             transport::VideoAccessUnitView firstAccessUnit;
             if (! transport::videoAccessUnitAt (payload, 0, firstAccessUnit))
@@ -608,7 +702,7 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
             codecConfig = std::span<const std::uint8_t> { recoveredCodecConfig };
         }
 
-        if (codecConfig.empty())
+        if (! isVp8Interval && codecConfig.empty())
         {
             const auto detail = std::string { "The independently decodable H.264 interval did not expose SPS/PPS codec configuration." };
             recordFailure (RemoteVideoPresenterError::codecConfigUnavailable, detail);
@@ -621,30 +715,52 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
         // peer reconnect. The decoder, COM apartment, and MFT all therefore
         // live and die on this one media-worker invocation.
         MediaFoundationH264Decoder decoder;
-        auto decoderSettings = settings.decoderSettings;
-        decoderSettings.width = playout.metadata.videoWidth;
-        decoderSettings.height = playout.metadata.videoHeight;
-        decoderSettings.frameRate = playout.metadata.videoFrameRate;
+        Vp8IntervalDecoder vp8Decoder;
+        Vp8IntervalDecodeScratch vp8Scratch;
         constexpr std::uint64_t maximumDecodedNv12Bytes = 64ULL * 1024ULL * 1024ULL;
-        const auto decodedBytes = static_cast<std::uint64_t> (decoderSettings.width)
-                                * static_cast<std::uint64_t> (decoderSettings.height) * 3ULL / 2ULL;
+        const auto decodedBytes = static_cast<std::uint64_t> (playout.metadata.videoWidth)
+                                * static_cast<std::uint64_t> (playout.metadata.videoHeight) * 3ULL / 2ULL;
         if (decodedBytes > maximumDecodedNv12Bytes)
         {
-            const auto detail = std::string { "The remote H.264 format exceeds the bounded 64 MiB NV12 decoder limit." };
+            const auto detail = std::string { "The remote video format exceeds the bounded 64 MiB NV12 decoder limit." };
             recordFailure (RemoteVideoPresenterError::decodedFrameInvalid, detail);
             return setReason (reason, detail);
         }
 
-        if (decodedBytes > decoderSettings.maxDecodedFrameBytes)
-            decoderSettings.maxDecodedFrameBytes = static_cast<std::size_t> (decodedBytes);
-        const auto configureResult = decoder.configure (decoderSettings, codecConfig);
-        if (! configureResult)
+        if (isVp8Interval)
         {
-            const auto detail = configureResult.detail.empty()
-                ? std::string { describeMediaFoundationVideoError (configureResult.error) }
-                : configureResult.detail;
-            recordFailure (RemoteVideoPresenterError::decoderConfigurationFailed, detail);
-            return setReason (reason, detail);
+            if (! vp8IntervalCodecAvailable())
+            {
+                const auto detail = std::string { "This build has no libvpx; VP8 interval video cannot be decoded." };
+                recordFailure (RemoteVideoPresenterError::unsupportedCodec, detail);
+                return setReason (reason, detail);
+            }
+
+            const auto vp8Status = vp8Decoder.configure();
+            if (! vp8Status)
+            {
+                recordFailure (RemoteVideoPresenterError::decoderConfigurationFailed,
+                               vp8Status.message);
+                return setReason (reason, vp8Status.message);
+            }
+        }
+        else
+        {
+            auto decoderSettings = settings.decoderSettings;
+            decoderSettings.width = playout.metadata.videoWidth;
+            decoderSettings.height = playout.metadata.videoHeight;
+            decoderSettings.frameRate = playout.metadata.videoFrameRate;
+            if (decodedBytes > decoderSettings.maxDecodedFrameBytes)
+                decoderSettings.maxDecodedFrameBytes = static_cast<std::size_t> (decodedBytes);
+            const auto configureResult = decoder.configure (decoderSettings, codecConfig);
+            if (! configureResult)
+            {
+                const auto detail = configureResult.detail.empty()
+                    ? std::string { describeMediaFoundationVideoError (configureResult.error) }
+                    : configureResult.detail;
+                recordFailure (RemoteVideoPresenterError::decoderConfigurationFailed, detail);
+                return setReason (reason, detail);
+            }
         }
 
         auto snapshot = std::make_shared<RemoteVideoSnapshot>();
@@ -773,12 +889,30 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
             }
 
             std::vector<DecodedNv12VideoFrame> completedFrames;
-            const auto decodeResult = decoder.decode (accessUnit, completedFrames);
-            if (! decodeResult)
+            bool decodeOk = true;
+            std::string decodeDetail;
+            if (isVp8Interval)
             {
-                auto detail = decodeResult.detail.empty()
-                    ? std::string { describeMediaFoundationVideoError (decodeResult.error) }
-                    : decodeResult.detail;
+                decodeOk = decodeVp8IntervalAccessUnit (vp8Decoder, accessUnit,
+                                                        playout.metadata.videoWidth,
+                                                        playout.metadata.videoHeight,
+                                                        vp8Scratch, completedFrames,
+                                                        decodeDetail);
+            }
+            else
+            {
+                const auto decodeResult = decoder.decode (accessUnit, completedFrames);
+                if (! decodeResult)
+                {
+                    decodeOk = false;
+                    decodeDetail = decodeResult.detail.empty()
+                        ? std::string { describeMediaFoundationVideoError (decodeResult.error) }
+                        : decodeResult.detail;
+                }
+            }
+            if (! decodeOk)
+            {
+                auto detail = std::move (decodeDetail);
                 detail += " [access unit " + std::to_string (index) + " of "
                         + std::to_string (payload.accessUnitCount) + "]";
                 recordFailure (RemoteVideoPresenterError::decoderFailed, detail);
@@ -801,7 +935,10 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
         // A decoder is intentionally local to this independently decodable
         // interval. Explicitly drain it before destroying it so B/reordered
         // terminal frames are retained in the same presentation rather than
-        // disappearing at the interval boundary.
+        // disappearing at the interval boundary. VP8 is error-resilient with
+        // no frame reorder, so every access unit already produced its image.
+        if (! isVp8Interval)
+        {
         std::vector<DecodedNv12VideoFrame> finalFrames;
         const auto finishResult = decoder.finish (finalFrames);
         if (! finishResult)
@@ -823,6 +960,7 @@ bool RemoteVideoPresenter::submit (media::RemoteVideoPlayout&& playout,
                 recordFailure (presentationError, presentationDetail);
                 return setReason (reason, presentationDetail);
             }
+        }
         }
 
         if (snapshot->frames.empty())

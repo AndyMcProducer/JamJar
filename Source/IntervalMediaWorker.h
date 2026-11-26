@@ -32,6 +32,10 @@ struct H264CaptureAccessUnit
     std::int64_t captureRoomPtsMicros = 0;
     std::uint32_t durationMicros = 0;
     bool randomAccess = false;
+    // h264 or vp8; the struct name is historical and predates VP8 interval
+    // capture. The codec rides with every access unit so a room can mix
+    // takes encoded by different peer builds.
+    transport::CodecKind codec = transport::CodecKind::h264;
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint8_t> codecConfig;
     std::uint32_t width = 0;
@@ -73,6 +77,7 @@ struct RemoteVideoPlayout
     std::string peerId;
     AvIntervalMetadata metadata;
     std::int64_t playoutBoundaryRoomMicros = 0;
+    transport::CodecKind codec = transport::CodecKind::h264;
     std::vector<std::uint8_t> encodedIntervalPayload;
 };
 

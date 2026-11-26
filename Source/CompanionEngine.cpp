@@ -1,4 +1,5 @@
 #include "CompanionEngine.h"
+#include "Vp8IntervalCodec.h"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +85,7 @@ juce::PropertiesFile::Options makePreferenceOptions()
     {
         case video::H264EncoderKind::hardware: return "hardware";
         case video::H264EncoderKind::software: return "software";
+        case video::H264EncoderKind::vp8:      return "vp8";
         case video::H264EncoderKind::none:     return "none";
     }
 
@@ -2115,6 +2117,13 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     requested.frameRate = setUnsigned ("frameRate", requested.frameRate);
     requested.targetBitrateBitsPerSecond = setUnsigned ("bitrateBps",
                                                          requested.targetBitrateBitsPerSecond);
+
+    // Interval takes encode with libvpx/VP8 when this build has it; realtime
+    // rooms stay on the Media Foundation H.264 MFT because the direct
+    // RTP/WebCodecs receiver only decodes H.264.
+    requested.codec = realtimeRoom || ! vp8IntervalCodecAvailable()
+        ? transport::CodecKind::h264
+        : transport::CodecKind::vp8;
 
     if (! requested.isValid())
     {

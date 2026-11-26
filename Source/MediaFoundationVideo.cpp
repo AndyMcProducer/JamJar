@@ -1,4 +1,5 @@
 #include "MediaFoundationVideo.h"
+#include "Vp8IntervalCodec.h"
 
 #include <algorithm>
 #include <array>
@@ -1800,6 +1801,18 @@ struct MediaFoundationH264Capture::Impl final
     std::uint32_t nativePreviewCadenceAccumulator = 0;
     std::uint64_t nextNativePreviewGeneration = 0;
 
+    // Interval-only VP8 path (libvpx). When `vp8Active` is set the Media
+    // Foundation H.264 MFT members above stay unused: source-reader NV12
+    // samples are converted to tight I420 planes and compressed directly.
+    // Realtime capture never selects this path.
+    Vp8IntervalEncoder vp8Encoder;
+    std::vector<std::uint8_t> vp8Packet;
+    std::vector<std::uint8_t> vp8Y;
+    std::vector<std::uint8_t> vp8U;
+    std::vector<std::uint8_t> vp8V;
+    std::uint32_t vp8FrameIndex = 0;
+    bool vp8Active = false;
+
     [[nodiscard]] bool isOwnerThread() const noexcept
     {
         return ownerThread == std::this_thread::get_id();
@@ -1836,6 +1849,13 @@ struct MediaFoundationH264Capture::Impl final
         keyframeRequestSupported.store (false, std::memory_order_relaxed);
         encoderKind.store (H264EncoderKind::none, std::memory_order_relaxed);
         usingSynchronousEncoder.store (false, std::memory_order_relaxed);
+        vp8Encoder.close();
+        vp8Packet.clear();
+        vp8Y.clear();
+        vp8U.clear();
+        vp8V.clear();
+        vp8FrameIndex = 0;
+        vp8Active = false;
     }
 
     void clear() noexcept
@@ -2987,6 +3007,175 @@ MediaFoundationVideoResult MediaFoundationH264Capture::enumerateCameraModes (
     return result;
 }
 
+// Converts one source-reader NV12 sample into tight I420 planes and compresses
+// it with libvpx. This is the interval-only codec path; the Media Foundation
+// H.264 MFT remains the realtime encoder because the direct RTP/WebCodecs
+// receiver only decodes H.264.
+[[nodiscard]] MediaFoundationVideoResult encodeVp8SourceSample (
+    MediaFoundationH264Capture::Impl& impl,
+    IMFSample& sourceSample,
+    const LONGLONG sourceTimestamp100ns,
+    const LONGLONG sourceDuration100ns,
+    const bool forceKeyframe,
+    MediaFoundationCaptureReadResult& output)
+{
+    const auto width = impl.width.load (std::memory_order_relaxed);
+    const auto height = impl.height.load (std::memory_order_relaxed);
+    const auto frameRate = impl.frameRate.load (std::memory_order_relaxed);
+    if (width < 16 || height < 16 || (width % 2u) != 0 || (height % 2u) != 0)
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            E_FAIL, "VP8 capture negotiated an unsupported frame geometry");
+
+    ComPtr<IMFMediaBuffer> buffer;
+    auto comResult = sourceSample.ConvertToContiguousBuffer (&buffer);
+    if (FAILED (comResult) || buffer == nullptr)
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            comResult, "VP8 capture could not access the camera sample buffer");
+
+    BYTE* data = nullptr;
+    DWORD maximumLength = 0;
+    DWORD currentLength = 0;
+    comResult = buffer->Lock (&data, &maximumLength, &currentLength);
+    if (FAILED (comResult))
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            comResult, "VP8 capture could not lock the camera sample buffer");
+
+    const auto unlock = [&buffer] { buffer->Unlock(); };
+    const auto stride64 = impl.sourceStride == 0 ? static_cast<std::int64_t> (width)
+                                                 : static_cast<std::int64_t> (impl.sourceStride);
+    if (stride64 == std::numeric_limits<std::int32_t>::min())
+    {
+        unlock();
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            E_FAIL, "VP8 capture received an invalid source stride");
+    }
+
+    const auto absoluteStride = static_cast<std::size_t> (stride64 < 0 ? -stride64 : stride64);
+    if (absoluteStride < width)
+    {
+        unlock();
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            E_FAIL, "VP8 capture source stride is smaller than the frame width");
+    }
+
+    std::size_t sourceLumaBytes = 0;
+    std::size_t sourceChromaBytes = 0;
+    if (! checkedMultiply (absoluteStride, height, sourceLumaBytes)
+        || ! checkedMultiply (absoluteStride, height / 2u, sourceChromaBytes)
+        || sourceLumaBytes > std::numeric_limits<std::size_t>::max() - sourceChromaBytes)
+    {
+        unlock();
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            E_FAIL, "VP8 capture frame size overflowed the transport bound");
+    }
+
+    const auto* const lumaPlane = data;
+    const auto* const chromaPlane = data == nullptr ? nullptr : data + sourceLumaBytes;
+    if (data == nullptr || static_cast<std::size_t> (currentLength) < sourceLumaBytes + sourceChromaBytes)
+    {
+        unlock();
+        return makeFailure (MediaFoundationVideoError::encoderInputFailed,
+                            MF_E_BUFFERTOOSMALL, "VP8 capture camera sample is shorter than NV12 requires");
+    }
+
+    try
+    {
+        const auto lumaPlaneBytes = static_cast<std::size_t> (width) * height;
+        const auto chromaPlaneBytes = lumaPlaneBytes / 4u;
+        if (impl.vp8Y.size() != lumaPlaneBytes)
+        {
+            impl.vp8Y.assign (lumaPlaneBytes, 0);
+            impl.vp8U.assign (chromaPlaneBytes, 0);
+            impl.vp8V.assign (chromaPlaneBytes, 0);
+        }
+
+        const bool negativeStride = stride64 < 0;
+        const auto chromaHeight = height / 2u;
+        const auto chromaWidth = width / 2u;
+        for (std::uint32_t y = 0; y < height; ++y)
+        {
+            const auto physicalY = negativeStride ? height - 1u - y : y;
+            std::memcpy (impl.vp8Y.data() + static_cast<std::size_t> (y) * width,
+                         lumaPlane + static_cast<std::size_t> (physicalY) * absoluteStride,
+                         width);
+        }
+
+        // NV12 stores interleaved UV pairs; I420 wants the planes separated.
+        for (std::uint32_t y = 0; y < chromaHeight; ++y)
+        {
+            const auto physicalY = negativeStride ? chromaHeight - 1u - y : y;
+            const auto* const uvRow = chromaPlane + static_cast<std::size_t> (physicalY) * absoluteStride;
+            auto* const uRow = impl.vp8U.data() + static_cast<std::size_t> (y) * chromaWidth;
+            auto* const vRow = impl.vp8V.data() + static_cast<std::size_t> (y) * chromaWidth;
+            for (std::uint32_t x = 0; x < chromaWidth; ++x)
+            {
+                uRow[x] = uvRow[static_cast<std::size_t> (x) * 2u];
+                vRow[x] = uvRow[static_cast<std::size_t> (x) * 2u + 1u];
+            }
+        }
+    }
+    catch (...)
+    {
+        unlock();
+        throw;
+    }
+    unlock();
+
+    Vp8SourceFrame frame;
+    frame.pts = impl.vp8FrameIndex++;
+    frame.duration = 1;
+    frame.forceKeyframe = forceKeyframe;
+    frame.y = impl.vp8Y.data();
+    frame.u = impl.vp8U.data();
+    frame.v = impl.vp8V.data();
+    frame.strideY = static_cast<int> (width);
+    frame.strideU = static_cast<int> (width / 2u);
+    frame.strideV = static_cast<int> (width / 2u);
+
+    Vp8EncodedFrame encoded;
+    const auto encodeStatus = impl.vp8Encoder.encode (frame, impl.vp8Packet, encoded);
+    if (! encodeStatus)
+    {
+        impl.droppedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+        return makeFailure (MediaFoundationVideoError::encoderOutputFailed,
+                            E_FAIL, encodeStatus.message);
+    }
+
+    if (encoded.payload.empty()
+        || encoded.payload.size() > impl.settings.maxEncodedAccessUnitBytes)
+    {
+        impl.droppedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+        return makeSuccess();
+    }
+
+    CapturedH264AccessUnit accessUnit;
+    accessUnit.captureTimestamp100ns = sourceTimestamp100ns;
+    accessUnit.durationMicros = sourceDuration100ns > 0
+        ? static_cast<std::uint32_t> (std::min<LONGLONG> (
+              sourceDuration100ns / 10, std::numeric_limits<std::uint32_t>::max()))
+        : static_cast<std::uint32_t> (std::max<std::int64_t> (1,
+              1'000'000 / std::max<std::uint32_t> (frameRate, 1)));
+    accessUnit.randomAccess = encoded.keyframe;
+    accessUnit.codec = transport::CodecKind::vp8;
+    accessUnit.bytes.assign (encoded.payload.begin(), encoded.payload.end());
+    if (encoded.keyframe)
+    {
+        // VP8 has no decoder configuration record; the interval payload's
+        // codecConfig slot carries this marker so the independently
+        // decodable invariant stays uniform across video codecs.
+        accessUnit.codecConfig.assign (kVp8IntervalCodecConfigTag,
+                                       kVp8IntervalCodecConfigTag + kVp8IntervalCodecConfigBytes);
+    }
+    accessUnit.width = width;
+    accessUnit.height = height;
+    accessUnit.frameRate = frameRate;
+
+    output.hasAccessUnit = true;
+    output.accessUnit = std::move (accessUnit);
+    impl.emittedAccessUnits.fetch_add (1, std::memory_order_relaxed);
+    return makeSuccess();
+}
+
 MediaFoundationVideoResult MediaFoundationH264Capture::start (
     const MediaFoundationVideoCaptureSettings& settings)
 {
@@ -3016,11 +3205,42 @@ MediaFoundationVideoResult MediaFoundationH264Capture::start (
         return selection;
     }
 
+    // Interval capture may select libvpx/VP8 instead of the Media Foundation
+    // H.264 MFT. Realtime capture never sets CodecKind::vp8 because the direct
+    // RTP/WebCodecs receiver only decodes H.264.
+    if (settings.codec == transport::CodecKind::vp8)
+    {
+        if (! vp8IntervalCodecAvailable())
+        {
+            impl->clear();
+            return makeFailure (MediaFoundationVideoError::h264EncoderUnavailable,
+                                E_NOTIMPL,
+                                "this build has no libvpx; interval VP8 capture is unavailable");
+        }
+
+        Vp8IntervalCodecSettings vp8Settings;
+        vp8Settings.width = settings.width;
+        vp8Settings.height = settings.height;
+        vp8Settings.frameRate = settings.frameRate;
+        vp8Settings.bitrateBps = static_cast<int> (settings.targetBitrateBitsPerSecond);
+        const auto vp8Status = impl->vp8Encoder.configure (vp8Settings);
+        if (! vp8Status)
+        {
+            impl->clear();
+            return makeFailure (MediaFoundationVideoError::h264EncoderConfigurationFailed,
+                                E_FAIL, vp8Status.message);
+        }
+
+        impl->vp8Active = true;
+        impl->vp8FrameIndex = 0;
+        impl->encoderKind.store (H264EncoderKind::vp8, std::memory_order_relaxed);
+        impl->keyframeRequestSupported.store (true, std::memory_order_relaxed);
+    }
     // Hardware H.264 is preferred when the driver exposes an asynchronous MFT
     // that can honour forced interval-boundary keyframes. The established
     // software MFT remains the deterministic fallback for every unsupported
     // GPU, driver, format, or keyframe-capability probe.
-    if (const auto encoderResult = createPreferredH264Encoder (*impl); ! encoderResult)
+    else if (const auto encoderResult = createPreferredH264Encoder (*impl); ! encoderResult)
     {
         impl->lastNativeError.store (encoderResult.nativeError, std::memory_order_relaxed);
         impl->clear();
@@ -3248,6 +3468,25 @@ MediaFoundationCaptureReadResult MediaFoundationH264Capture::readNext()
 
     const auto requestedKeyframeForInput = impl->keyframeRequested.exchange (
         false, std::memory_order_acq_rel);
+    if (impl->vp8Active)
+    {
+        if (requestedKeyframeForInput)
+        {
+            impl->vp8Encoder.requestKeyframe();
+            impl->forcedKeyframeRequests.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        const auto vp8Result = encodeVp8SourceSample (*impl, *sourceSample.Get(),
+                                                     sourceTimestamp, sourceDuration,
+                                                     requestedKeyframeForInput, result);
+        if (! vp8Result)
+        {
+            impl->lastNativeError.store (vp8Result.nativeError, std::memory_order_relaxed);
+            result.result = vp8Result;
+        }
+        return result;
+    }
+
     if (requestedKeyframeForInput)
     {
         const auto forceResult = requestCodecKeyframe (*impl->encoder.Get());

@@ -1,7 +1,5 @@
 #include "Vp8IntervalCodec.h"
 
-#include <juce_core/juce_core.h>
-
 #if NINJAM_HAS_VPX
     #include <vpx/vp8cx.h>
     #include <vpx/vp8dx.h>
@@ -190,7 +188,7 @@ Vp8CodecStatus Vp8IntervalEncoder::encode (const Vp8SourceFrame& frame,
     output.resize (offset + used);
     return status;
 #else
-    juce::ignoreUnused (frame, output, encoded);
+    (void) frame; (void) output; (void) encoded;
     return Vp8CodecStatus::failure (Vp8CodecError::notCompiled);
 #endif
 }
@@ -267,7 +265,7 @@ Vp8CodecStatus Vp8IntervalEncoder::encode (const Vp8SourceFrame& frame,
 
     return Vp8CodecStatus::ok();
 #else
-    juce::ignoreUnused (frame, storage, usedBytes, encoded);
+    (void) frame; (void) storage; (void) usedBytes; (void) encoded;
     return Vp8CodecStatus::failure (Vp8CodecError::notCompiled);
 #endif
 }
@@ -390,7 +388,7 @@ Vp8CodecStatus Vp8IntervalDecoder::decode (const std::span<const std::uint8_t> f
     return Vp8CodecStatus::failure (Vp8CodecError::decodeNoOutput,
                                     "libvpx accepted the frame but produced no image.");
 #else
-    juce::ignoreUnused (frame, decoded);
+    (void) frame; (void) decoded;
     return Vp8CodecStatus::failure (Vp8CodecError::notCompiled);
 #endif
 }

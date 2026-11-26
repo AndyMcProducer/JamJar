@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AvIntervalTransport.h"
 #include "IntervalProtocol.h"
 
 #include <cstddef>
@@ -69,6 +70,9 @@ struct OpaqueAvIntervalSegment
     std::string peerId;
     AvIntervalMetadata metadata;
     AvPlayoutStream stream = AvPlayoutStream::audio;
+    // Carried opaquely so the presenter can pick the right decoder without
+    // the scheduler interpreting the payload.
+    transport::CodecKind codec = transport::CodecKind::opus;
     std::vector<std::uint8_t> payload;
 };
 

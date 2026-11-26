@@ -661,6 +661,7 @@ void CameraIntervalBridge::handleAccessUnit (CapturedH264AccessUnit&& accessUnit
         output.captureRoomPtsMicros = rawRoomTimestamp;
         output.durationMicros = accessUnit.durationMicros;
         output.randomAccess = accessUnit.randomAccess;
+        output.codec = accessUnit.codec;
         output.bytes = std::move (accessUnit.bytes);
         output.codecConfig = std::move (accessUnit.codecConfig);
         output.width = accessUnit.width;
@@ -784,6 +785,7 @@ void CameraIntervalBridge::handleAccessUnit (CapturedH264AccessUnit&& accessUnit
     output.captureRoomPtsMicros = outputRoomTimestamp;
     output.durationMicros = accessUnit.durationMicros;
     output.randomAccess = accessUnit.randomAccess;
+    output.codec = accessUnit.codec;
     output.bytes = std::move (accessUnit.bytes);
     output.codecConfig = std::move (accessUnit.codecConfig);
     output.width = accessUnit.width;

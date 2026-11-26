@@ -40,6 +40,7 @@ enum class RemoteVideoPresenterError : std::uint8_t
     jpegEncodingFailed,
     snapshotTooLarge,
     unsupportedPlatform,
+    unsupportedCodec,
 };
 
 [[nodiscard]] const char* describeRemoteVideoPresenterError (
