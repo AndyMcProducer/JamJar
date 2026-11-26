@@ -1056,10 +1056,14 @@ void IntervalMediaWorker::processInboundWire (InboundWire&& inbound,
     if (! result.succeeded())
     {
         // Fragment rejections are normal for a malicious/stale packet but are
-        // still counted and exposed through worker diagnostics.
+        // still counted and exposed through worker diagnostics. They must not
+        // overwrite lastError/lastDetail: a lost or rejected manifest is the
+        // actionable signal, and late fragments would otherwise mask it.
         ++rejectedInboundPackets;
-        reportError (IntervalMediaWorkerError::receiveRejected,
-                     result.detail.empty() ? describeIntervalReceiveError (result.error) : result.detail);
+        if (settings.callbacks.onDiagnostic)
+            settings.callbacks.onDiagnostic (result.detail.empty()
+                                                 ? describeIntervalReceiveError (result.error)
+                                                 : result.detail);
         return;
     }
 

@@ -90,6 +90,7 @@ struct VideoIntervalEncodeDiagnostics
     std::uint64_t intervalsMissingCodecConfig = 0;
     std::uint64_t droppedLateAccessUnits = 0;
     std::uint64_t droppedIncompleteIntervalAccessUnits = 0;
+    std::uint64_t thinnedIntervalAccessUnits = 0;
     std::uint64_t rejectedQueueAccessUnits = 0;
 };
 
@@ -112,6 +113,7 @@ struct VideoIntervalEncodeResult
     std::size_t completedIntervals = 0;
     std::size_t droppedLateAccessUnits = 0;
     std::size_t droppedIncompleteIntervalAccessUnits = 0;
+    std::size_t thinnedIntervalAccessUnits = 0;
 
     [[nodiscard]] bool succeeded() const noexcept
     {

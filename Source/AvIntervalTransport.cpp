@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdio>
 #include <limits>
 #include <utility>
 
@@ -367,7 +368,14 @@ bool validateManifestAgainstRoomClock (const IntervalStreamManifest& manifest,
         if (manifest.av.videoFrameCount == 0
             || manifest.av.videoFrameCount > maximumAllowedFrames)
         {
-            return fail (reason, "The manifest video frame count exceeds the room-duration presentation bound.");
+            char detail[160];
+            std::snprintf (detail, sizeof (detail),
+                           "The manifest declares %u video frames but the %.3f s interval at %u fps allows at most %llu.",
+                           manifest.av.videoFrameCount,
+                           static_cast<double> (durationMicros) / 1'000'000.0,
+                           manifest.av.videoFrameRate,
+                           static_cast<unsigned long long> (maximumAllowedFrames));
+            return fail (reason, detail);
         }
     }
 

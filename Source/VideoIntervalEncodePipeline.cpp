@@ -284,9 +284,48 @@ bool VideoIntervalEncodePipeline::appendCompletedInterval (
         }
     }
 
+    // A capture source can deliver slightly more frames per room interval
+    // than its negotiated rate (for example a 20 fps camera under a 15 fps
+    // media type). Receivers bound a manifest by duration*rate, so thin
+    // evenly-spaced excess frames here instead of emitting a manifest every
+    // peer is required to reject.
+    const auto intervalDurationMicros = static_cast<std::uint64_t> (intervalEnd - intervalStart);
+    const auto declaredFrameRate = static_cast<std::uint64_t> (first.frameRate);
+    std::uint64_t allowedFrames = kMaximumNativeVideoPresentationFrames;
+    if (declaredFrameRate != 0
+        && intervalDurationMicros <= std::numeric_limits<std::uint64_t>::max() / declaredFrameRate)
+    {
+        const auto rateProduct = intervalDurationMicros * declaredFrameRate;
+        const auto frameCeiling = rateProduct / 1'000'000u
+                                + (rateProduct % 1'000'000u == 0 ? 0u : 1u);
+        const auto frameLimitByRate = frameCeiling == std::numeric_limits<std::uint64_t>::max()
+            ? frameCeiling : frameCeiling + 1u;
+        allowedFrames = std::max<std::uint64_t> (1u, std::min<std::uint64_t> (
+            frameLimitByRate, kMaximumNativeVideoPresentationFrames));
+    }
+
+    std::vector<std::size_t> keptIndices;
+    keptIndices.reserve (currentCount);
+    if (currentCount <= allowedFrames)
+    {
+        for (std::size_t index = 0; index < currentCount; ++index)
+            keptIndices.push_back (index);
+    }
+    else
+    {
+        const auto thinned = currentCount - static_cast<std::size_t> (allowedFrames);
+        diagnostics.thinnedIntervalAccessUnits += thinned;
+        result.thinnedIntervalAccessUnits += thinned;
+        for (std::uint64_t kept = 0; kept < allowedFrames; ++kept)
+        {
+            keptIndices.push_back (static_cast<std::size_t> (
+                (static_cast<std::uint64_t> (kept) * currentCount) / allowedFrames));
+        }
+    }
+
     std::vector<transport::H264AccessUnit> accessUnits;
-    accessUnits.reserve (currentCount);
-    for (std::size_t index = 0; index < currentCount; ++index)
+    accessUnits.reserve (keptIndices.size());
+    for (const auto index : keptIndices)
     {
         const auto& item = pending[index];
         if (item.captureRoomPtsMicros < intervalStart
@@ -317,7 +356,7 @@ bool VideoIntervalEncodePipeline::appendCompletedInterval (
     output.metadata.audioSampleRate = 48'000;
     output.metadata.audioSampleCount = 0;
     output.metadata.audioCaptureStartRoomPtsMicros = intervalStart;
-    output.metadata.videoFrameCount = static_cast<std::uint32_t> (currentCount);
+    output.metadata.videoFrameCount = static_cast<std::uint32_t> (keptIndices.size());
     output.metadata.videoCaptureStartRoomPtsMicros = intervalStart;
     output.metadata.videoCaptureEndRoomPtsMicros = intervalEnd;
     output.metadata.videoWidth = first.width;

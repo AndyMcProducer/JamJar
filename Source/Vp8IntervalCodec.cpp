@@ -209,13 +209,14 @@ Vp8CodecStatus Vp8IntervalEncoder::encode (const Vp8SourceFrame& frame,
         return Vp8CodecStatus::failure (Vp8CodecError::imageBufferInvalid,
                                         "VP8 source frame planes are missing.");
 
-    // Wrap the caller's I420 planes without copying. vpx_img_wrap only fills
-    // plane 0, so the remaining planes and geometry are assigned directly.
+    // Wrap the caller's I420 planes without copying. The fifth argument is a
+    // stride *alignment* hint, not the stride itself; plane pointers and
+    // strides are assigned directly below.
     vpx_image_t image {};
     if (! vpx_img_wrap (&image, VPX_IMG_FMT_I420,
                         static_cast<unsigned int> (s.width),
                         static_cast<unsigned int> (s.height),
-                        frame.strideY,
+                        1u,
                         const_cast<std::uint8_t*> (frame.y)))
         return Vp8CodecStatus::failure (Vp8CodecError::imageBufferInvalid,
                                         "vpx_img_wrap rejected the source geometry.");
