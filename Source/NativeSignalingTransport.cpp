@@ -406,7 +406,8 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             auto& timingObject = objectFor (timing);
             timingObject.setProperty ("bpm", currentConfig.initialTiming->bpm);
             timingObject.setProperty ("bpi", static_cast<int> (currentConfig.initialTiming->beatsPerInterval));
-            timingObject.setProperty ("epochMs", currentConfig.initialTiming->epochUnixMilliseconds);
+            timingObject.setProperty ("epochMs",
+                                      static_cast<juce::int64> (currentConfig.initialTiming->epochUnixMilliseconds));
             object.setProperty ("initialTiming", timing);
         }
 
