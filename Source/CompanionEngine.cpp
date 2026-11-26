@@ -2118,12 +2118,7 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
     requested.targetBitrateBitsPerSecond = setUnsigned ("bitrateBps",
                                                          requested.targetBitrateBitsPerSecond);
 
-    // Interval takes encode with libvpx/VP8 when this build has it; realtime
-    // rooms stay on the Media Foundation H.264 MFT because the direct
-    // RTP/WebCodecs receiver only decodes H.264.
-    requested.codec = realtimeRoom || ! vp8IntervalCodecAvailable()
-        ? transport::CodecKind::h264
-        : transport::CodecKind::vp8;
+    requested.codec = effectiveCaptureCodec();
 
     if (! requested.isValid())
     {
@@ -3396,6 +3391,17 @@ void CompanionEngine::stopMediaWorker()
     audio.clearRemotePlayout();
 }
 
+transport::CodecKind CompanionEngine::effectiveCaptureCodec() const noexcept
+{
+    // Interval takes encode with libvpx/VP8 when this build has it; realtime
+    // rooms stay on the Media Foundation H.264 MFT because the direct
+    // RTP/WebCodecs receiver only decodes H.264.
+    return roomMode == network::NativeSignalingTransport::RoomMode::realtime
+               || ! vp8IntervalCodecAvailable()
+        ? transport::CodecKind::h264
+        : transport::CodecKind::vp8;
+}
+
 bool CompanionEngine::startCameraPreflight (
     const video::MediaFoundationVideoCaptureSettings& requestedSettings,
     juce::String* error)
@@ -3415,7 +3421,9 @@ bool CompanionEngine::startCameraPreflight (
 
     auto bridge = std::make_unique<video::CameraIntervalBridge>();
     video::CameraIntervalBridgeSettings settings;
-    settings.capture = requestedSettings;
+    auto captureSettings = requestedSettings;
+    captureSettings.codec = effectiveCaptureCodec();
+    settings.capture = captureSettings;
     settings.initialClock = preflightClock;
     settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.callbacks.submitAccessUnit = [] (media::H264CaptureAccessUnit&&,
@@ -3463,7 +3471,9 @@ bool CompanionEngine::startCameraBridge (
 
     auto bridge = std::make_unique<video::CameraIntervalBridge>();
     video::CameraIntervalBridgeSettings settings;
-    settings.capture = requestedSettings;
+    auto captureSettings = requestedSettings;
+    captureSettings.codec = effectiveCaptureCodec();
+    settings.capture = captureSettings;
     settings.initialClock = roomClock;
     settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.callbacks.submitAccessUnit = [this] (media::H264CaptureAccessUnit&& accessUnit,
@@ -3529,7 +3539,9 @@ bool CompanionEngine::startRealtimeCameraBridge (
 
     auto bridge = std::make_unique<video::CameraIntervalBridge>();
     video::CameraIntervalBridgeSettings settings;
-    settings.capture = requestedSettings;
+    auto captureSettings = requestedSettings;
+    captureSettings.codec = effectiveCaptureCodec();
+    settings.capture = captureSettings;
     settings.initialClock = localClock;
     settings.realtimePassthrough = true;
     settings.roomNowMicros = [this] { return roomNowMicros(); };

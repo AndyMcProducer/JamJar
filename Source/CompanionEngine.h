@@ -252,6 +252,11 @@ private:
                                     juce::String* error = nullptr);
     bool startCameraPreflight (const video::MediaFoundationVideoCaptureSettings& settings,
                                juce::String* error = nullptr);
+    // The codec is a property of the room the capture will serve, not of the
+    // stored preference: interval rooms encode with libvpx/VP8 when available
+    // while realtime RTP peers only decode H.264. Deriving it at bridge start
+    // keeps room transitions from carrying a stale codec into a new mode.
+    [[nodiscard]] transport::CodecKind effectiveCaptureCodec() const noexcept;
     void stopCameraBridge();
     void publishLocalCameraPreview (video::MediaFoundationJpegPreviewFrame&& preview);
     void clearLocalCameraPreview();
