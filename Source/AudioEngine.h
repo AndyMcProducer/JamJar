@@ -147,6 +147,23 @@ public:
     // remote playout discontinuity counter.
     std::uint64_t getOutputSampleSequence() const noexcept;
 
+    // Device-agnostic real-time entry point shared by the standalone
+    // AudioDeviceManager callback and a plugin's processBlock. It performs the
+    // same capture/playout/metronome work with raw planar channel pointers and
+    // must only be called from the host's real-time audio thread.
+    void processAudioBlock (const float* const* inputChannelData,
+                            int totalNumInputChannels,
+                            float* const* outputChannelData,
+                            int totalNumOutputChannels,
+                            int numSamples) noexcept;
+
+    // Plugin hosts have no AudioDeviceManager to open. prepareForPlugin maps
+    // the JamJar stereo lanes onto physical channels 0/1, publishes the host
+    // rate, and marks the engine running; releaseForPlugin tears that state
+    // down like audioDeviceStopped(). Both are message-thread calls.
+    void prepareForPlugin (double pluginSampleRate, int maximumBlockSize);
+    void releaseForPlugin();
+
 private:
     class CaptureRing final
     {

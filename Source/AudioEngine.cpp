@@ -1238,6 +1238,39 @@ void AudioEngine::audioDeviceError (const juce::String& message)
     deviceErrorCount.fetch_add (1, std::memory_order_relaxed);
 }
 
+void AudioEngine::prepareForPlugin (double pluginSampleRate, int maximumBlockSize)
+{
+    juce::ignoreUnused (maximumBlockSize);
+
+    captureInputChannel0.store (0, std::memory_order_release);
+    captureInputChannel1.store (1, std::memory_order_release);
+    playoutOutputChannel0.store (0, std::memory_order_release);
+    playoutOutputChannel1.store (1, std::memory_order_release);
+
+    captureRing.markDiscontinuity();
+    remotePlayoutRing.requestClear();
+    sampleRate.store (pluginSampleRate, std::memory_order_relaxed);
+    blockSize.store (maximumBlockSize, std::memory_order_relaxed);
+    is48kHzCompatible.store (pluginSampleRate == 48000.0, std::memory_order_relaxed);
+    running.store (true, std::memory_order_release);
+    reanchorMetronome (currentWallClockMicros());
+}
+
+void AudioEngine::releaseForPlugin()
+{
+    remotePlayoutRing.requestClear();
+    captureInputChannel0.store (-1, std::memory_order_release);
+    captureInputChannel1.store (-1, std::memory_order_release);
+    playoutOutputChannel0.store (-1, std::memory_order_release);
+    playoutOutputChannel1.store (-1, std::memory_order_release);
+    sampleRate.store (0.0, std::memory_order_relaxed);
+    blockSize.store (0, std::memory_order_relaxed);
+    inputPeak.store (0.0f, std::memory_order_relaxed);
+    outputPeak.store (0.0f, std::memory_order_relaxed);
+    is48kHzCompatible.store (false, std::memory_order_relaxed);
+    running.store (false, std::memory_order_release);
+}
+
 void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
                                                      int totalNumInputChannels,
                                                      float* const* outputChannelData,
@@ -1246,7 +1279,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputCha
                                                      const juce::AudioIODeviceCallbackContext& context)
 {
     juce::ignoreUnused (context);
+    processAudioBlock (inputChannelData, totalNumInputChannels,
+                       outputChannelData, totalNumOutputChannels, numSamples);
+}
 
+void AudioEngine::processAudioBlock (const float* const* inputChannelData,
+                                     int totalNumInputChannels,
+                                     float* const* outputChannelData,
+                                     int totalNumOutputChannels,
+                                     int numSamples) noexcept
+{
     const std::array<int, CaptureRing::channelCount> inputChannels {
         captureInputChannel0.load (std::memory_order_acquire),
         captureInputChannel1.load (std::memory_order_acquire),
