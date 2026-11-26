@@ -1401,7 +1401,7 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     hasServerClockOffset.store (false, std::memory_order_release);
     serverClockOffsetMicros.store (0, std::memory_order_release);
     lastNetworkError.clear();
-    lastNetworkDetail = "Opening native signalling connection…";
+    lastNetworkDetail = juce::CharPointer_UTF8 ("Opening native signalling connection…");
 
     std::string reason;
     if (! transport.connect (std::move (config), &reason))
@@ -2122,7 +2122,7 @@ juce::var CompanionEngine::handleVideoStart (const juce::var& payload)
 
     if (! requested.isValid())
     {
-        constexpr auto message = "Camera settings must be a supported even resolution, 1–120 fps, and a bounded H.264 bitrate.";
+        const juce::String message = juce::CharPointer_UTF8 ("Camera settings must be a supported even resolution, 1–120 fps, and a bounded H.264 bitrate.");
         setCameraCaptureFailure (message);
         return makeResponse (false, message);
     }
@@ -2612,7 +2612,7 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
     {
         case EventKind::signalingOpened:
             lastNetworkError.clear();
-            lastNetworkDetail = "Native signalling connected; joining the room…";
+            lastNetworkDetail = juce::CharPointer_UTF8 ("Native signalling connected; joining the room…");
             return;
 
         case EventKind::signalingClosed:

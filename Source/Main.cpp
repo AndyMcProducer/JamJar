@@ -123,6 +123,11 @@ public:
             engine.setNativeGpuPreviewAvailable (false);
     }
 
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff0b0e13));
+    }
+
     void resized() override
     {
         constexpr int toggleWidth = 96;

@@ -620,7 +620,12 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::realtimeVideoRes
 
 juce::String WebViewHost::mimeTypeFor (const juce::String& path)
 {
-    const auto extension = juce::File { path }.getFileExtension().toLowerCase();
+    auto fileName = path.fromFirstOccurrenceOf ("?", false, false)
+                        .fromFirstOccurrenceOf ("#", false, false)
+                        .fromLastOccurrenceOf ("/", false, false);
+    const auto dot = fileName.lastIndexOfChar ('.');
+    const auto extension = dot >= 0 ? fileName.substring (dot).toLowerCase()
+                                    : juce::String {};
 
     if (extension == ".html" || extension == ".htm") return "text/html; charset=utf-8";
     if (extension == ".js" || extension == ".mjs")   return "text/javascript; charset=utf-8";
@@ -788,7 +793,7 @@ void WebViewHost::publishState()
                                    static_cast<juce::int64> (presentation->timingRevision));
                 video.setProperty ("width", static_cast<int> (presentation->width));
                 video.setProperty ("height", static_cast<int> (presentation->height));
-                video.setProperty ("sourceHint", "NATIVE JPEG FRAME SEQUENCE — ARMED FOR N+2");
+                video.setProperty ("sourceHint", juce::String (juce::CharPointer_UTF8 ("NATIVE JPEG FRAME SEQUENCE — ARMED FOR N+2")));
 
                 juce::Array<juce::var> frames;
                 frames.ensureStorageAllocated (static_cast<int> (presentation->frames.size()));
@@ -814,7 +819,7 @@ void WebViewHost::publishState()
             auto& video = objectFor (videoPayload);
             video.setProperty ("clear", true);
             video.setProperty ("state", "staged");
-            video.setProperty ("sourceHint", "NATIVE A/V PIPELINE — REMOTE INTERVAL CLEARED");
+            video.setProperty ("sourceHint", juce::String (juce::CharPointer_UTF8 ("NATIVE A/V PIPELINE — REMOTE INTERVAL CLEARED")));
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
             lastPublishedIntervalVideoGeneration = 0;
         }
@@ -910,7 +915,7 @@ void WebViewHost::publishState()
             preview.setProperty ("frameIndex", 0);
             preview.setProperty ("width", nativeVideo->getProperty ("localPreviewWidth"));
             preview.setProperty ("height", nativeVideo->getProperty ("localPreviewHeight"));
-            preview.setProperty ("detail", "NATIVE JPEG PREVIEW — CURRENT CAMERA SOURCE");
+            preview.setProperty ("detail", juce::String (juce::CharPointer_UTF8 ("NATIVE JPEG PREVIEW — CURRENT CAMERA SOURCE")));
             emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("localCameraPreview", previewPayload));
             lastPublishedLocalCameraPreviewGeneration = static_cast<std::uint64_t> (
                 localPreviewGeneration);

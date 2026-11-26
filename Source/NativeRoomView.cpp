@@ -233,7 +233,7 @@ public:
         g.setColour (mutedColour);
         g.setFont (uiFont (9.5f));
         juce::String sub = instrument.isNotEmpty() ? instrument : "REMOTE PEER";
-        if (host) sub += "  ·  HOST";
+        if (host) sub += juce::String (juce::CharPointer_UTF8 ("  ·  HOST"));
         g.drawText (sub, info.reduced (2, 0),
                     juce::Justification::centredLeft, 1);
 
@@ -388,14 +388,14 @@ public:
         // readouts
         g.setFont (uiFont (10.0f, true));
         g.setColour (textColour);
-        juce::String line1 = juce::String (bpm, 1) + " BPM  ·  " + juce::String (beatsPerInterval) + " BPI"
-                             + "  ·  " + juce::String (intervalSeconds, 1) + "s";
+        juce::String line1 = juce::String (bpm, 1) + juce::String (juce::CharPointer_UTF8 (" BPM  ·  ")) + juce::String (beatsPerInterval) + " BPI"
+                             + juce::String (juce::CharPointer_UTF8 ("  ·  ")) + juce::String (intervalSeconds, 1) + "s";
         g.drawText (line1, r.removeFromTop (16).reduced (2, 0),
                     juce::Justification::centredLeft, 1);
         g.setFont (uiFont (9.0f));
         g.setColour (mutedColour);
         g.drawText ("Interval " + juce::String (currentInterval)
-                        + (pendingBpm > 0.0 ? "   → next: " + juce::String (pendingBpm, 0)
+                        + (pendingBpm > 0.0 ? juce::String (juce::CharPointer_UTF8 ("   → next: ")) + juce::String (pendingBpm, 0)
                                               + " BPM / " + juce::String (pendingBpi) + " BPI"
                                             : ""),
                     r.reduced (2, 0), juce::Justification::centredLeft, 1);
@@ -479,16 +479,16 @@ public:
 
         g.setFont (uiFont (10.0f));
         g.setColour (mutedColour);
-        juce::String detail = propString (room, "kind") + "  ·  "
+        juce::String detail = propString (room, "kind") + juce::String (juce::CharPointer_UTF8 ("  ·  "))
                             + propString (room, "mode");
         const auto peers = propNumber (room, "peerCount", -1.0);
         if (peers >= 0.0)
-            detail += "  ·  " + juce::String (static_cast<int> (peers)) + " peer"
+            detail += juce::String (juce::CharPointer_UTF8 ("  ·  ")) + juce::String (static_cast<int> (peers)) + " peer"
                     + (peers == 1.0 ? "" : "s");
         const auto bpm = propNumber (room, "bpm", 0.0);
         const auto bpi = propNumber (room, "bpi", 0.0);
         if (bpm > 0.0)
-            detail += "  ·  " + juce::String (bpm, 0) + " bpm"
+            detail += juce::String (juce::CharPointer_UTF8 ("  ·  ")) + juce::String (bpm, 0) + " bpm"
                     + (bpi > 0.0 ? " / " + juce::String (bpi, 0) + " bpi" : "");
         g.drawText (detail, r, juce::Justification::centredLeft, 1);
     }
@@ -563,7 +563,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     profileName.setTextToShowWhenEmpty ("Display name", mutedColour);
     profileName.setText (profileSettings->getValue ("profile.name"));
     for (const auto* country : kCountries)
-        profileCountry.addItem (country, profileCountry.getNumItems() + 1);
+        profileCountry.addItem (juce::CharPointer_UTF8 (country), profileCountry.getNumItems() + 1);
     const auto savedCountry = profileSettings->getValue ("profile.country");
     for (int i = 1; i <= profileCountry.getNumItems(); ++i)
         if (countryCodeFromLabel (profileCountry.getItemText (i)) == savedCountry)
@@ -688,7 +688,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     chatLog.setFont (uiFont (12.0f));
     chatLog.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
     chatLog.setColour (juce::TextEditor::textColourId, textColour);
-    chatInput.setTextToShowWhenEmpty ("Message…", mutedColour);
+    chatInput.setTextToShowWhenEmpty (juce::CharPointer_UTF8 ("Message…"), mutedColour);
     chatSendButton.onClick = [this] { sendChat(); };
     chatInput.onReturnKey = [this] { sendChat(); };
     addAndMakeVisible (chatLog);
@@ -863,7 +863,7 @@ void NativeRoomView::fetchPublicRooms()
         url = url.substring (0, url.length() - 1);
     url += "/rooms";
 
-    refreshRoomsButton.setButtonText ("Scanning…");
+    refreshRoomsButton.setButtonText (juce::CharPointer_UTF8 ("Scanning…"));
     refreshRoomsButton.setEnabled (false);
 
     std::thread ([this, url]
@@ -1079,11 +1079,11 @@ void NativeRoomView::applyState (const juce::var& state)
     const auto detail = propString (transport, "detail");
     const auto error = propString (transport, "error");
     if (error.isNotEmpty())
-        status += "  —  " + error;
+        status += juce::String (juce::CharPointer_UTF8 ("  —  ")) + error;
     else if (detail.isNotEmpty() && ! joined)
-        status += "  —  " + detail;
+        status += juce::String (juce::CharPointer_UTF8 ("  —  ")) + detail;
     if (audioRunning && ! propBool (audio, "is48kHzCompatible"))
-        status += "  —  audio requires a 48 kHz host/device rate";
+        status += juce::String (juce::CharPointer_UTF8 ("  —  audio requires a 48 kHz host/device rate"));
     if (statusLabel.getText() != status
         && ! statusLabel.getText().startsWith ("Enter a room"))
         statusLabel.setText (status, juce::dontSendNotification);

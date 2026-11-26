@@ -339,7 +339,7 @@ struct NativeGpuCameraPreview::Impl final
         {
             detail = hresultDetail (label, result);
             if (errors != nullptr && errors->GetBufferPointer() != nullptr)
-                detail << " — " << juce::String::fromUTF8 (
+                detail << juce::String (juce::CharPointer_UTF8 (" — ")) << juce::String::fromUTF8 (
                     static_cast<const char*> (errors->GetBufferPointer()),
                     static_cast<int> (errors->GetBufferSize()));
             return false;
