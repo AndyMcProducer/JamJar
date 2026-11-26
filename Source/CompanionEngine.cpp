@@ -222,7 +222,7 @@ juce::String makePeerId()
 
 } // namespace
 
-CompanionEngine::CompanionEngine()
+CompanionEngine::CompanionEngine (bool pluginHost)
 {
     preferences.setStorageParameters (makePreferenceOptions());
 
@@ -234,8 +234,16 @@ CompanionEngine::CompanionEngine()
     roomClock.beatsPerInterval = 16;
     roomClock.revision = 1;
 
-    if (const auto result = audio.start(); result.failed())
-        startupError = result.getErrorMessage();
+    // Inside a plugin the DAW owns the audio endpoint: never open a private
+    // device, and never restore a saved device route that would fight the
+    // host's own driver configuration.
+    audio.setPluginHostMode (pluginHost);
+
+    if (! pluginHost)
+    {
+        if (const auto result = audio.start(); result.failed())
+            startupError = result.getErrorMessage();
+    }
 
     // Populate native-owned snapshots before the first WebView navigation.
     // The page receives these over the ordinary state channel, so a one-shot
@@ -244,7 +252,8 @@ CompanionEngine::CompanionEngine()
     // Restore only an explicit, previously successful user route. The same
     // AudioEngine validation path used by device.select is retained here so a
     // renamed or removed endpoint can never be blindly reopened.
-    restoreAudioDevicePreference();
+    if (! pluginHost)
+        restoreAudioDevicePreference();
     refreshAudioHardwareCatalog();
 #if NINJAM_HAS_OPUS_CODEC
     refreshCameraHardwareCatalog();
@@ -259,6 +268,26 @@ CompanionEngine::CompanionEngine()
     // syncMetronomeClock configures a muted callback until a validated room
     // snapshot arrives through the native signalling transport.
     syncMetronomeClock();
+}
+
+void CompanionEngine::preparePluginAudio (double sampleRate, int maximumBlockSize)
+{
+    audio.prepareForPlugin (sampleRate, maximumBlockSize);
+}
+
+void CompanionEngine::releasePluginAudio()
+{
+    audio.releaseForPlugin();
+}
+
+void CompanionEngine::processPluginAudioBlock (const float* const* inputChannelData,
+                                               int totalNumInputChannels,
+                                               float* const* outputChannelData,
+                                               int totalNumOutputChannels,
+                                               int numSamples) noexcept
+{
+    audio.processAudioBlock (inputChannelData, totalNumInputChannels,
+                             outputChannelData, totalNumOutputChannels, numSamples);
 }
 
 CompanionEngine::~CompanionEngine()

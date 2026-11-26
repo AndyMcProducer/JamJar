@@ -613,6 +613,9 @@ AudioEngine::~AudioEngine()
 
 juce::Result AudioEngine::start()
 {
+    if (pluginHostMode.load (std::memory_order_acquire))
+        return juce::Result::fail ("JamJar audio is driven by the host inside a plugin.");
+
     if (running.load (std::memory_order_acquire))
         return juce::Result::ok();
 
@@ -753,6 +756,9 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
                                         const juce::String& requestedInputChannelMask,
                                         const juce::String& requestedOutputChannelMask)
 {
+    if (pluginHostMode.load (std::memory_order_acquire))
+        return juce::Result::fail ("JamJar audio devices are managed by the host inside a plugin.");
+
     juce::BigInteger inputChannelMask;
     juce::BigInteger outputChannelMask;
     const auto hasInputChannelMask = requestedInputChannelMask.trim().isNotEmpty();
@@ -1236,6 +1242,16 @@ void AudioEngine::audioDeviceError (const juce::String& message)
     // error count along with the result returned by device.select/start.
     juce::ignoreUnused (message);
     deviceErrorCount.fetch_add (1, std::memory_order_relaxed);
+}
+
+void AudioEngine::setPluginHostMode (bool enabled) noexcept
+{
+    pluginHostMode.store (enabled, std::memory_order_release);
+}
+
+bool AudioEngine::isPluginHostMode() const noexcept
+{
+    return pluginHostMode.load (std::memory_order_acquire);
 }
 
 void AudioEngine::prepareForPlugin (double pluginSampleRate, int maximumBlockSize)

@@ -164,6 +164,12 @@ public:
     void prepareForPlugin (double pluginSampleRate, int maximumBlockSize);
     void releaseForPlugin();
 
+    // When hosted inside a plugin, the DAW owns the audio device: start() and
+    // selectDevice() must never open a second endpoint. Set before any start
+    // attempt; the flag is also honoured by listDevices consumers.
+    void setPluginHostMode (bool enabled) noexcept;
+    [[nodiscard]] bool isPluginHostMode() const noexcept;
+
 private:
     class CaptureRing final
     {
@@ -326,6 +332,7 @@ private:
     RemotePlayoutRing remotePlayoutRing;
 
     std::atomic<bool> running { false };
+    std::atomic<bool> pluginHostMode { false };
     std::atomic<double> sampleRate { 0.0 };
     std::atomic<int> blockSize { 0 };
     std::atomic<float> inputPeak { 0.0f };

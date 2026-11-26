@@ -129,52 +129,59 @@ juce_add_gui_app(NINJAMCompanion
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png"
     NEEDS_WEBVIEW2 TRUE)
 
+# Sources shared by the standalone app and the VST3/AU plugin. The app adds
+# Main.cpp/WebViewHost/NativeGpuCameraPreview on top; the plugin adds its own
+# processor/editor and shares the engine, native room view, and media stack.
+set(NINJAM_SHARED_SOURCES
+    Source/AudioEngine.h
+    Source/AudioEngine.cpp
+    Source/CompanionEngine.h
+    Source/CompanionEngine.cpp
+    Source/IntervalProtocol.h
+    Source/AudioIntervalAssembler.h
+    Source/AudioIntervalAssembler.cpp
+    Source/AvIntervalTransport.h
+    Source/AvIntervalTransport.cpp
+    Source/AvIntervalPayload.h
+    Source/AvIntervalPayload.cpp
+    Source/VideoIntervalEncodePipeline.h
+    Source/VideoIntervalEncodePipeline.cpp
+    Source/AvIntervalPlayoutScheduler.h
+    Source/AvIntervalPlayoutScheduler.cpp
+    Source/MediaFoundationVideo.h
+    Source/MediaFoundationVideo.cpp
+    Source/NativeSignalingTransport.h
+    Source/NativeSignalingTransport.cpp
+    Source/NativeRoomView.h
+    Source/NativeRoomView.cpp)
+
+set(NINJAM_SHARED_OPUS_SOURCES
+    Source/OpusIntervalCodec.h
+    Source/OpusIntervalCodec.cpp
+    Source/AudioIntervalEncodePipeline.h
+    Source/AudioIntervalEncodePipeline.cpp
+    Source/IntervalReceivePipeline.h
+    Source/IntervalReceivePipeline.cpp
+    Source/IntervalMediaWorker.h
+    Source/IntervalMediaWorker.cpp
+    Source/RealtimeMediaWorker.h
+    Source/RealtimeMediaWorker.cpp
+    Source/CameraIntervalBridge.h
+    Source/CameraIntervalBridge.cpp
+    Source/RemoteVideoPresenter.h
+    Source/RemoteVideoPresenter.cpp)
+
 target_sources(NINJAMCompanion
     PRIVATE
+        ${NINJAM_SHARED_SOURCES}
         Source/Main.cpp
         Source/NativeGpuCameraPreview.h
         Source/NativeGpuCameraPreview.cpp
-        Source/AudioEngine.h
-        Source/AudioEngine.cpp
-        Source/CompanionEngine.h
-        Source/CompanionEngine.cpp
-        Source/IntervalProtocol.h
-        Source/AudioIntervalAssembler.h
-        Source/AudioIntervalAssembler.cpp
-        Source/AvIntervalTransport.h
-        Source/AvIntervalTransport.cpp
-        Source/AvIntervalPayload.h
-        Source/AvIntervalPayload.cpp
-        Source/VideoIntervalEncodePipeline.h
-        Source/VideoIntervalEncodePipeline.cpp
-        Source/AvIntervalPlayoutScheduler.h
-        Source/AvIntervalPlayoutScheduler.cpp
-        Source/MediaFoundationVideo.h
-        Source/MediaFoundationVideo.cpp
-        Source/NativeSignalingTransport.h
-        Source/NativeSignalingTransport.cpp
         Source/WebViewHost.h
-        Source/WebViewHost.cpp
-        Source/NativeRoomView.h
-        Source/NativeRoomView.cpp)
+        Source/WebViewHost.cpp)
 
 if (NINJAM_HAS_OPUS_CODEC)
-    target_sources(NINJAMCompanion
-        PRIVATE
-            Source/OpusIntervalCodec.h
-            Source/OpusIntervalCodec.cpp
-            Source/AudioIntervalEncodePipeline.h
-            Source/AudioIntervalEncodePipeline.cpp
-            Source/IntervalReceivePipeline.h
-            Source/IntervalReceivePipeline.cpp
-            Source/IntervalMediaWorker.h
-            Source/IntervalMediaWorker.cpp
-            Source/RealtimeMediaWorker.h
-            Source/RealtimeMediaWorker.cpp
-            Source/CameraIntervalBridge.h
-            Source/CameraIntervalBridge.cpp
-            Source/RemoteVideoPresenter.h
-            Source/RemoteVideoPresenter.cpp)
+    target_sources(NINJAMCompanion PRIVATE ${NINJAM_SHARED_OPUS_SOURCES})
 endif()
 
 target_compile_definitions(NINJAMCompanion
@@ -216,6 +223,70 @@ if (WIN32)
     # Native camera/H.264 capture and decode use the in-box Media Foundation
     # APIs. No FFmpeg binary is bundled or loaded by the companion.
     target_link_libraries(NINJAMCompanion PRIVATE
+        mf mfplat mfreadwrite mfuuid ole32 windowscodecs
+        d3d11 dxgi d3dcompiler)
+endif()
+
+# --- VST3 / AU plugin -------------------------------------------------------
+# Shares the engine and native room UI with the standalone app. The host's
+# processBlock drives AudioEngine::processAudioBlock, so no private audio
+# device is opened inside a DAW.
+juce_add_plugin(JamJarPlugin
+    COMPANY_NAME "JamJar"
+    PLUGIN_MANUFACTURER_CODE JamJ
+    PLUGIN_CODE JamJ
+    FORMATS VST3 AU
+    PRODUCT_NAME "JamJar"
+    BUNDLE_ID "com.jamjar.plugin"
+    IS_SYNTH FALSE
+    NEEDS_WEBVIEW2 FALSE
+    COPY_PLUGIN_AFTER_BUILD TRUE
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-256.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png")
+
+target_sources(JamJarPlugin
+    PRIVATE
+        ${NINJAM_SHARED_SOURCES}
+        Source/Plugin/JamJarPluginProcessor.h
+        Source/Plugin/JamJarPluginProcessor.cpp
+        Source/Plugin/JamJarPluginEditor.h
+        Source/Plugin/JamJarPluginEditor.cpp)
+
+if (NINJAM_HAS_OPUS_CODEC)
+    target_sources(JamJarPlugin PRIVATE ${NINJAM_SHARED_OPUS_SOURCES})
+endif()
+
+target_compile_definitions(JamJarPlugin
+    PRIVATE
+        JUCE_ASIO=1
+        JUCE_ASIO_USE_EXTERNAL_SDK=0
+        JUCE_DISPLAY_SPLASH_SCREEN=0
+        JUCE_IGNORE_VST3_MISMATCHED_PARAMETER_ID_WARNING=1
+        JUCE_REPORT_APP_USAGE=0
+        NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
+        NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>)
+
+target_link_libraries(JamJarPlugin
+    PRIVATE
+        juce::juce_audio_basics
+        juce::juce_audio_devices
+        juce::juce_data_structures
+        juce::juce_events
+        juce::juce_gui_basics
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags)
+
+if (NINJAM_HAS_LIBDATACHANNEL)
+    target_link_libraries(JamJarPlugin PRIVATE LibDataChannel::LibDataChannelStatic)
+endif()
+
+if (NINJAM_HAS_OPUS_CODEC)
+    target_link_libraries(JamJarPlugin PRIVATE Opus::opus)
+endif()
+
+if (WIN32)
+    target_link_libraries(JamJarPlugin PRIVATE
         mf mfplat mfreadwrite mfuuid ole32 windowscodecs
         d3d11 dxgi d3dcompiler)
 endif()

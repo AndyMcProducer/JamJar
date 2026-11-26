@@ -95,11 +95,23 @@ public:
         std::vector<std::uint8_t> jpeg;
     };
 
-    CompanionEngine();
+    // `pluginHost` skips opening a private audio device: the plugin host
+    // supplies processBlock audio through AudioEngine::prepareForPlugin.
+    explicit CompanionEngine (bool pluginHost = false);
     ~CompanionEngine();
 
     CompanionEngine(const CompanionEngine&) = delete;
     CompanionEngine& operator= (const CompanionEngine&) = delete;
+
+    // Plugin-host audio path. Only meaningful when constructed with
+    // pluginHost=true; the calls forward to the private AudioEngine.
+    void preparePluginAudio (double sampleRate, int maximumBlockSize);
+    void releasePluginAudio();
+    void processPluginAudioBlock (const float* const* inputChannelData,
+                                  int totalNumInputChannels,
+                                  float* const* outputChannelData,
+                                  int totalNumOutputChannels,
+                                  int numSamples) noexcept;
 
     juce::var dispatch (const juce::var& request);
     juce::var getState();

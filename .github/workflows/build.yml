@@ -54,8 +54,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "build/NINJAMCompanion_artefacts/Release/JamJar.exe" $out
           Copy-Item "build/NINJAMCompanion_artefacts/Release/web" $out -Recurse -Force
-          Copy-Item "C:\Program Files\OpenSSL-Win64\bin\libcrypto-3-x64.dll" $out
-          Copy-Item "C:\Program Files\OpenSSL-Win64\bin\libssl-3-x64.dll" $out
+          $sslBin = (Get-ChildItem "C:\Program Files","C:\ProgramData\chocolatey\lib" -Recurse -Filter "libcrypto-3-x64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
+          if (-not $sslBin) { throw "OpenSSL runtime DLLs not found" }
+          Copy-Item "$sslBin\libcrypto-3-x64.dll" $out
+          Copy-Item "$sslBin\libssl-3-x64.dll" $out
 
       - uses: actions/upload-artifact@v4
         with:
