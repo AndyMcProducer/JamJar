@@ -1,4 +1,5 @@
 #include "CompanionEngine.h"
+#include "LocalWebServer.h"
 #include "NativeGpuCameraPreview.h"
 #include "NativeRoomView.h"
 #include "WebViewHost.h"
@@ -17,7 +18,7 @@ class MainComponent final : public juce::Component,
 {
 public:
     MainComponent()
-        : browser (engine),
+        : browser (engine, resourceProviderState),
           nativeView (engine)
     {
         browser.setIntervalVideoFrameProvider ([this] (const std::string& peerId,
@@ -68,6 +69,19 @@ public:
             ? juce::JUCEApplication::getInstance()->getCommandLineParameters()
             : juce::StringArray {};
         const auto startWithWeb = parameters.contains ("--web");
+
+        // The localhost web server mirrors the WebView2 resource provider and
+        // event stream so the same bundle can be opened in any browser (and
+        // later embedded by the website). --web-port=N overrides the default.
+        auto webPort = 0;
+        for (const auto& parameter : parameters)
+        {
+            if (parameter.startsWith ("--web-port="))
+                webPort = juce::jlimit (0, 65535,
+                    parameter.fromFirstOccurrenceOf ("=", false, false).getIntValue());
+        }
+        localWeb = std::make_unique<LocalWebServer> (engine, resourceProviderState, webPort);
+        browser.setLocalWebServer (localWeb.get());
 
         addChildComponent (nativeView);
         addChildComponent (browser);
@@ -245,7 +259,11 @@ private:
     }
 
     CompanionEngine engine;
+    std::shared_ptr<WebViewHost::ResourceProviderState> resourceProviderState {
+        std::make_shared<WebViewHost::ResourceProviderState>()
+    };
     WebViewHost browser;
+    std::unique_ptr<LocalWebServer> localWeb;
     NativeRoomView nativeView;
     NativeGpuCameraPreview gpuPreview;
     bool gpuPreviewAvailable = false;

@@ -262,7 +262,9 @@ target_sources(NINJAMCompanion
         Source/NativeGpuCameraPreview.h
         Source/NativeGpuCameraPreview.cpp
         Source/WebViewHost.h
-        Source/WebViewHost.cpp)
+        Source/WebViewHost.cpp
+        Source/LocalWebServer.h
+        Source/LocalWebServer.cpp)
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_sources(NINJAMCompanion PRIVATE ${NINJAM_SHARED_OPUS_SOURCES})

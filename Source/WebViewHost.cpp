@@ -1,4 +1,5 @@
 #include "WebViewHost.h"
+#include "LocalWebServer.h"
 
 #include <charconv>
 #include <cmath>
@@ -14,14 +15,6 @@
 
 namespace ninjam
 {
-
-struct WebViewHost::ResourceProviderState
-{
-    std::mutex mutex;
-    IntervalVideoFrameProvider intervalVideoFrameProvider;
-    LocalCameraPreviewFrameProvider localCameraPreviewFrameProvider;
-    RealtimeVideoFrameProvider realtimeVideoFrameProvider;
-};
 
 namespace
 {
@@ -327,6 +320,22 @@ void WebViewHost::setRealtimeVideoFrameProvider (RealtimeVideoFrameProvider prov
 
     const std::lock_guard lock (resourceProviderState->mutex);
     resourceProviderState->realtimeVideoFrameProvider = std::move (provider);
+}
+
+void WebViewHost::setLocalWebServer (LocalWebServer* server) noexcept
+{
+    localWebServer = server;
+}
+
+void WebViewHost::emitNativeEvent (const juce::String& type, const juce::var& payload)
+{
+    emitEventIfBrowserIsVisible (nativeEventId, makeEvent (type, payload));
+
+    // The localhost page consumes the identical event stream over SSE. It is
+    // emitted even while the embedded WebView is hidden so a browser tab or
+    // future site iframe always sees live state.
+    if (localWebServer != nullptr)
+        localWebServer->publishEvent (type, payload);
 }
 
 juce::WebBrowserComponent::Options WebViewHost::makeOptions (
@@ -671,7 +680,7 @@ void WebViewHost::publishState()
             || nowMilliseconds - lastHardwareCatalogPublishMilliseconds
                    >= republishIntervalMilliseconds)
         {
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("hardware", hardwareState));
+            emitNativeEvent ("hardware", hardwareState);
             lastPublishedHardwareRevision = revision;
             lastHardwareCatalogPublishMilliseconds = nowMilliseconds;
         }
@@ -709,7 +718,7 @@ void WebViewHost::publishState()
                                             : juce::var {});
         if (nativeVideo != nullptr)
             object.setProperty ("remoteVideos", nativeVideo->getProperty ("remoteVideos"));
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("room", payload));
+        emitNativeEvent ("room", payload);
 
         // Before server acceptance, the engine has a locally seeded fallback
         // clock. It must never be presented as a live room clock in the UI.
@@ -724,7 +733,7 @@ void WebViewHost::publishState()
             timing.setProperty ("interval", room->getProperty ("currentInterval"));
             timing.setProperty ("revision", room->getProperty ("timingRevision"));
             timing.setProperty ("pending", room->getProperty ("pendingTiming"));
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("roomTiming", timingPayload));
+            emitNativeEvent ("roomTiming", timingPayload);
 
             const auto intervalSeconds = static_cast<double> (room->getProperty ("intervalDurationSeconds"));
             const auto intervalStart = static_cast<juce::int64> (room->getProperty ("currentIntervalStartMicros"));
@@ -741,7 +750,7 @@ void WebViewHost::publishState()
             transport.setProperty ("intervalSeconds", intervalSeconds);
             transport.setProperty ("interval", room->getProperty ("currentInterval"));
             transport.setProperty ("preRollSeconds", preRollSeconds);
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("transport", transportPayload));
+            emitNativeEvent ("transport", transportPayload);
         }
 
         // The native camera capture path is opt-in. The media worker decodes
@@ -806,7 +815,7 @@ void WebViewHost::publishState()
                     frames.add (framePayload);
                 }
                 video.setProperty ("frames", juce::var { frames });
-                emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
+                emitNativeEvent ("intervalVideo", videoPayload);
                 lastPublishedIntervalVideoGeneration = presentation->generation;
             }
         }
@@ -818,7 +827,7 @@ void WebViewHost::publishState()
             video.setProperty ("clear", true);
             video.setProperty ("state", "staged");
             video.setProperty ("sourceHint", juce::String (juce::CharPointer_UTF8 ("NATIVE A/V PIPELINE — REMOTE INTERVAL CLEARED")));
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("intervalVideo", videoPayload));
+            emitNativeEvent ("intervalVideo", videoPayload);
             lastPublishedIntervalVideoGeneration = 0;
         }
 
@@ -847,7 +856,7 @@ void WebViewHost::publishState()
             video.setProperty ("peerId", nativeVideo->getProperty ("realtimePeerId"));
             video.setProperty ("width", nativeVideo->getProperty ("realtimeFrameWidth"));
             video.setProperty ("height", nativeVideo->getProperty ("realtimeFrameHeight"));
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
+            emitNativeEvent ("realtimeVideo", videoPayload);
             lastPublishedRealtimeVideoGeneration = static_cast<std::uint64_t> (realtimeGeneration);
         }
         else if (lastPublishedRealtimeVideoGeneration != 0
@@ -855,7 +864,7 @@ void WebViewHost::publishState()
         {
             auto videoPayload = makeObject();
             objectFor (videoPayload).setProperty ("clear", true);
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideo", videoPayload));
+            emitNativeEvent ("realtimeVideo", videoPayload);
             lastPublishedRealtimeVideoGeneration = 0;
         }
 
@@ -885,7 +894,7 @@ void WebViewHost::publishState()
             }
             auto auPayload = makeObject();
             objectFor (auPayload).setProperty ("frames", frames);
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("realtimeVideoAu", auPayload));
+            emitNativeEvent ("realtimeVideoAu", auPayload);
         }
     }
 
@@ -914,7 +923,7 @@ void WebViewHost::publishState()
             preview.setProperty ("width", nativeVideo->getProperty ("localPreviewWidth"));
             preview.setProperty ("height", nativeVideo->getProperty ("localPreviewHeight"));
             preview.setProperty ("detail", juce::String (juce::CharPointer_UTF8 ("NATIVE JPEG PREVIEW — CURRENT CAMERA SOURCE")));
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("localCameraPreview", previewPayload));
+            emitNativeEvent ("localCameraPreview", previewPayload);
             lastPublishedLocalCameraPreviewGeneration = static_cast<std::uint64_t> (
                 localPreviewGeneration);
         }
@@ -927,7 +936,7 @@ void WebViewHost::publishState()
             preview.setProperty ("running", false);
             preview.setProperty ("clear", true);
             preview.setProperty ("detail", "Native camera preview stopped.");
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("localCameraPreview", previewPayload));
+            emitNativeEvent ("localCameraPreview", previewPayload);
             lastPublishedLocalCameraPreviewGeneration = 0;
         }
     }
@@ -969,7 +978,7 @@ void WebViewHost::publishState()
                              nativeVideo->getProperty ("gpuPreviewDetail"));
         capture.setProperty ("error", nativeVideo->getProperty ("error"));
         capture.setProperty ("detail", nativeVideo->getProperty ("detail"));
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("videoCapture", capturePayload));
+        emitNativeEvent ("videoCapture", capturePayload);
     }
 
     if (const auto* audio = childObject (*root, "audio"))
@@ -991,7 +1000,7 @@ void WebViewHost::publishState()
         // choose a working driver or endpoint. Keep this in the inline audio
         // hardware state instead of raising the full-screen room-error layer.
         audioPayloadObject.setProperty ("startupError", audio->getProperty ("startupError"));
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("audio", audioPayload));
+        emitNativeEvent ("audio", audioPayload);
 
         auto meterPayload = makeObject();
         auto& meter = objectFor (meterPayload);
@@ -1001,7 +1010,7 @@ void WebViewHost::publishState()
             const auto peak = static_cast<float> (audio->getProperty ("inputPeak"));
             meter.setProperty ("db", 20.0f * std::log10 (juce::jmax (peak, 0.000001f)));
         }
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("meter", meterPayload));
+        emitNativeEvent ("meter", meterPayload);
 
         const auto* room = childObject (*root, "room");
         const auto* transport = nativeTransport;
@@ -1058,7 +1067,7 @@ void WebViewHost::publishState()
         diagnostics.setProperty ("mediaDetail", nativeMedia != nullptr
                                                     ? nativeMedia->getProperty ("detail")
                                                     : juce::var {});
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("diagnostics", diagnosticsPayload));
+        emitNativeEvent ("diagnostics", diagnosticsPayload);
 
         // Keep interval I/O separate from generic room status so the page can
         // show concrete proof of capture -> send -> receive -> release rather
@@ -1094,7 +1103,7 @@ void WebViewHost::publishState()
                                nativeMedia->getProperty ("realtimeReceivedPackets"));
             media.setProperty ("realtimeDecodedPackets",
                                nativeMedia->getProperty ("realtimeDecodedPackets"));
-            emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("media", mediaPayload));
+            emitNativeEvent ("media", mediaPayload);
         }
 
         // Do not turn an audio-startup failure into a blocking room overlay.
@@ -1113,7 +1122,7 @@ void WebViewHost::publishState()
         object.setProperty ("available", metronome->getProperty ("available"));
         object.setProperty ("gain", metronome->getProperty ("gain"));
         object.setProperty ("detail", metronome->getProperty ("detail"));
-        emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("metronome", payload));
+        emitNativeEvent ("metronome", payload);
     }
 }
 
@@ -1137,7 +1146,7 @@ void WebViewHost::pageFinishedLoading (const juce::String& url)
 
     auto payload = makeObject();
     objectFor (payload).setProperty ("message", "Native companion bridge ready");
-    emitEventIfBrowserIsVisible (nativeEventId, makeEvent ("event", payload));
+    emitNativeEvent ("event", payload);
 }
 
 void WebViewHost::newWindowAttemptingToLoad (const juce::String& newURL)

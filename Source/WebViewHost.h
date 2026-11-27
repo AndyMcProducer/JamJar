@@ -7,12 +7,15 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace ninjam
 {
+
+class LocalWebServer;
 
 class WebViewHost final : public juce::WebBrowserComponent,
                           private juce::Timer
@@ -58,7 +61,19 @@ public:
         const std::string& peerId,
         std::uint64_t generation)>;
 
+    // Shared between the WebView2 resource provider and the localhost HTTP
+    // server so both surfaces expose identical frame routes and validation.
+    struct ResourceProviderState
+    {
+        std::mutex mutex;
+        IntervalVideoFrameProvider intervalVideoFrameProvider;
+        LocalCameraPreviewFrameProvider localCameraPreviewFrameProvider;
+        RealtimeVideoFrameProvider realtimeVideoFrameProvider;
+    };
+
     explicit WebViewHost (CompanionEngine& engine);
+    WebViewHost (CompanionEngine& engine,
+                 std::shared_ptr<ResourceProviderState> resourceProviderState);
     ~WebViewHost() override;
 
     // Thread-safe. The provider may be called by the WebView resource thread,
@@ -70,17 +85,19 @@ public:
     // The sole route exposed to this provider is realtime-video/frame.jpg?g=<generation>.
     void setRealtimeVideoFrameProvider (RealtimeVideoFrameProvider provider);
 
-private:
-    struct ResourceProviderState;
+    // Events are mirrored to the localhost web server (when one is attached)
+    // so the same page bundle works when served over plain HTTP.
+    void setLocalWebServer (LocalWebServer* server) noexcept;
 
-    WebViewHost (CompanionEngine& engine,
-                 std::shared_ptr<ResourceProviderState> resourceProviderState);
-
-    static juce::WebBrowserComponent::Options makeOptions (
-        CompanionEngine& engine,
-        const std::shared_ptr<ResourceProviderState>& resourceProviderState);
+    // Resolves a bundle path (optionally with a query string) using the exact
+    // rules the WebView2 resource provider applies. Used by LocalWebServer.
     static std::optional<juce::WebBrowserComponent::Resource> resourceForPath (
         const juce::String& path,
+        const std::shared_ptr<ResourceProviderState>& resourceProviderState);
+
+private:
+    static juce::WebBrowserComponent::Options makeOptions (
+        CompanionEngine& engine,
         const std::shared_ptr<ResourceProviderState>& resourceProviderState);
     static std::optional<juce::WebBrowserComponent::Resource> intervalVideoResourceForPath (
         const juce::String& query,
@@ -95,12 +112,14 @@ private:
 
     void timerCallback() override;
     void publishState();
+    void emitNativeEvent (const juce::String& type, const juce::var& payload);
     bool pageAboutToLoad (const juce::String& newURL) override;
     void pageFinishedLoading (const juce::String& url) override;
     void newWindowAttemptingToLoad (const juce::String& newURL) override;
 
     CompanionEngine& engine;
     std::shared_ptr<ResourceProviderState> resourceProviderState;
+    LocalWebServer* localWebServer = nullptr;
     std::uint64_t lastPublishedIntervalVideoGeneration = 0;
     std::uint64_t lastPublishedLocalCameraPreviewGeneration = 0;
     std::uint64_t lastPublishedRealtimeVideoGeneration = 0;
