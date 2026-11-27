@@ -620,12 +620,10 @@ std::optional<juce::WebBrowserComponent::Resource> WebViewHost::realtimeVideoRes
 
 juce::String WebViewHost::mimeTypeFor (const juce::String& path)
 {
-    auto fileName = path.fromFirstOccurrenceOf ("?", false, false)
-                        .fromFirstOccurrenceOf ("#", false, false)
-                        .fromLastOccurrenceOf ("/", false, false);
-    const auto dot = fileName.lastIndexOfChar ('.');
-    const auto extension = dot >= 0 ? fileName.substring (dot).toLowerCase()
-                                    : juce::String {};
+    const auto slash = path.lastIndexOfChar ('/');
+    const auto dot = path.lastIndexOfChar ('.');
+    const auto extension = dot > slash ? path.substring (dot).toLowerCase()
+                                       : juce::String {};
 
     if (extension == ".html" || extension == ".htm") return "text/html; charset=utf-8";
     if (extension == ".js" || extension == ".mjs")   return "text/javascript; charset=utf-8";

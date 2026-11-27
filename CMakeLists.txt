@@ -147,6 +147,60 @@ if (NINJAM_VPX_DIR AND EXISTS "${NINJAM_VPX_DIR}/include/vpx/vpx_encoder.h")
     endif()
 endif()
 
+# FFmpeg (libavcodec/avformat/avdevice/avutil/swscale) provides the portable
+# camera capture + H.264 encode/decode backend on Windows, macOS, and Linux,
+# with hardware encode/decode (nvenc/amf/qsv/videotoolbox/vaapi/d3d11va) where
+# the driver stack exposes it and libopenh264 as the BSD software fallback.
+# NINJAM_FFMPEG_DIR points at an install root laid out like vcpkg's
+# installed/<triplet> (include/libavcodec/avcodec.h + lib/). When unset on
+# Windows the build keeps the Media Foundation backend; elsewhere video is
+# simply unavailable.
+set(NINJAM_FFMPEG_DIR "" CACHE PATH
+    "Path to an FFmpeg install root (include/libavcodec + lib). Empty keeps the platform default backend.")
+set(NINJAM_HAS_FFMPEG OFF)
+set(NINJAM_FFMPEG_INCLUDE_DIR "")
+set(NINJAM_FFMPEG_LIBRARIES "")
+set(NINJAM_FFMPEG_DLL_DIR "")
+if (NINJAM_FFMPEG_DIR AND EXISTS "${NINJAM_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+    set(NINJAM_FFMPEG_INCLUDE_DIR "${NINJAM_FFMPEG_DIR}/include")
+    # Resolve each library to a concrete file so static archives, Windows
+    # import libraries, and Unix shared objects all link the same way.
+    foreach (ffmpeg_lib avcodec avformat avdevice avutil swscale swresample)
+        foreach (ffmpeg_candidate
+            "${NINJAM_FFMPEG_DIR}/lib/${ffmpeg_lib}.lib"
+            "${NINJAM_FFMPEG_DIR}/lib/${ffmpeg_lib}.a"
+            "${NINJAM_FFMPEG_DIR}/lib/lib${ffmpeg_lib}.a"
+            "${NINJAM_FFMPEG_DIR}/lib/lib${ffmpeg_lib}.so"
+            "${NINJAM_FFMPEG_DIR}/lib/lib${ffmpeg_lib}.dylib")
+            if (EXISTS "${ffmpeg_candidate}")
+                list(APPEND NINJAM_FFMPEG_LIBRARIES "${ffmpeg_candidate}")
+                break()
+            endif()
+        endforeach()
+    endforeach()
+    list(LENGTH NINJAM_FFMPEG_LIBRARIES ffmpeg_lib_count)
+    if (ffmpeg_lib_count EQUAL 6)
+        set(NINJAM_HAS_FFMPEG ON)
+        # Shared FFmpeg installs keep runtime DLLs next to the import libraries.
+        if (EXISTS "${NINJAM_FFMPEG_DIR}/bin")
+            set(NINJAM_FFMPEG_DLL_DIR "${NINJAM_FFMPEG_DIR}/bin")
+        endif()
+        message(STATUS "FFmpeg camera backend enabled: ${NINJAM_FFMPEG_DIR}")
+    else()
+        message(WARNING "NINJAM_FFMPEG_DIR was set but only ${ffmpeg_lib_count}/6 FFmpeg libraries were found; keeping the default video backend.")
+        set(NINJAM_FFMPEG_LIBRARIES "")
+    endif()
+elseif (NINJAM_FFMPEG_DIR)
+    message(WARNING "NINJAM_FFMPEG_DIR was set but ${NINJAM_FFMPEG_DIR}/include/libavcodec/avcodec.h was not found; keeping the default video backend.")
+endif()
+
+# Pick the video backend translation unit. FFmpeg wins wherever it is
+# provisioned; MediaFoundationVideo.cpp remains the Windows-only fallback.
+set(NINJAM_VIDEO_BACKEND_SOURCE Source/MediaFoundationVideo.cpp)
+if (NINJAM_HAS_FFMPEG)
+    set(NINJAM_VIDEO_BACKEND_SOURCE Source/FfmpegVideo.cpp)
+endif()
+
 juce_add_gui_app(NINJAMCompanion
     COMPANY_NAME "JamJar"
     PRODUCT_NAME "JamJar"
@@ -177,7 +231,7 @@ set(NINJAM_SHARED_SOURCES
     Source/AvIntervalPlayoutScheduler.h
     Source/AvIntervalPlayoutScheduler.cpp
     Source/MediaFoundationVideo.h
-    Source/MediaFoundationVideo.cpp
+    ${NINJAM_VIDEO_BACKEND_SOURCE}
     Source/NativeSignalingTransport.h
     Source/NativeSignalingTransport.cpp
     Source/NativeRoomView.h
@@ -255,9 +309,29 @@ if (NINJAM_HAS_VPX)
     target_link_libraries(NINJAMCompanion PRIVATE "${NINJAM_VPX_LIBRARY}")
 endif()
 
+if (NINJAM_HAS_FFMPEG)
+    target_include_directories(NINJAMCompanion PRIVATE "${NINJAM_FFMPEG_INCLUDE_DIR}")
+    target_link_libraries(NINJAMCompanion PRIVATE ${NINJAM_FFMPEG_LIBRARIES})
+    if (NINJAM_FFMPEG_DLL_DIR)
+        file(GLOB NINJAM_COMPANION_FFMPEG_DLLS
+            "${NINJAM_FFMPEG_DLL_DIR}/av*.dll"
+            "${NINJAM_FFMPEG_DLL_DIR}/sw*.dll"
+            "${NINJAM_FFMPEG_DLL_DIR}/openh264*.dll"
+            "${NINJAM_FFMPEG_DLL_DIR}/libmfx*.dll"
+            "${NINJAM_FFMPEG_DLL_DIR}/ffnvcodec*.dll")
+        if (NINJAM_COMPANION_FFMPEG_DLLS)
+            add_custom_command(TARGET NINJAMCompanion POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${NINJAM_COMPANION_FFMPEG_DLLS}
+                    $<TARGET_FILE_DIR:NINJAMCompanion>)
+        endif()
+    endif()
+endif()
+
 if (WIN32)
-    # Native camera/H.264 capture and decode use the in-box Media Foundation
-    # APIs. No FFmpeg binary is bundled or loaded by the companion.
+    # Native camera/H.264 capture and decode. The Media Foundation libraries
+    # stay linked for the D3D11 camera preview and WIC paths regardless of
+    # which video backend is compiled in.
     target_link_libraries(NINJAMCompanion PRIVATE
         mf mfplat mfreadwrite mfuuid ole32 windowscodecs
         d3d11 dxgi d3dcompiler)
@@ -327,6 +401,11 @@ endif()
 if (NINJAM_HAS_VPX)
     target_include_directories(JamJarPlugin PRIVATE "${NINJAM_VPX_INCLUDE_DIR}")
     target_link_libraries(JamJarPlugin PRIVATE "${NINJAM_VPX_LIBRARY}")
+endif()
+
+if (NINJAM_HAS_FFMPEG)
+    target_include_directories(JamJarPlugin PRIVATE "${NINJAM_FFMPEG_INCLUDE_DIR}")
+    target_link_libraries(JamJarPlugin PRIVATE ${NINJAM_FFMPEG_LIBRARIES})
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -537,7 +616,7 @@ if (NINJAM_BUILD_TRANSPORT_TESTS AND WIN32)
     add_executable(NINJAMMediaFoundationVideoTests
         tests/MediaFoundationVideoTests.cpp
         Source/MediaFoundationVideo.h
-        Source/MediaFoundationVideo.cpp
+        ${NINJAM_VIDEO_BACKEND_SOURCE}
         Source/Vp8IntervalCodec.h
         Source/Vp8IntervalCodec.cpp
         Source/AvIntervalPayload.h
@@ -555,6 +634,26 @@ if (NINJAM_BUILD_TRANSPORT_TESTS AND WIN32)
             PRIVATE "${NINJAM_VPX_INCLUDE_DIR}")
         target_link_libraries(NINJAMMediaFoundationVideoTests
             PRIVATE "${NINJAM_VPX_LIBRARY}")
+    endif()
+    if (NINJAM_HAS_FFMPEG)
+        target_include_directories(NINJAMMediaFoundationVideoTests
+            PRIVATE "${NINJAM_FFMPEG_INCLUDE_DIR}")
+        target_link_libraries(NINJAMMediaFoundationVideoTests
+            PRIVATE ${NINJAM_FFMPEG_LIBRARIES})
+        if (NINJAM_FFMPEG_DLL_DIR)
+            file(GLOB NINJAM_TEST_FFMPEG_DLLS
+                "${NINJAM_FFMPEG_DLL_DIR}/av*.dll"
+                "${NINJAM_FFMPEG_DLL_DIR}/sw*.dll"
+                "${NINJAM_FFMPEG_DLL_DIR}/openh264*.dll"
+                "${NINJAM_FFMPEG_DLL_DIR}/libmfx*.dll"
+                "${NINJAM_FFMPEG_DLL_DIR}/ffnvcodec*.dll")
+            if (NINJAM_TEST_FFMPEG_DLLS)
+                add_custom_command(TARGET NINJAMMediaFoundationVideoTests POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        ${NINJAM_TEST_FFMPEG_DLLS}
+                        $<TARGET_FILE_DIR:NINJAMMediaFoundationVideoTests>)
+            endif()
+        endif()
     endif()
     set_target_properties(NINJAMMediaFoundationVideoTests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/transport-tests")
