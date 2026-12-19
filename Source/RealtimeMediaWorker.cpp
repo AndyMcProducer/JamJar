@@ -206,8 +206,13 @@ void RealtimeMediaWorker::drainLocalCapture()
     std::array<float*, 2> planar { capturePlanar[0].data(), capturePlanar[1].data() };
     for (int index = 0; index < maximumCaptureDrainsPerIteration; ++index)
     {
+        // Only drain what still fits in the current 20 ms frame. Draining a
+        // whole frame on top of a partly filled one overran captureInterleaved
+        // (debug: "array subscript out of range"; release: memory corruption).
+        const auto frameSize = static_cast<std::size_t> (opusSamplesPerFrame);
+        const auto room = frameSize - std::min (capturedFrames, frameSize);
         const auto drained = settings.audioEngine->drainCapturedAudio (
-            planar.data(), settings.captureChannels, static_cast<int> (opusSamplesPerFrame));
+            planar.data(), settings.captureChannels, static_cast<int> (room));
         if (drained.samplesRead <= 0)
             break;
 

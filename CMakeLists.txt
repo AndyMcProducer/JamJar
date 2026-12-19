@@ -127,6 +127,75 @@ if (NINJAM_ENABLE_OPUS_CODEC)
     endif()
 endif()
 
+# AOO (Audio over OSC), vendored under third_party/aoo (BSD-licensed), powers
+# the Sonobus room type: aoonet peer discovery plus per-peer Opus audio
+# streams. The aoo client/server core, codecs, and its bundled oscpack/md5
+# dependencies build as one static library shared by the app and plugin.
+set(NINJAM_HAS_AOO OFF)
+set(NINJAM_AOO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/aoo")
+if (EXISTS "${NINJAM_AOO_DIR}/lib/src/client.cpp")
+    set(NINJAM_HAS_AOO ON)
+
+    set(NINJAM_AOO_SOURCES
+        "${NINJAM_AOO_DIR}/lib/src/client.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/codec_pcm.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/common.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/net_utils.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/sink.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/source.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/sync.cpp"
+        "${NINJAM_AOO_DIR}/lib/src/time.cpp"
+        "${NINJAM_AOO_DIR}/deps/md5/md5.c"
+        "${NINJAM_AOO_DIR}/deps/oscpack/osc/OscOutboundPacketStream.cpp"
+        "${NINJAM_AOO_DIR}/deps/oscpack/osc/OscPrintReceivedElements.cpp"
+        "${NINJAM_AOO_DIR}/deps/oscpack/osc/OscReceivedElements.cpp"
+        "${NINJAM_AOO_DIR}/deps/oscpack/osc/OscTypes.cpp")
+
+    set(NINJAM_AOO_USES_OPUS OFF)
+    if (NINJAM_HAS_OPUS_CODEC)
+        list(APPEND NINJAM_AOO_SOURCES "${NINJAM_AOO_DIR}/lib/src/codec_opus.cpp")
+        set(NINJAM_AOO_USES_OPUS ON)
+    endif()
+
+    add_library(ninjam_aoo STATIC ${NINJAM_AOO_SOURCES})
+    target_include_directories(ninjam_aoo
+        PUBLIC "${NINJAM_AOO_DIR}/lib" "${NINJAM_AOO_DIR}/deps")
+    target_compile_definitions(ninjam_aoo
+        PUBLIC USE_CODEC_OPUS=$<BOOL:${NINJAM_AOO_USES_OPUS}>
+               AOO_STATIC
+               AOO_TIMEFILTER_CHECK=0)
+    if (NINJAM_AOO_USES_OPUS)
+        target_link_libraries(ninjam_aoo PUBLIC Opus::opus)
+
+        # aoo includes opus headers as <opus/opus_multistream.h>, but the
+        # libopus source tree ships them flat under include/. Stage a copy
+        # under an opus/ directory at configure time so the include resolves.
+        set(NINJAM_AOO_OPUS_SHIM "${CMAKE_BINARY_DIR}/aoo_opus_shim")
+        file(MAKE_DIRECTORY "${NINJAM_AOO_OPUS_SHIM}/opus")
+        file(COPY "${NINJAM_OPUS_DIR}/include/" DESTINATION "${NINJAM_AOO_OPUS_SHIM}/opus"
+             FILES_MATCHING PATTERN "*.h")
+        target_include_directories(ninjam_aoo PUBLIC "${NINJAM_AOO_OPUS_SHIM}")
+    endif()
+    if (WIN32)
+        target_link_libraries(ninjam_aoo PUBLIC ws2_32 winmm)
+    endif()
+else()
+    message(STATUS
+        "third_party/aoo not found; Sonobus room support will be disabled.")
+endif()
+
+# chalkwalk-ninjam: MIT-licensed NINJAM wire protocol + Vorbis codec.
+# add_subdirectory builds the protocol/clock/codec sources plus the vendored
+# libogg/libvorbis modules it needs.
+set(NINJAM_HAS_NINJAM_PROTOCOL OFF)
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/chalkwalk-ninjam/CMakeLists.txt")
+    add_subdirectory(third_party/chalkwalk-ninjam)
+    set(NINJAM_HAS_NINJAM_PROTOCOL ON)
+else()
+    message(STATUS
+        "third_party/chalkwalk-ninjam not found; NINJAM room support will be disabled.")
+endif()
+
 # libvpx is optional: interval VP8 video stays disabled until a platform
 # libvpx install is supplied. The codec wrapper compiles either way and
 # reports notCompiled when NINJAM_HAS_VPX is off.
@@ -255,6 +324,18 @@ set(NINJAM_SHARED_OPUS_SOURCES
     Source/Vp8IntervalCodec.h
     Source/Vp8IntervalCodec.cpp)
 
+if (NINJAM_HAS_AOO)
+    list(APPEND NINJAM_SHARED_SOURCES
+        Source/SonobusClient.h
+        Source/SonobusClient.cpp)
+endif()
+
+if (NINJAM_HAS_NINJAM_PROTOCOL)
+    list(APPEND NINJAM_SHARED_SOURCES
+        Source/NinjamClient.h
+        Source/NinjamClient.cpp)
+endif()
+
 target_sources(NINJAMCompanion
     PRIVATE
         ${NINJAM_SHARED_SOURCES}
@@ -281,6 +362,8 @@ target_compile_definitions(NINJAMCompanion
         NINJAM_WEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/web"
         NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
         NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
+        NINJAM_HAS_AOO=$<BOOL:${NINJAM_HAS_AOO}>
+        NINJAM_HAS_NINJAM_PROTOCOL=$<BOOL:${NINJAM_HAS_NINJAM_PROTOCOL}>
         NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(NINJAMCompanion
@@ -304,6 +387,14 @@ endif()
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_link_libraries(NINJAMCompanion PRIVATE Opus::opus)
+endif()
+
+if (NINJAM_HAS_AOO)
+    target_link_libraries(NINJAMCompanion PRIVATE ninjam_aoo)
+endif()
+
+if (NINJAM_HAS_NINJAM_PROTOCOL)
+    target_link_libraries(NINJAMCompanion PRIVATE chalkwalk_ninjam)
 endif()
 
 if (NINJAM_HAS_VPX)
@@ -378,6 +469,8 @@ target_compile_definitions(JamJarPlugin
         JUCE_REPORT_APP_USAGE=0
         NINJAM_HAS_LIBDATACHANNEL=$<BOOL:${NINJAM_HAS_LIBDATACHANNEL}>
         NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
+        NINJAM_HAS_AOO=$<BOOL:${NINJAM_HAS_AOO}>
+        NINJAM_HAS_NINJAM_PROTOCOL=$<BOOL:${NINJAM_HAS_NINJAM_PROTOCOL}>
         NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(JamJarPlugin
@@ -398,6 +491,14 @@ endif()
 
 if (NINJAM_HAS_OPUS_CODEC)
     target_link_libraries(JamJarPlugin PRIVATE Opus::opus)
+endif()
+
+if (NINJAM_HAS_AOO)
+    target_link_libraries(JamJarPlugin PRIVATE ninjam_aoo)
+endif()
+
+if (NINJAM_HAS_NINJAM_PROTOCOL)
+    target_link_libraries(JamJarPlugin PRIVATE chalkwalk_ninjam)
 endif()
 
 if (NINJAM_HAS_VPX)

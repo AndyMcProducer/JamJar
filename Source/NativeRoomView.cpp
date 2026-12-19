@@ -251,6 +251,9 @@ public:
         g.setFont (uiFont (9.5f));
         juce::String subText = isSelf ? "YOU" : (instrument.isNotEmpty() ? instrument.toUpperCase() : "PEER");
         if (host) subText += juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  HOST"));
+        if (channelCount > 2)
+            subText += juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  "))
+                       + juce::String (channelCount) + "CH";
         g.drawText (subText, sub.withTrimmedLeft (2), juce::Justification::centredLeft, true);
 
         // meter: -60..+6 dB, green to amber at -12 dB, red above -3 dB
@@ -302,7 +305,10 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
-        cameraTile.setBounds (r.removeFromTop (r.getWidth() * 9 / 16));
+        // 16:9 camera, but never more than ~40% of the strip so the fader
+        // keeps a usable throw when strips are wide and short.
+        cameraTile.setBounds (r.removeFromTop (juce::jmin (r.getWidth() * 9 / 16,
+                                                           r.getHeight() * 2 / 5)));
         r.removeFromTop (4);
         nameBounds = r.removeFromTop (32);
         r.removeFromTop (4);
@@ -349,6 +355,15 @@ public:
 
     void setLevel (float linearPeak) { targetLevel = juce::jmax (0.0f, linearPeak); }
 
+    void setChannelCount (int count)
+    {
+        if (count != channelCount)
+        {
+            channelCount = count;
+            repaint();
+        }
+    }
+
     void setMix (bool muted, bool solo)
     {
         muteButton.setToggleState (muted, juce::dontSendNotification);
@@ -388,6 +403,7 @@ private:
     juce::String instrument;
     bool host = false;
     bool isSelf = false;
+    int channelCount = 0;
     float targetLevel = 0.0f;
     float displayLevel = 0.0f;
     float peakHold = 0.0f;
@@ -675,6 +691,15 @@ public:
             return;
         }
 
+        if (button.getToggleState())
+        {
+            g.setColour (limeColour.withAlpha (down ? 0.26f : 0.16f));
+            g.fillRoundedRectangle (bounds, corner);
+            g.setColour (limeColour.withAlpha (0.75f));
+            g.drawRoundedRectangle (bounds, corner, 1.0f);
+            return;
+        }
+
         const auto danger = static_cast<bool> (props.getWithDefault ("danger", false));
         const auto accent = danger ? coralColour : lineColour.brighter (0.35f);
         g.setColour (danger ? coralColour.withAlpha (down ? 0.28f : over ? 0.2f : 0.12f)
@@ -689,6 +714,7 @@ public:
         const auto& props = button.getProperties();
         const auto colour = props.getWithDefault ("primary", false) ? bgColour
                           : props.getWithDefault ("danger", false) ? coralColour
+                          : button.getToggleState() ? limeColour
                           : button.findColour (juce::TextButton::textColourOffId);
         g.setColour (colour.withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f));
         g.setFont (getTextButtonFont (button, button.getHeight()));
@@ -724,6 +750,90 @@ public:
         g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (6, 0),
                           juce::Justification::centred, 1);
     }
+};
+
+// ---------------------------------------------------------------------------
+// Pop-out video wall: the stage video in its own resizable window. Closing
+// only hides it, so the main view's "Video wall" button can bring it back.
+// ---------------------------------------------------------------------------
+
+class NativeRoomView::VideoWallWindow final : public juce::DocumentWindow
+{
+public:
+    VideoWallWindow (juce::Component& content, std::function<void()> onClosed)
+        : juce::DocumentWindow ("JamJar - Video wall", bgColour,
+                                juce::DocumentWindow::allButtons),
+          closed (std::move (onClosed))
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&content, false);
+        setResizable (true, false);
+        setResizeLimits (320, 180, 8192, 8192);
+        centreWithSize (960, 540);
+    }
+
+    void closeButtonPressed() override
+    {
+        setVisible (false);
+        if (closed)
+            closed();
+    }
+
+private:
+    std::function<void()> closed;
+};
+
+// ---------------------------------------------------------------------------
+// Vertical divider between the centre and the chat rail: a thin line that
+// lights up on hover and drags to resize the rail.
+// ---------------------------------------------------------------------------
+
+class NativeRoomView::RailDivider final : public juce::Component
+{
+public:
+    std::function<void (int deltaX)> onDrag;
+    std::function<void()> onDragEnd;
+
+    RailDivider()
+    {
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+        setRepaintsOnMouseActivity (true);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto active = isMouseOverOrDragging();
+        const auto x = (float) getWidth() * 0.5f;
+        g.setColour (active ? limeColour.withAlpha (0.8f) : lineColour);
+        g.fillRect (juce::Rectangle<float> (x - (active ? 1.0f : 0.5f), 4.0f,
+                                            active ? 2.0f : 1.0f, (float) getHeight() - 8.0f));
+        // Grip dots in the middle.
+        g.setColour (active ? limeColour : mutedColour.withAlpha (0.6f));
+        for (int i = -1; i <= 1; ++i)
+            g.fillEllipse (x - 1.5f, (float) getHeight() * 0.5f + (float) i * 7.0f - 1.5f, 3.0f, 3.0f);
+    }
+
+    void mouseDown (const juce::MouseEvent& event) override
+    {
+        lastScreenX = event.getScreenX();
+    }
+
+    void mouseDrag (const juce::MouseEvent& event) override
+    {
+        const auto delta = event.getScreenX() - lastScreenX;
+        lastScreenX = event.getScreenX();
+        if (delta != 0 && onDrag)
+            onDrag (delta);
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (onDragEnd)
+            onDragEnd();
+    }
+
+private:
+    int lastScreenX = 0;
 };
 
 class NativeRoomView::CogButton final : public juce::Button
@@ -892,8 +1002,11 @@ public:
 
         g.setFont (uiFont (10.0f));
         g.setColour (mutedColour);
+        auto modeLabel = propString (room, "mode");
+        if (modeLabel == "sonobus") modeLabel = "AOO / OPUS";
+        if (modeLabel == "ninjam") modeLabel = "NINJAM / OGG VORBIS";
         juce::String detail = propString (room, "kind") + juce::String (juce::CharPointer_UTF8 ("  ·  "))
-                            + propString (room, "mode");
+                            + modeLabel;
         const auto peers = propNumber (room, "peerCount",
                                        propNumber (room, "peers", -1.0));
         if (peers >= 0.0)
@@ -959,6 +1072,36 @@ juce::String countryCodeFromLabel (const juce::String& label)
     return {};
 }
 
+// Well-known public NINJAM servers, shown instantly while the live list
+// (autosong.ninjam.com/serverlist.php — the same feed the official client
+// uses) is fetched in the background. users/bpm/bpi are approximations used
+// only until the live list arrives.
+struct NinjamFallbackServer
+{
+    const char* addr;
+    int users;
+    int bpm;
+    int bpi;
+};
+
+const NinjamFallbackServer kNinjamFallbackServers[] = {
+    { "ninbot.com:2049", 1, 90, 12 },
+    { "ninbot.com:2050", 1, 110, 16 },
+    { "ninbot.com:2051", 2, 90, 16 },
+    { "ninbot.com:2052", 1, 130, 32 },
+    { "ninbot.com:2053", 5, 100, 16 },
+    { "ninbot.com:2054", 1, 120, 16 },
+    { "ninjamer.com:2049", 1, 120, 16 },
+    { "ninjamer.com:2050", 1, 140, 16 },
+    { "ninjamer.com:2051", 1, 110, 12 },
+    { "ninjamer.com:2052", 1, 110, 8 },
+    { "mutantlab.com:2049", 0, 110, 16 },
+    { "musicorner.redirectme.net:2050", 0, 120, 16 },
+    { "ninbot.rootsociety.nl:8001", 1, 120, 32 },
+    { "ninjam.bot.nu:2049", 0, 140, 16 },
+    { "getaroom-na.ninjam.com:2049", 0, 0, 0 }
+};
+
 } // namespace
 
 NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
@@ -984,7 +1127,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         editor->setJustification (juce::Justification::centredLeft);
         editor->setIndents (10, 0);
     }
-    for (auto* chip : { &intervalModeButton, &realtimeModeButton, &hangoutButton, &listedButton })
+    for (auto* chip : { &intervalModeButton, &realtimeModeButton, &hangoutButton, &sonobusButton, &ninjamButton, &listedButton })
         chip->getProperties().set ("chip", true);
     // Interval/Realtime read as one segmented control.
     intervalModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
@@ -1009,11 +1152,22 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     {
         intervalModeButton.setToggleState (true, juce::dontSendNotification);
         realtimeModeButton.setToggleState (false, juce::dontSendNotification);
+        sonobusButton.setToggleState (false, juce::dontSendNotification);
+        ninjamButton.setToggleState (false, juce::dontSendNotification);
+        // Hangouts are realtime-only, so choosing Interval ends hangout mode.
+        hangoutButton.setToggleState (false, juce::dontSendNotification);
+        roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+        refreshRoomListForMode();
     };
     realtimeModeButton.onClick = [this]
     {
         realtimeModeButton.setToggleState (true, juce::dontSendNotification);
         intervalModeButton.setToggleState (false, juce::dontSendNotification);
+        sonobusButton.setToggleState (false, juce::dontSendNotification);
+        ninjamButton.setToggleState (false, juce::dontSendNotification);
+        // Hangouts run realtime, so a hangout stays selected here.
+        roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+        refreshRoomListForMode();
     };
     hangoutButton.setClickingTogglesState (true);
     hangoutButton.setTooltip ("Hangout rooms always run realtime with a shared stream stage");
@@ -1024,7 +1178,47 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
             // The signalling service pairs hangout rooms with realtime mode.
             realtimeModeButton.setToggleState (true, juce::dontSendNotification);
             intervalModeButton.setToggleState (false, juce::dontSendNotification);
+            sonobusButton.setToggleState (false, juce::dontSendNotification);
+            ninjamButton.setToggleState (false, juce::dontSendNotification);
+            roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
         }
+        refreshRoomListForMode();
+    };
+    sonobusButton.setClickingTogglesState (true);
+    sonobusButton.setTooltip ("Join a Sonobus group over AOO/Opus; Join with an empty room browses public groups");
+    sonobusButton.onClick = [this]
+    {
+        if (sonobusButton.getToggleState())
+        {
+            intervalModeButton.setToggleState (false, juce::dontSendNotification);
+            realtimeModeButton.setToggleState (false, juce::dontSendNotification);
+            hangoutButton.setToggleState (false, juce::dontSendNotification);
+            ninjamButton.setToggleState (false, juce::dontSendNotification);
+            roomsHeading.setText ("SONOBUS GROUPS", juce::dontSendNotification);
+        }
+        else
+        {
+            roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+        }
+        refreshRoomListForMode();
+    };
+    ninjamButton.setClickingTogglesState (true);
+    ninjamButton.setTooltip ("Join a NINJAM server over the interval protocol (TCP + Ogg Vorbis); the room field takes host or host:port");
+    ninjamButton.onClick = [this]
+    {
+        if (ninjamButton.getToggleState())
+        {
+            intervalModeButton.setToggleState (false, juce::dontSendNotification);
+            realtimeModeButton.setToggleState (false, juce::dontSendNotification);
+            hangoutButton.setToggleState (false, juce::dontSendNotification);
+            sonobusButton.setToggleState (false, juce::dontSendNotification);
+            roomsHeading.setText ("NINJAM SERVERS", juce::dontSendNotification);
+        }
+        else
+        {
+            roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+        }
+        refreshRoomListForMode();
     };
     listedButton.setClickingTogglesState (true);
     listedButton.setToggleState (true, juce::dontSendNotification);
@@ -1047,6 +1241,8 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                      static_cast<juce::Component*> (&intervalModeButton),
                      static_cast<juce::Component*> (&realtimeModeButton),
                      static_cast<juce::Component*> (&hangoutButton),
+                     static_cast<juce::Component*> (&sonobusButton),
+                     static_cast<juce::Component*> (&ninjamButton),
                      static_cast<juce::Component*> (&listedButton),
                      static_cast<juce::Component*> (&joinButton),
                      static_cast<juce::Component*> (&statusLabel) })
@@ -1062,7 +1258,20 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     publicRoomList.setRowHeight (46);
     publicRoomList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     publicRoomList.setColour (juce::ListBox::outlineColourId, lineColour);
-    refreshRoomsButton.onClick = [this] { fetchPublicRooms(); };
+    refreshRoomsButton.onClick = [this]
+    {
+        if (sonobusButton.getToggleState())
+        {
+            dispatchCommand ("sonobus.public", makeVarObject (
+                { { "displayName", profileName.getText().trim().isNotEmpty()
+                                    ? profileName.getText().trim()
+                                    : juce::String ("JamJar musician") } }));
+        }
+        else
+        {
+            fetchPublicRooms();
+        }
+    };
     audioInputChannelsBox.setTooltip ("Input channel layout (physical channels on the selected device)");
     audioOutputChannelsBox.setTooltip ("Output channel layout (physical channels on the selected device)");
     audioTypeBox.onChange = [this]
@@ -1164,14 +1373,33 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     peerViewport.setScrollBarThickness (8);
     addAndMakeVisible (peerViewport);
 
-    stageTile = new VideoTile();
-    stageTile->setOpaque (true);
-    addAndMakeVisible (*stageTile);
-    localTile = new VideoTile();
-    localTile->setOpaque (true);
+    ownedStageTile = std::make_unique<VideoTile>();
+    stageTile = ownedStageTile.get();
+    ownedLocalTile = std::make_unique<VideoTile>();
+    localTile = ownedLocalTile.get();
     addAndMakeVisible (*localTile);
 
+    videoWallButton.setClickingTogglesState (true);
+    videoWallButton.setTooltip ("Open the video wall in its own window");
+    videoWallButton.onClick = [this] { setVideoWallVisible (videoWallButton.getToggleState()); };
+    addAndMakeVisible (videoWallButton);
+
     // --- right rail: chat ---
+    chatRailWidth = profileSettings->getIntValue ("layout.chatWidth", 300);
+    chatDivider = std::make_unique<RailDivider>();
+    chatDivider->onDrag = [this] (int deltaX)
+    {
+        // Dragging left widens the chat rail.
+        chatRailWidth -= deltaX;
+        resized();
+        repaint();
+    };
+    chatDivider->onDragEnd = [this]
+    {
+        profileSettings->setValue ("layout.chatWidth", chatRailWidth);
+        profileSettings->saveIfNeeded();
+    };
+    addAndMakeVisible (*chatDivider);
     chatLog.setReadOnly (true);
     chatLog.setMultiLine (true);
     chatLog.setScrollbarsShown (true);
@@ -1204,6 +1432,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
 NativeRoomView::~NativeRoomView()
 {
     stopTimer();
+    videoWallWindow.reset();
     setLookAndFeel (nullptr);
     if (audioSettingsPanel != nullptr)
     {
@@ -1299,17 +1528,34 @@ void NativeRoomView::joinOrLeave()
         return;
     }
 
+    const auto isSonobus = sonobusButton.getToggleState();
+    const auto isNinjam = ninjamButton.getToggleState();
     const auto id = roomId.getText().trim();
+
+    // Sonobus with no group typed browses the server's public group list
+    // instead of joining — the picked group fills the room field on click.
+    if (isSonobus && id.isEmpty())
+    {
+        dispatchCommand ("sonobus.public", makeVarObject (
+            { { "displayName", profileName.getText().trim().isNotEmpty()
+                                ? profileName.getText().trim()
+                                : juce::String ("JamJar musician") } }));
+        return;
+    }
+
     if (id.isEmpty())
     {
-        statusLabel.setText ("Enter a room id first.", juce::dontSendNotification);
+        statusLabel.setText (isNinjam ? "Enter a NINJAM server (host or host:port) first."
+                                     : "Enter a room id first.",
+                             juce::dontSendNotification);
         return;
     }
 
     const auto isHangout = hangoutButton.getToggleState();
-    const auto mode = (isHangout || realtimeModeButton.getToggleState())
-                          ? "realtime"
-                          : "interval";
+    const auto mode = isSonobus ? "sonobus"
+                                : isNinjam ? "ninjam"
+                                : ((isHangout || realtimeModeButton.getToggleState())
+                                       ? "realtime" : "interval");
     auto payload = makeVarObject (
         { { "roomId", id },
           { "displayName", profileName.getText().trim().isNotEmpty()
@@ -1317,7 +1563,8 @@ void NativeRoomView::joinOrLeave()
                               : juce::String ("JamJar musician") },
           { "mode", mode },
           { "kind", isHangout ? "hangout" : "jam" },
-          { "listed", listedButton.getToggleState() } });
+          { "listed", listedButton.getToggleState() },
+          { "sonobusPublic", listedButton.getToggleState() } });
 
     const auto country = countryCodeFromLabel (profileCountry.getText());
     if (country.isNotEmpty())
@@ -1338,10 +1585,25 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
     // Mirror the directory entry's signal path so the join payload matches
     // what the room was advertised as (hangout rooms force realtime).
     const auto isHangout = kind == "hangout";
+    const auto isSonobus = mode == "sonobus";
     hangoutButton.setToggleState (isHangout, juce::dontSendNotification);
-    const auto wantRealtime = isHangout || mode == "realtime";
-    realtimeModeButton.setToggleState (wantRealtime, juce::dontSendNotification);
-    intervalModeButton.setToggleState (! wantRealtime, juce::dontSendNotification);
+    sonobusButton.setToggleState (isSonobus, juce::dontSendNotification);
+    ninjamButton.setToggleState (mode == "ninjam", juce::dontSendNotification);
+    roomsHeading.setText (isSonobus ? "SONOBUS GROUPS"
+                          : mode == "ninjam" ? "NINJAM SERVERS"
+                                             : "PUBLIC ROOMS",
+                          juce::dontSendNotification);
+    if (isSonobus)
+    {
+        intervalModeButton.setToggleState (false, juce::dontSendNotification);
+        realtimeModeButton.setToggleState (false, juce::dontSendNotification);
+    }
+    else
+    {
+        const auto wantRealtime = isHangout || mode == "realtime";
+        realtimeModeButton.setToggleState (wantRealtime, juce::dontSendNotification);
+        intervalModeButton.setToggleState (! wantRealtime, juce::dontSendNotification);
+    }
 
     joinOrLeave();
 }
@@ -1368,11 +1630,100 @@ void NativeRoomView::sendChat()
 // Public room directory (HTTP GET derived from the signalling URL)
 // ---------------------------------------------------------------------------
 
-void NativeRoomView::fetchPublicRooms()
+void NativeRoomView::applyRoomListFilter()
+{
+    // The NINJAM server list is static; a late directory fetch must not
+    // replace it.
+    if (ninjamButton.getToggleState())
+        return;
+
+    const auto hangout = hangoutButton.getToggleState();
+    const auto interval = intervalModeButton.getToggleState();
+    const auto realtime = realtimeModeButton.getToggleState();
+
+    juce::Array<juce::var> shown;
+    for (const auto& room : directoryRooms)
+    {
+        const auto kind = propString (room, "kind");
+        const auto mode = propString (room, "mode");
+        const auto isHangout = kind == "hangout";
+        const auto matches = hangout ? isHangout
+                           : interval ? (! isHangout && mode == "interval")
+                           : realtime ? (! isHangout && mode == "realtime")
+                                      : true;
+        if (matches)
+            shown.add (room);
+    }
+
+    roomsHeading.setText (hangout ? "HANGOUT ROOMS"
+                          : interval ? "INTERVAL ROOMS"
+                          : realtime ? "REALTIME ROOMS"
+                                     : "PUBLIC ROOMS",
+                          juce::dontSendNotification);
+    roomListModel->rooms = shown;
+    publicRoomList.updateContent();
+    publicRoomList.repaint();
+}
+
+void NativeRoomView::refreshRoomListForMode()
+{
+    // NINJAM "rooms" are server addresses, so the field also accepts dots
+    // and a :port suffix while that type is selected.
+    roomId.setInputRestrictions (
+        ninjamButton.getToggleState() ? 253 : 64,
+        ninjamButton.getToggleState()
+            ? "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-:"
+            : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+
+    if (ninjamButton.getToggleState())
+    {
+        // NINJAM "rooms" are server addresses. Show the well-known public
+        // servers immediately, then refresh from the live server list the
+        // official client uses (autosong.ninjam.com/serverlist.php).
+        roomsHeading.setText ("NINJAM SERVERS", juce::dontSendNotification);
+        roomListModel->rooms.clear();
+        for (const auto& entry : kNinjamFallbackServers)
+        {
+            const auto addr = juce::String::fromUTF8 (entry.addr);
+            roomListModel->rooms.add (makeVarObject (
+                { { "roomId", addr },
+                  { "kind", "ninjam" },
+                  { "mode", "ninjam" },
+                  { "peerCount", static_cast<juce::int64> (entry.users) },
+                  { "bpm", static_cast<double> (entry.bpm) },
+                  { "bpi", static_cast<double> (entry.bpi) } }));
+        }
+        publicRoomList.updateContent();
+        fetchNinjamServers();
+        return;
+    }
+
+    if (sonobusButton.getToggleState())
+    {
+        // Show Sonobus groups (filled in from engine state as they arrive).
+        roomsHeading.setText ("SONOBUS GROUPS", juce::dontSendNotification);
+        lastSonobusGroupSignature = "\x01";   // force the next state poll to redraw
+        roomListModel->rooms.clear();
+        publicRoomList.updateContent();
+        dispatchCommand ("sonobus.public", makeVarObject (
+            { { "displayName", profileName.getText().trim().isNotEmpty()
+                                ? profileName.getText().trim()
+                                : juce::String ("JamJar musician") } }));
+        return;
+    }
+
+    // Show what we already have straight away, then fetch the latest.
+    applyRoomListFilter();
+    fetchPublicRooms (true);
+}
+
+void NativeRoomView::fetchPublicRooms (const bool quiet)
 {
     const auto signaling = propString (propVar (lastState, "transport"), "signalingUrl");
-    if (signaling.isEmpty())
+    if (signaling.isEmpty() || (quiet && directoryFetchInFlight))
         return;
+    directoryFetchInFlight = true;
+    lastDirectoryFetchMs = juce::Time::getMillisecondCounter();
 
     juce::String url = signaling;
     url = url.replace ("wss://", "https://").replace ("ws://", "http://");
@@ -1380,16 +1731,21 @@ void NativeRoomView::fetchPublicRooms()
         url = url.substring (0, url.length() - 1);
     url += "/rooms";
 
-    refreshRoomsButton.setButtonText (juce::CharPointer_UTF8 ("Scanning…"));
-    refreshRoomsButton.setEnabled (false);
+    if (! quiet)
+    {
+        refreshRoomsButton.setButtonText (juce::CharPointer_UTF8 ("Scanning…"));
+        refreshRoomsButton.setEnabled (false);
+    }
 
-    std::thread ([this, url]
+    std::thread ([safeThis = juce::Component::SafePointer<NativeRoomView> (this), url, quiet]
     {
         juce::String body;
         juce::String error;
         try
         {
-            body = juce::URL (url).readEntireTextStream();
+            body = juce::URL (url).readEntireTextStream (false);
+            if (body.isEmpty())
+                error = "Directory request failed.";
         }
         catch (...)
         {
@@ -1427,20 +1783,132 @@ void NativeRoomView::fetchPublicRooms()
                     rooms.add (entry);
         }
 
-        juce::MessageManager::callAsync ([this, rooms = std::move (rooms), error]
+        juce::MessageManager::callAsync ([safeThis, rooms = std::move (rooms), error, quiet,
+                                          listJson = juce::JSON::toString (juce::var (rooms), true)]
         {
+            auto* self = safeThis.getComponent();
+            if (self == nullptr)
+                return;
+            self->directoryFetchInFlight = false;
             if (error.isEmpty())
             {
-                roomListModel->rooms = rooms;
-                publicRoomList.updateContent();
-                refreshRoomsButton.setButtonText ("Refresh");
+                // Only touch the list when it changed, so the selection and
+                // scroll position stay put between background refreshes.
+                if (listJson != self->lastDirectoryBody)
+                {
+                    self->lastDirectoryBody = listJson;
+                    self->directoryRooms = rooms;
+                    if (! self->sonobusButton.getToggleState())
+                        self->applyRoomListFilter();
+                }
             }
-            else
+            else if (! quiet)
             {
-                statusLabel.setText (error, juce::dontSendNotification);
-                refreshRoomsButton.setButtonText ("Refresh");
+                self->statusLabel.setText (error, juce::dontSendNotification);
             }
-            refreshRoomsButton.setEnabled (true);
+            if (! quiet)
+            {
+                self->refreshRoomsButton.setButtonText ("Refresh");
+                self->refreshRoomsButton.setEnabled (true);
+            }
+        });
+    }).detach();
+}
+
+void NativeRoomView::fetchNinjamServers (const bool quiet)
+{
+    juce::ignoreUnused (quiet);
+    if (ninjamFetchInFlight)
+        return;
+    ninjamFetchInFlight = true;
+    lastNinjamFetchMs = juce::Time::getMillisecondCounter();
+
+    // Same feed the official NINJAM client polls: one SERVER line per public
+    // server, quoted fields for address, tempo and occupancy, END at the
+    // bottom.
+    std::thread ([safeThis = juce::Component::SafePointer<NativeRoomView> (this)]
+    {
+        juce::String body;
+        try
+        {
+            body = juce::URL ("http://autosong.ninjam.com/serverlist.php")
+                       .readEntireTextStream (false);
+        }
+        catch (...)
+        {
+            body.clear();
+        }
+
+        juce::Array<juce::var> rooms;
+        auto remaining = body;
+        while (remaining.isNotEmpty())
+        {
+            const auto nl = remaining.indexOfChar ('\n');
+            const auto line = (nl < 0 ? remaining : remaining.substring (0, nl)).trim();
+            remaining = nl < 0 ? juce::String() : remaining.substring (nl + 1);
+            if (! line.startsWithIgnoreCase ("SERVER "))
+                continue;
+
+            // Pull the three quoted fields out in order.
+            juce::String fields[3];
+            auto rest = line;
+            for (auto& field : fields)
+            {
+                rest = rest.fromFirstOccurrenceOf ("\"", false, false);
+                const auto close = rest.indexOfChar ('"');
+                if (close < 0)
+                    break;
+                field = rest.substring (0, close);
+                rest = rest.substring (close + 1);
+            }
+            const auto addr = fields[0].trim();
+            if (addr.isEmpty())
+                continue;
+
+            // Tempo looks like "120 BPM/16"; lobby-style entries have none.
+            auto bpm = 0.0;
+            auto bpi = 0.0;
+            const auto tempo = fields[1];
+            const auto bpmPos = tempo.indexOfIgnoreCase ("bpm");
+            if (bpmPos > 0)
+            {
+                bpm = tempo.substring (0, bpmPos).trim().getDoubleValue();
+                const auto slash = tempo.indexOfChar ('/', bpmPos);
+                if (slash > bpmPos)
+                    bpi = tempo.substring (slash + 1).trim().getDoubleValue();
+            }
+
+            // Occupancy looks like "5/6:user1,user2" or "0/5:(empty)".
+            auto users = -1;
+            const auto occupancy = fields[2];
+            const auto slash = occupancy.indexOfChar ('/');
+            if (slash > 0)
+                users = occupancy.substring (0, slash).trim().getIntValue();
+
+            rooms.add (makeVarObject (
+                { { "roomId", addr },
+                  { "kind", "ninjam" },
+                  { "mode", "ninjam" },
+                  { "peerCount", static_cast<juce::int64> (juce::jmax (0, users)) },
+                  { "bpm", bpm },
+                  { "bpi", bpi } }));
+        }
+
+        juce::MessageManager::callAsync ([safeThis, rooms = std::move (rooms)]
+        {
+            auto* self = safeThis.getComponent();
+            if (self == nullptr)
+                return;
+            self->ninjamFetchInFlight = false;
+            if (! self->ninjamButton.getToggleState() || rooms.isEmpty())
+                return;
+            const auto signature = juce::JSON::toString (juce::var (rooms));
+            if (signature == self->lastNinjamListBody)
+                return;
+            self->lastNinjamListBody = signature;
+            self->roomListModel->rooms = rooms;
+            self->publicRoomList.updateContent();
+            self->publicRoomList.repaint();
         });
     }).detach();
 }
@@ -1686,6 +2154,23 @@ void NativeRoomView::timerCallback()
 {
     applyState (engine.getState());
     ++frameTick;
+
+    // Keep the public room directory live: rooms appear and disappear
+    // without pressing Refresh. Sonobus groups and the NINJAM server list
+    // have their own browse paths.
+    constexpr juce::uint32 directoryRefreshMs = 5'000;
+    constexpr juce::uint32 ninjamRefreshMs = 30'000;
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (ninjamButton.getToggleState())
+    {
+        if (nowMs - lastNinjamFetchMs >= ninjamRefreshMs)
+            fetchNinjamServers (true);
+    }
+    else if (! sonobusButton.getToggleState()
+             && nowMs - lastDirectoryFetchMs >= directoryRefreshMs)
+    {
+        fetchPublicRooms (true);
+    }
 }
 
 void NativeRoomView::applyState (const juce::var& state)
@@ -1722,7 +2207,8 @@ void NativeRoomView::applyState (const juce::var& state)
     }
 
     const auto joined = propBool (room, "connected") || propBool (room, "joinRequested");
-    const auto intervalMode = propString (room, "mode") != "realtime";
+    const auto roomModeText = propString (room, "mode");
+    const auto intervalMode = roomModeText != "realtime" && roomModeText != "sonobus";
 
     // Status line: room id + transport detail/error.
     juce::String status = joined ? propString (room, "id") : juce::String ("Ready");
@@ -1795,6 +2281,47 @@ void NativeRoomView::applyState (const juce::var& state)
         // sendChat already echoes; nothing further to do natively.
     }
 
+    // Sonobus public group browsing feeds the same list box; rebuild only
+    // when the directory contents or the browsing state actually change.
+    const auto sonobus = propVar (state, "sonobus");
+    const auto sonobusBrowsing = propBool (sonobus, "browsing");
+    juce::Array<juce::var> sonobusRooms;
+    juce::String sonobusSignature;
+    if (sonobusBrowsing)
+    {
+        if (const auto* groups = propArray (sonobus, "publicGroups"))
+        {
+            for (const auto& entry : *groups)
+            {
+                const auto name = propString (entry, "name");
+                if (name.isEmpty())
+                    continue;
+                const auto users = static_cast<int> (
+                    propNumber (entry, "userCount", 0.0));
+                sonobusRooms.add (makeVarObject (
+                    { { "roomId", name },
+                      { "kind", "sonobus" },
+                      { "mode", "sonobus" },
+                      { "peerCount", static_cast<juce::int64> (users) } }));
+                sonobusSignature += name + "|" + juce::String (users) + ";";
+            }
+        }
+    }
+    if (sonobusBrowsing != lastSonobusBrowsing
+        || sonobusSignature != lastSonobusGroupSignature)
+    {
+        lastSonobusBrowsing = sonobusBrowsing;
+        lastSonobusGroupSignature = sonobusSignature;
+        // Sonobus groups own the list only while the Sonobus type is
+        // selected; otherwise the JamJar directory stays on screen.
+        sonobusListShown = sonobusBrowsing && sonobusButton.getToggleState();
+        if (sonobusButton.getToggleState())
+        {
+            roomListModel->rooms = sonobusRooms;
+            publicRoomList.updateContent();
+        }
+    }
+
     syncPeerStrips (room, video);
     updateStageTile (video);
 }
@@ -1837,6 +2364,7 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
             strip->setLevel (static_cast<float> (isSelf
                 ? propNumber (propVar (lastState, "audio"), "inputPeak", 0.0)
                 : propNumber (peerValue, "level", 0.0)));
+            strip->setChannelCount (static_cast<int> (propNumber (peerValue, "channels", 0)));
 
             if (const auto mix = peerMixState (peerId); mix.getDynamicObject() != nullptr)
             {
@@ -1865,15 +2393,63 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
             ++it;
     }
 
-    // Lay strips out horizontally inside the host component.
-    constexpr int stripWidth = 150;
-    const int stripHeight = juce::jmax (220, peerViewport.getHeight() - 8 - peerViewport.getScrollBarThickness());
+    layoutPeerStrips();
+}
+
+void NativeRoomView::layoutPeerStrips()
+{
+    // Two rows, each half the centre height. The top row fills first; users
+    // wrap to the second row once the top one is full, then the two rows
+    // share them evenly and the host scrolls horizontally.
+    constexpr int minStripWidth = 150;
+    constexpr int maxStripWidth = 240;
+    constexpr int preferredStripWidth = 190;
+    constexpr int gap = 8;
     const int count = static_cast<int> (peerStrips.size());
-    peerStripHost.setSize (juce::jmax (1, count) * stripWidth + 8,
-                           stripHeight + 8);
+
+    const auto scrollReserve = peerViewport.getScrollBarThickness() + 2;
+    const int availableW = juce::jmax (1, peerViewport.getWidth());
+    const int availableH = juce::jmax (1, peerViewport.getHeight() - scrollReserve);
+    const int fitColumns = juce::jmax (1, (availableW - gap) / (preferredStripWidth + gap));
+    const int perRow = juce::jmax (1, juce::jmax ((count + 1) / 2, juce::jmin (count, fitColumns)));
+    const int rows = count > perRow ? 2 : 1;
+    const int stripWidth = juce::jlimit (minStripWidth, maxStripWidth,
+                                         (availableW - gap) / perRow - gap);
+    const int stripHeight = juce::jmax (200, (availableH - gap) / 2 - gap);
+
+    peerStripHost.setSize (juce::jmax (availableW, gap + perRow * (stripWidth + gap)),
+                           juce::jmax (availableH, gap + rows * (stripHeight + gap)));
     for (int i = 0; i < count; ++i)
-        peerStrips[static_cast<size_t> (i)]->setBounds (4 + i * stripWidth, 4,
-                                                        stripWidth - 8, stripHeight);
+    {
+        const int row = i / perRow;
+        const int column = i % perRow;
+        peerStrips[static_cast<size_t> (i)]->setBounds (gap + column * (stripWidth + gap),
+                                                        gap + row * (stripHeight + gap),
+                                                        stripWidth, stripHeight);
+    }
+}
+
+void NativeRoomView::setVideoWallVisible (const bool shouldBeVisible)
+{
+    if (shouldBeVisible && videoWallWindow == nullptr && stageTile != nullptr)
+    {
+        videoWallWindow = std::make_unique<VideoWallWindow> (*stageTile, [this]
+        {
+            videoWallButton.setToggleState (false, juce::dontSendNotification);
+        });
+    }
+
+    if (videoWallWindow != nullptr)
+    {
+        videoWallWindow->setVisible (shouldBeVisible);
+        if (shouldBeVisible)
+        {
+            videoWallWindow->toFront (true);
+            // Force the next state poll to fetch the current frame.
+            remoteVideoGenerations.erase (stagePeerId.toStdString());
+        }
+    }
+    videoWallButton.setToggleState (shouldBeVisible, juce::dontSendNotification);
 }
 
 NativeRoomView::VideoTile* NativeRoomView::localPreviewTile()
@@ -1948,6 +2524,10 @@ void NativeRoomView::updateStageTile (const juce::var& video)
     }
     stagePeerId = stagePeer;
 
+    // Nothing to draw while the video wall window is closed.
+    if (videoWallWindow == nullptr || ! videoWallWindow->isVisible())
+        return;
+
     auto& tracked = remoteVideoGenerations[stagePeer.toStdString()];
     const auto isInterval = stageKind == "interval";
     const auto frameIndex = isInterval && stageFrames > 0
@@ -2014,12 +2594,15 @@ void NativeRoomView::resized()
         place (intervalModeButton, 70, -1);   // segmented pair shares an edge
         place (realtimeModeButton, 74, 8);
         place (hangoutButton, 70);
+        place (sonobusButton, 70);
+        place (ninjamButton, 64);
         place (listedButton, 60, 16);
         place (joinButton, 64);
         if (settingsButton != nullptr)
             settingsButton->setBounds (top.getRight() - 8 - 34, y, 34, controlHeight);
+        videoWallButton.setBounds (top.getRight() - 8 - 34 - 8 - 92, y, 92, controlHeight);
         statusLabel.setBounds (x + 8, top.getY(),
-                               juce::jmax (40, top.getRight() - x - 16 - 46),
+                               juce::jmax (40, videoWallButton.getX() - 8 - (x + 8)),
                                top.getHeight());
     }
 
@@ -2039,18 +2622,30 @@ void NativeRoomView::resized()
         bounds.removeFromBottom (6);
     }
 
-    // Right rail: chat (~280px).
-    auto right = bounds.removeFromRight (juce::jmin (300, bounds.getWidth() / 4));
+    // Right rail: chat in a framed panel, resizable from the divider.
+    // The left rail keeps its own width; the chat rail may grow until the
+    // centre would drop below a usable width.
+    const auto leftRailWidth = juce::jmin (250, bounds.getWidth() / 5);
+    const auto maxChatWidth = juce::jmax (220, bounds.getWidth() - leftRailWidth - 8 - 12 - 320);
+    chatRailWidth = juce::jlimit (220, maxChatWidth, chatRailWidth);
+    auto right = bounds.removeFromRight (chatRailWidth).withTrimmedRight (8);
+    chatPanelBounds = right;
     {
-        auto inputRow = right.removeFromBottom (30);
-        chatSendButton.setBounds (inputRow.removeFromRight (56).reduced (2, 4));
-        chatInput.setBounds (inputRow.reduced (2, 4));
-        chatLog.setBounds (right.reduced (6));
+        auto inner = right.reduced (6);
+        auto inputRow = inner.removeFromBottom (32);
+        chatSendButton.setBounds (inputRow.removeFromRight (60).reduced (2, 2));
+        inputRow.removeFromRight (4);
+        chatInput.setBounds (inputRow.reduced (0, 2));
+        inner.removeFromBottom (4);
+        chatLog.setBounds (inner);
     }
-    bounds.removeFromRight (8);
+    if (chatDivider != nullptr)
+        chatDivider->setBounds (bounds.removeFromRight (12));
+    else
+        bounds.removeFromRight (12);
 
     // Left rail (~240px).
-    auto left = bounds.removeFromLeft (juce::jmin (250, bounds.getWidth() / 5));
+    auto left = bounds.removeFromLeft (leftRailWidth);
     {
         int y = left.getY() + 2;
         auto row = [&] (juce::Component& c, int h) { c.setBounds (left.getX() + 6, y, left.getWidth() - 12, h); y += h + 5; };
@@ -2087,19 +2682,24 @@ void NativeRoomView::resized()
     }
     bounds.removeFromLeft (8);
 
-    // Centre: peer strips top, stage below.
-    const int stripAreaH = juce::jmin (330, bounds.getHeight() / 2);
-    peerViewport.setBounds (bounds.getX(), bounds.getY(), bounds.getWidth(), stripAreaH);
-    auto stage = bounds.withY (bounds.getY() + stripAreaH + 6)
-                     .withHeight (bounds.getHeight() - stripAreaH - 6);
-
-    if (stageTile != nullptr)
-        stageTile->setBounds (stage);
+    // Centre: the user strips, in two rows, use the whole area. The video
+    // wall lives in its own window.
+    peerViewport.setBounds (bounds);
+    layoutPeerStrips();
 }
 
 void NativeRoomView::paint (juce::Graphics& g)
 {
     g.fillAll (bgColour);
+
+    if (! chatPanelBounds.isEmpty())
+    {
+        const auto panel = chatPanelBounds.toFloat().reduced (0.5f);
+        g.setColour (panelColour);
+        g.fillRoundedRectangle (panel, 8.0f);
+        g.setColour (lineColour);
+        g.drawRoundedRectangle (panel, 8.0f, 1.0f);
+    }
 }
 
 } // namespace ninjam

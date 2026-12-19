@@ -6,6 +6,10 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#if JUCE_WINDOWS
+ #include <windows.h>
+#endif
+
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -305,6 +309,14 @@ public:
     void initialise (const juce::String& commandLine) override
     {
         juce::ignoreUnused (commandLine);
+       #if JUCE_WINDOWS
+        // JUCE's WebView2 backend does not handle permission requests, so
+        // getUserMedia calls (the VDO.Ninja video tiles used by Sonobus rooms)
+        // would be denied silently. This switch auto-accepts camera and
+        // microphone capture for content inside this app's WebView only.
+        SetEnvironmentVariableA ("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                                 "--auto-accept-camera-and-microphone-capture");
+       #endif
         mainWindow = std::make_unique<MainWindow>();
     }
 

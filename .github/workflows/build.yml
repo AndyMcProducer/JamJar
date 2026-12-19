@@ -77,7 +77,7 @@ jobs:
           -DNINJAM_VPX_DIR="$env:NINJAM_VPX_DIR"
 
       - name: Build
-        run: cmake --build build --config Release --target NINJAMCompanion JamJarPlugin
+        run: cmake --build build --config Release --target NINJAMCompanion JamJarPlugin_All
 
       - name: Stage portable bundle
         shell: pwsh
@@ -91,7 +91,7 @@ jobs:
           Copy-Item "$sslBin\libcrypto-3-x64.dll" $out
           Copy-Item "$sslBin\libssl-3-x64.dll" $out
           New-Item -ItemType Directory -Force -Path "dist/JamJar-vst3" | Out-Null
-          Copy-Item "build/JamJarPlugin_artefacts/Release/JamJar.vst3" "dist/JamJar-vst3" -Recurse -Force
+          Copy-Item "build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3" "dist/JamJar-vst3" -Recurse -Force
 
       - name: Package release assets
         if: startsWith(github.ref, 'refs/tags/')
@@ -171,7 +171,7 @@ jobs:
           -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 
       - name: Build
-        run: cmake --build build --target NINJAMCompanion JamJarPlugin
+        run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
 
       - name: Package release assets
         if: startsWith(github.ref, 'refs/tags/')
@@ -182,8 +182,8 @@ jobs:
             build/NINJAMCompanion_artefacts/Release/JamJar.app \
             "dist/JamJar-$TAG-macos-arm64.zip"
           mkdir -p dist/vst3 dist/au
-          cp -R build/JamJarPlugin_artefacts/Release/JamJar.vst3 dist/vst3/
-          cp -R build/JamJarPlugin_artefacts/Release/JamJar.component dist/au/
+          cp -R build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 dist/vst3/
+          cp -R build/JamJarPlugin_artefacts/Release/AU/JamJar.component dist/au/
           ditto -c -k --sequesterRsrc --keepParent dist/vst3/JamJar.vst3 \
             "dist/JamJar-$TAG-macos-vst3.zip"
           ditto -c -k --sequesterRsrc --keepParent dist/au/JamJar.component \
@@ -202,8 +202,8 @@ jobs:
           name: JamJar-macos-arm64
           path: |
             build/NINJAMCompanion_artefacts/Release/JamJar.app
-            build/JamJarPlugin_artefacts/Release/JamJar.vst3
-            build/JamJarPlugin_artefacts/Release/JamJar.component
+            build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3
+            build/JamJarPlugin_artefacts/Release/AU/JamJar.component
 
   linux:
     runs-on: ubuntu-latest
@@ -267,7 +267,7 @@ jobs:
           -DOPENSSL_ROOT_DIR=/usr
 
       - name: Build
-        run: cmake --build build --target NINJAMCompanion JamJarPlugin
+        run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
 
       - name: Stage portable bundle
         if: startsWith(github.ref, 'refs/tags/')
@@ -276,7 +276,7 @@ jobs:
           mkdir -p dist/JamJar-portable dist/JamJar-vst3
           cp build/NINJAMCompanion_artefacts/Release/JamJar dist/JamJar-portable/
           cp -R build/NINJAMCompanion_artefacts/Release/web dist/JamJar-portable/
-          cp -R build/JamJarPlugin_artefacts/Release/JamJar.vst3 dist/JamJar-vst3/
+          cp -R build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 dist/JamJar-vst3/
           tar -czf "dist/JamJar-$TAG-linux-x64.tar.gz" -C dist JamJar-portable
           tar -czf "dist/JamJar-$TAG-linux-x64-vst3.tar.gz" -C dist JamJar-vst3
 
@@ -294,4 +294,4 @@ jobs:
           path: |
             build/NINJAMCompanion_artefacts/Release/JamJar
             build/NINJAMCompanion_artefacts/Release/web/
-            build/JamJarPlugin_artefacts/Release/JamJar.vst3
+            build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3

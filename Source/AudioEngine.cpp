@@ -1308,6 +1308,11 @@ bool AudioEngine::isPluginHostMode() const noexcept
     return pluginHostMode.load (std::memory_order_acquire);
 }
 
+void AudioEngine::setRealtimeAudioEndpoint (RealtimeAudioEndpoint* endpoint) noexcept
+{
+    realtimeAudioEndpoint.store (endpoint, std::memory_order_release);
+}
+
 void AudioEngine::prepareForPlugin (double pluginSampleRate, int maximumBlockSize)
 {
     juce::ignoreUnused (maximumBlockSize);
@@ -1436,6 +1441,28 @@ void AudioEngine::processAudioBlock (const float* const* inputChannelData,
                                numSamples,
                                outputChannels[0],
                                outputChannels[1]);
+
+    // A realtime endpoint (e.g. the Sonobus/AOO peer) taps the selected
+    // capture lanes and mixes its received audio into the output pair. It
+    // runs on this callback thread, so it must stay allocation- and
+    // lock-free; AudioEngine only guarantees the pointers stay valid for
+    // the duration of the call.
+    if (auto* endpoint = realtimeAudioEndpoint.load (std::memory_order_acquire))
+    {
+        endpoint->audioInputAvailable (selectedInputs[0],
+                                       selectedInputs[1],
+                                       numSamples);
+
+        auto* endpointOutL = outputChannelData != nullptr
+                           && outputChannels[0] >= 0
+                           && outputChannels[0] < totalNumOutputChannels
+                           ? outputChannelData[outputChannels[0]] : nullptr;
+        auto* endpointOutR = outputChannelData != nullptr
+                           && outputChannels[1] >= 0
+                           && outputChannels[1] < totalNumOutputChannels
+                           ? outputChannelData[outputChannels[1]] : nullptr;
+        endpoint->audioOutputRequested (endpointOutL, endpointOutR, numSamples);
+    }
 
     // The metronome is mixed after local monitoring and delayed remote audio,
     // directly into the selected native output pair. It never enters the

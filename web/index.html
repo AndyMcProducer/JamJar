@@ -1755,6 +1755,45 @@
         height: 5px;
       }
 
+      .peer-channels {
+        display: flex;
+        gap: 4px;
+        align-items: flex-end;
+        min-height: 30px;
+      }
+
+      .peer-channels[hidden] { display: none; }
+
+      .peer-channel {
+        display: grid;
+        gap: 2px;
+        justify-items: center;
+      }
+
+      .peer-channel-track {
+        display: flex;
+        align-items: flex-end;
+        width: 12px;
+        height: 26px;
+        overflow: hidden;
+        border: 1px solid rgba(235, 242, 237, 0.14);
+        background: #162123;
+      }
+
+      .peer-channel-fill {
+        width: 100%;
+        height: 0%;
+        background: linear-gradient(0deg, var(--lime) 0 74%, var(--amber) 74% 92%, var(--coral) 92%);
+      }
+
+      .peer-channel span {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 7px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
       .peer-gain {
         display: grid;
         grid-template-columns: auto minmax(45px, 1fr);
@@ -3259,6 +3298,7 @@
       }
 
       .mode-path[data-room-mode="realtime"]::before { background: var(--cyan); }
+      .mode-path[data-room-mode="sonobus"]::before { background: #88e7dc; }
       .mode-path:hover { border-color: rgba(199, 250, 76, 0.58); transform: translateY(-1px); }
       .mode-path[aria-checked="true"] { border-color: var(--lime); background: rgba(199, 250, 76, 0.08); box-shadow: inset 3px 0 0 var(--lime); }
 
@@ -3301,6 +3341,144 @@
 
       .directory-listed-toggle input { accent-color: var(--lime); }
       .directory-listed-toggle:hover { color: var(--text); }
+
+      .sonobus-options {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 10px 14px;
+        align-items: end;
+        margin-top: 4px;
+        padding: 12px 14px;
+        border: 1px solid rgba(136, 231, 220, 0.28);
+        border-radius: 8px;
+        background: rgba(136, 231, 220, 0.04);
+      }
+
+      .sonobus-options[hidden] { display: none; }
+
+      .sonobus-options .field-label { grid-column: 1 / -1; }
+
+      .sonobus-field { display: grid; gap: 5px; }
+
+      .sonobus-field span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .sonobus-field input {
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid rgba(199, 250, 76, 0.25);
+        border-radius: 6px;
+        background: rgba(0, 0, 0, 0.35);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+
+      .sonobus-field input:focus { border-color: var(--lime); outline: none; }
+
+      .sonobus-note {
+        grid-column: 1 / -1;
+        margin: 0;
+        color: var(--muted);
+        font-size: 10px;
+        line-height: 1.45;
+      }
+
+      /* Sonobus rooms carry audio over AOO; video rides a parallel VDO.Ninja
+         layer. The wall is an opt-in overlay — it floats over the peer
+         strips instead of pushing them down, so the channel strips always
+         keep the full panel height in two rows. */
+      .sonobus-video-grid {
+        position: absolute;
+        top: 46px;
+        right: 10px;
+        bottom: 10px;
+        z-index: 40;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+        grid-auto-rows: minmax(90px, 1fr);
+        gap: 8px;
+        align-content: start;
+        overflow-y: auto;
+        padding: 10px;
+        border: 1px solid var(--line-strong);
+        background: rgba(4, 10, 12, 0.94);
+        box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
+      }
+
+      .sonobus-video-grid[hidden] { display: none; }
+
+      .video-wall-toggle {
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: #0a1016;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        padding: 5px 9px;
+        cursor: pointer;
+      }
+
+      .video-wall-toggle.is-on {
+        color: #0a1016;
+        background: var(--cyan);
+        border-color: var(--cyan);
+      }
+
+      .sonobus-video-tile {
+        position: relative;
+        aspect-ratio: 16 / 9;
+        overflow: hidden;
+        border: 1px solid var(--line-strong);
+        background: #020608;
+      }
+
+      .sonobus-video-tile iframe,
+      .sonobus-video-tile video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        object-fit: cover;
+        background: #020608;
+      }
+
+      .sonobus-video-tile .tile-label {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        padding: 8px 6px 4px;
+        color: var(--text);
+        background: linear-gradient(transparent, rgba(2, 6, 8, 0.9));
+        font-family: var(--mono);
+        font-size: 8px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        pointer-events: none;
+      }
+
+      .sonobus-video-tile.is-local { border-color: rgba(199, 250, 76, 0.4); }
+      .sonobus-video-tile.is-pending { display: grid; place-items: center; }
+      .sonobus-video-tile.is-pending span {
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 8px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
 
       .realtime-transport {
         display: grid;
@@ -3408,9 +3586,11 @@
       }
 
       /* The interval deck only exists inside a joined interval room —
-         realtime rooms and the pre-join screens get no bottom panel. */
+         realtime and Sonobus rooms (no interval clock) and the pre-join
+         screens get no bottom panel. */
       .console[data-studio="live"] .transport-panel:not([data-joined="true"]),
-      .console[data-studio="live"] .transport-panel[data-transport-mode="realtime"] {
+      .console[data-studio="live"] .transport-panel[data-transport-mode="realtime"],
+      .console[data-studio="live"] .transport-panel[data-transport-mode="sonobus"] {
         display: none;
       }
 
@@ -3691,6 +3871,20 @@
         min-height: 180px;
         width: 100%;
         border-style: dashed;
+      }
+
+      /* Sonobus rooms: peers fill the panel as two rows of channel strips
+         (column-major, like a stage) instead of one horizontal strip. */
+      .peer-panel[data-room-mode="sonobus"] .peer-list {
+        display: grid;
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(140px, 1fr);
+        align-content: stretch;
+      }
+      .peer-panel[data-room-mode="sonobus"] .peer {
+        max-width: none;
+        min-height: 0;
       }
       .peer-camera {
         position: relative;
@@ -4099,8 +4293,8 @@
           <section class="realtime-transport" id="realtimeTransport" aria-live="polite" hidden>
             <div class="realtime-signal-mark">
               <span>Native media path</span>
-              <strong>DIRECT<br>RTP</strong>
-              <small>NO INTERVAL CLOCK</small>
+              <strong id="realtimeSignalMark">DIRECT<br>RTP</strong>
+              <small id="realtimeSignalSub">NO INTERVAL CLOCK</small>
             </div>
             <div class="realtime-detail-grid">
               <div>
@@ -4119,7 +4313,7 @@
                 <span>Clock</span>
                 <strong>NOT APPLICABLE</strong>
               </div>
-              <p class="realtime-note">Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.</p>
+              <p class="realtime-note" id="realtimeNote">Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.</p>
             </div>
           </section>
         </section>
@@ -4168,6 +4362,7 @@
           <header class="panel-header">
             <h1 class="section-kicker" id="peers-title">Other jammers</h1>
             <span class="peer-summary" id="mixSummary">NO REMOTE PEERS</span>
+            <button class="video-wall-toggle" id="sonobusVideoToggle" type="button" hidden>VIDEO WALL</button>
           </header>
 
           <section class="remote-focus-stage" aria-labelledby="video-stage-title">
@@ -4218,6 +4413,8 @@
               <p class="hangout-note" id="hangoutNote" hidden>Only the hangout owner can change the shared stream.</p>
             </div>
           </section>
+
+          <div class="sonobus-video-grid" id="sonobusVideoGrid" hidden></div>
 
           <div class="peer-list" id="peerList" aria-live="polite"></div>
         </section>
@@ -4293,7 +4490,55 @@
                   <strong>HANGOUT<br>SYNCED MEDIA</strong>
                   <small>Shared YouTube/Twitch/HLS streams and multiplayer games for the whole room.</small>
                 </button>
+                <button class="mode-path" id="sonobusModePath" type="button" role="radio" aria-checked="false" data-room-mode="sonobus">
+                  <span>Sonobus path</span>
+                  <strong>SONOBUS<br>AOO / OPUS</strong>
+                  <small>Join a Sonobus group — peer-to-peer Opus audio with people already in that room.</small>
+                </button>
+                <button class="mode-path" id="ninjamModePath" type="button" role="radio" aria-checked="false" data-room-mode="ninjam">
+                  <span>NINJAM path</span>
+                  <strong>NINJAM<br>INTERVAL / VORBIS</strong>
+                  <small>Join a NINJAM server — interval-synchronised Ogg Vorbis audio on the server's BPM/BPI clock.</small>
+                </button>
               </div>
+            </div>
+
+            <div class="sonobus-options" id="sonobusOptions" hidden>
+              <span class="field-label">Sonobus connection</span>
+              <label class="sonobus-field">
+                <span>Server</span>
+                <input type="text" id="sonobusServerInput" value="aoo.sonobus.net" maxlength="253" spellcheck="false" autocomplete="off">
+              </label>
+              <label class="sonobus-field sonobus-field-port">
+                <span>Port</span>
+                <input type="number" id="sonobusPortInput" value="10998" min="1" max="65535">
+              </label>
+              <label class="sonobus-field">
+                <span>Group password</span>
+                <input type="password" id="sonobusPasswordInput" maxlength="128" autocomplete="off">
+              </label>
+              <label class="directory-listed-toggle">
+                <input type="checkbox" id="sonobusPublicCheck">
+                <span>Join as a public group</span>
+              </label>
+              <p class="sonobus-note">The room name above is the Sonobus group name. Your JamJar display name is sent as the Sonobus user name.</p>
+            </div>
+
+            <div class="sonobus-options" id="ninjamOptions" hidden>
+              <span class="field-label">NINJAM connection</span>
+              <label class="sonobus-field">
+                <span>Server</span>
+                <input type="text" id="ninjamServerInput" value="ninbot.com" maxlength="253" spellcheck="false" autocomplete="off">
+              </label>
+              <label class="sonobus-field sonobus-field-port">
+                <span>Port</span>
+                <input type="number" id="ninjamPortInput" value="2049" min="1" max="65535">
+              </label>
+              <label class="sonobus-field">
+                <span>Password</span>
+                <input type="password" id="ninjamPasswordInput" maxlength="128" autocomplete="off">
+              </label>
+              <p class="sonobus-note">The room name above becomes your NINJAM channel name. Your JamJar display name is the login name; leave the password empty for anonymous access. Interval tempo comes from the server.</p>
             </div>
 
             <p class="mode-brief" id="roomModeBrief">Interval engages the BPM/BPI delayed-loop path for synchronized takes.</p>
@@ -4409,6 +4654,7 @@
           peerMix: {},
           remoteCam: { key: "", url: "" },
           selfPeerId: "",
+          sonobusVideo: { active: false, selfId: "", selfName: "" },
           peerConnectionCount: 0,
           readyDataChannelPeerCount: 0,
           audioCatalog: null,
@@ -4479,10 +4725,14 @@
           transportIndex: document.getElementById("transportIndex"),
           intervalTransportBody: document.getElementById("intervalTransportBody"),
           intervalLane: document.getElementById("intervalLane"),
+          remoteFocusStage: document.querySelector(".remote-focus-stage"),
           realtimeTransport: document.getElementById("realtimeTransport"),
           realtimeRoomName: document.getElementById("realtimeRoomName"),
           realtimePeerReadout: document.getElementById("realtimePeerReadout"),
           realtimePathReadout: document.getElementById("realtimePathReadout"),
+          realtimeSignalMark: document.getElementById("realtimeSignalMark"),
+          realtimeSignalSub: document.getElementById("realtimeSignalSub"),
+          realtimeNote: document.getElementById("realtimeNote"),
           hangoutStage: document.getElementById("hangoutStage"),
           hangoutFrame: document.getElementById("hangoutFrame"),
           hangoutEmpty: document.getElementById("hangoutEmpty"),
@@ -4602,6 +4852,8 @@
           connectionState: document.getElementById("connectionState"),
           peerCount: document.getElementById("peerCount"),
           peerList: document.getElementById("peerList"),
+          sonobusVideoGrid: document.getElementById("sonobusVideoGrid"),
+          sonobusVideoToggle: document.getElementById("sonobusVideoToggle"),
           mixSummary: document.getElementById("mixSummary"),
           clockOffset: document.getElementById("clockOffset"),
           pathState: document.getElementById("pathState"),
@@ -4624,6 +4876,17 @@
           ,intervalModePath: document.getElementById("intervalModePath")
           ,realtimeModePath: document.getElementById("realtimeModePath")
           ,hangoutModePath: document.getElementById("hangoutModePath")
+          ,sonobusModePath: document.getElementById("sonobusModePath")
+          ,sonobusOptions: document.getElementById("sonobusOptions")
+          ,sonobusServerInput: document.getElementById("sonobusServerInput")
+          ,sonobusPortInput: document.getElementById("sonobusPortInput")
+          ,sonobusPasswordInput: document.getElementById("sonobusPasswordInput")
+          ,sonobusPublicCheck: document.getElementById("sonobusPublicCheck")
+          ,ninjamModePath: document.getElementById("ninjamModePath")
+          ,ninjamOptions: document.getElementById("ninjamOptions")
+          ,ninjamServerInput: document.getElementById("ninjamServerInput")
+          ,ninjamPortInput: document.getElementById("ninjamPortInput")
+          ,ninjamPasswordInput: document.getElementById("ninjamPasswordInput")
           ,roomModeBrief: document.getElementById("roomModeBrief")
           ,roomDirectoryBack: document.getElementById("roomDirectoryBack")
           ,roomDirectoryJoin: document.getElementById("roomDirectoryJoin")
@@ -5269,12 +5532,20 @@
         }
 
         function normaliseRoomMode(mode) {
-          return typeof mode === "string" && mode.trim().toLowerCase() === "realtime"
-            ? "realtime" : "interval";
+          var value = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+          return value === "realtime" || value === "sonobus" || value === "ninjam" ? value : "interval";
         }
 
         function isRealtimeRoom() {
           return appState.roomMode === "realtime";
+        }
+
+        function isSonobusRoom() {
+          return appState.roomMode === "sonobus";
+        }
+
+        function isNinjamRoom() {
+          return appState.roomMode === "ninjam";
         }
 
         function remotePeerCount() {
@@ -5285,16 +5556,42 @@
 
         function renderRoomMode() {
           var realtime = isRealtimeRoom();
+          var sonobus = isSonobusRoom();
+          var ninjam = isNinjamRoom();
+          var directLike = realtime || sonobus;
           if (elements.transportPanel) {
-            elements.transportPanel.dataset.transportMode = realtime ? "realtime" : "interval";
+            elements.transportPanel.dataset.transportMode = (realtime || sonobus) ? (sonobus ? "sonobus" : "realtime") : "interval";
             elements.transportPanel.dataset.joined = appState.joined === true ? "true" : "false";
           }
-          if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = realtime ? "RTP media I/O" : "Interval I/O"; }
-          if (elements.transportTitle) { elements.transportTitle.textContent = realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"; }
-          if (elements.transportIndex) { elements.transportIndex.textContent = realtime ? "04 / DIRECT" : "04 / CLOCK"; }
-          if (elements.intervalTransportBody) { elements.intervalTransportBody.hidden = realtime; }
-          if (elements.intervalLane) { elements.intervalLane.hidden = realtime; }
-          if (elements.realtimeTransport) { elements.realtimeTransport.hidden = !realtime; }
+          if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = sonobus ? "AOO stream I/O" : ninjam ? "NINJAM stream I/O" : (realtime ? "RTP media I/O" : "Interval I/O"); }
+          if (elements.transportTitle) { elements.transportTitle.textContent = sonobus ? "Sonobus room deck" : ninjam ? "NINJAM interval deck" : (realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"); }
+          if (elements.transportIndex) { elements.transportIndex.textContent = sonobus ? "04 / AOO" : ninjam ? "04 / NJAM" : (realtime ? "04 / DIRECT" : "04 / CLOCK"); }
+          if (elements.intervalTransportBody) { elements.intervalTransportBody.hidden = directLike; }
+          if (elements.intervalLane) { elements.intervalLane.hidden = directLike; }
+          if (elements.realtimeTransport) { elements.realtimeTransport.hidden = !directLike; }
+          if (elements.realtimeSignalMark) {
+            elements.realtimeSignalMark.innerHTML = sonobus ? "AOO<br>OPUS" : "DIRECT<br>RTP";
+          }
+          if (elements.realtimeSignalSub) {
+            elements.realtimeSignalSub.textContent = sonobus ? "SONOBUS GROUP" : "NO INTERVAL CLOCK";
+          }
+          if (elements.realtimeNote) {
+            elements.realtimeNote.textContent = sonobus
+              ? "Audio streams peer-to-peer inside the Sonobus group over AOO/Opus. This room has no BPM, BPI, loop counter, or scheduled handoff."
+              : "Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.";
+          }
+          // Sonobus and NINJAM are both audio-only paths: collapse the
+          // synchronized video stage so it doesn't sit there saying
+          // "NO REMOTE VIDEO" for the whole session.
+          if (elements.peerPanel) {
+            elements.peerPanel.dataset.roomMode = sonobus ? "sonobus" : ninjam ? "ninjam" : (realtime ? "realtime" : "interval");
+          }
+          var sonobusVideo = appState.sonobusVideo || {};
+          if (elements.sonobusVideoToggle) {
+            elements.sonobusVideoToggle.hidden = !(sonobus && sonobusVideo.active === true);
+            elements.sonobusVideoToggle.classList.toggle("is-on", sonobusVideoRuntime.wallOpen);
+          }
+          if (elements.remoteFocusStage) { elements.remoteFocusStage.style.display = (sonobus || ninjam) ? "none" : ""; }
           if (elements.realtimeRoomName) { elements.realtimeRoomName.textContent = "ROOM " + (appState.room || "—"); }
           if (elements.realtimePeerReadout) {
             var peerCount = remotePeerCount();
@@ -5303,18 +5600,29 @@
               : "AWAITING PEERS";
           }
           if (elements.realtimePathReadout) {
-            elements.realtimePathReadout.textContent = appState.joined
-              ? (remotePeerCount() ? "RTP TRACKS OPEN" : "RTP ROOM READY")
-              : (appState.joinRequested ? "OPENING RTP PATH" : "RTP STANDBY");
+            if (sonobus) {
+              elements.realtimePathReadout.textContent = appState.joined
+                ? (remotePeerCount() ? "AOO STREAMS LIVE" : "SONOBUS ROOM READY")
+                : (appState.joinRequested ? "OPENING AOO PATH" : "AOO STANDBY");
+            } else {
+              elements.realtimePathReadout.textContent = appState.joined
+                ? (remotePeerCount() ? "RTP TRACKS OPEN" : "RTP ROOM READY")
+                : (appState.joinRequested ? "OPENING RTP PATH" : "RTP STANDBY");
+            }
           }
-          if (elements.topClock && realtime) {
-            elements.topClock.textContent = appState.joined ? "DIRECT RTP" : (appState.joinRequested ? "OPENING RTP" : "RTP STANDBY");
+          if (elements.topClock && directLike) {
+            if (sonobus) {
+              elements.topClock.textContent = appState.joined ? "SONOBUS" : (appState.joinRequested ? "JOINING" : "SONOBUS");
+            } else {
+              elements.topClock.textContent = appState.joined ? "DIRECT RTP" : (appState.joinRequested ? "OPENING RTP" : "RTP STANDBY");
+            }
           }
+          renderSonobusVideo();
         }
 
         function setRoomMode(mode) {
           appState.roomMode = normaliseRoomMode(mode);
-          if (isRealtimeRoom()) {
+          if (isRealtimeRoom() || isSonobusRoom()) {
             appState.hasRoomTiming = false;
             appState.pendingTiming = null;
             appState.intervalSeconds = 0;
@@ -5342,19 +5650,29 @@
 
         function setDirectoryPath(path) {
           var hangout = path === "hangout";
-          var mode = hangout ? "realtime" : normaliseRoomMode(path);
+          var sonobus = path === "sonobus";
+          var ninjam = path === "ninjam";
+          var mode = sonobus ? "sonobus" : ninjam ? "ninjam" : (hangout ? "realtime" : normaliseRoomMode(path));
           var kind = hangout ? "hangout" : "jam";
           appState.roomDirectory.selectedMode = mode;
           appState.roomDirectory.selectedKind = kind;
-          elements.intervalModePath.setAttribute("aria-checked", String(!hangout && mode === "interval"));
-          elements.realtimeModePath.setAttribute("aria-checked", String(!hangout && mode === "realtime"));
+          elements.intervalModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && mode === "interval"));
+          elements.realtimeModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && mode === "realtime"));
           elements.hangoutModePath.setAttribute("aria-checked", String(hangout));
+          if (elements.sonobusModePath) { elements.sonobusModePath.setAttribute("aria-checked", String(sonobus)); }
+          if (elements.ninjamModePath) { elements.ninjamModePath.setAttribute("aria-checked", String(ninjam)); }
+          if (elements.sonobusOptions) { elements.sonobusOptions.hidden = !sonobus; }
+          if (elements.ninjamOptions) { elements.ninjamOptions.hidden = !ninjam; }
           elements.roomModeBrief.textContent = hangout
             ? "Hangout arms a realtime room with a shared synced stream — video URLs, HLS, or one of the built-in multiplayer games. The first peer in becomes the stream owner."
-            : (mode === "realtime"
-              ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
-              : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.");
-          elements.roomDirectoryJoin.textContent = hangout ? "Arm hangout room" : (mode === "realtime" ? "Arm direct room" : "Arm interval room");
+            : sonobus
+              ? "Sonobus joins an existing Sonobus group over AOO/Opus. The room name is the group name; peers already in that group appear here with live levels."
+              : ninjam
+                ? "NINJAM joins a NINJAM server over TCP with interval-synchronised Ogg Vorbis audio on the server's BPM/BPI clock. The room name becomes your channel name."
+                : (mode === "realtime"
+                  ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
+                  : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.");
+          elements.roomDirectoryJoin.textContent = hangout ? "Arm hangout room" : sonobus ? "Join Sonobus group" : ninjam ? "Join NINJAM server" : (mode === "realtime" ? "Arm direct room" : "Arm interval room");
         }
 
         function setRoomDirectoryFeedback(message, kind) {
@@ -5660,10 +5978,30 @@
             instrument: (appState.profile.instrument || "").trim(),
             listed: !elements.directoryListed || elements.directoryListed.checked
           };
+          if (roomMode === "sonobus") {
+            joinPayload.sonobusServer = elements.sonobusServerInput
+              ? elements.sonobusServerInput.value.trim() : "";
+            var sonobusPort = elements.sonobusPortInput
+              ? parseInt(elements.sonobusPortInput.value, 10) : NaN;
+            joinPayload.sonobusPort = Number.isFinite(sonobusPort) ? sonobusPort : 10998;
+            joinPayload.sonobusPassword = elements.sonobusPasswordInput
+              ? elements.sonobusPasswordInput.value : "";
+            joinPayload.sonobusPublic = !!(elements.sonobusPublicCheck && elements.sonobusPublicCheck.checked);
+          }
+          if (roomMode === "ninjam") {
+            joinPayload.ninjamServer = elements.ninjamServerInput
+              ? elements.ninjamServerInput.value.trim() : "";
+            var ninjamPort = elements.ninjamPortInput
+              ? parseInt(elements.ninjamPortInput.value, 10) : NaN;
+            joinPayload.ninjamPort = Number.isFinite(ninjamPort) ? ninjamPort : 2049;
+            joinPayload.ninjamPassword = elements.ninjamPasswordInput
+              ? elements.ninjamPasswordInput.value : "";
+            joinPayload.ninjamChannel = room;
+          }
           if (!bridge.send("room.join", joinPayload)) { return false; }
           setConnectionState(false, true, "request");
           closeRoomDirectory();
-          showToast((roomKind === "hangout" ? "Hangout" : (roomMode === "realtime" ? "Direct RTP" : "Interval")) + " room request sent to the native companion.");
+          showToast((roomKind === "hangout" ? "Hangout" : (roomMode === "sonobus" ? "Sonobus" : (roomMode === "ninjam" ? "NINJAM" : (roomMode === "realtime" ? "Direct RTP" : "Interval")))) + " room request sent to the native companion.");
           return true;
         }
 
@@ -7705,6 +8043,10 @@
           level.appendChild(levelHeader);
           level.appendChild(levelTrack);
 
+          var channels = document.createElement("div");
+          channels.className = "peer-channels";
+          channels.hidden = true;
+
           var mixer = document.createElement("div");
           mixer.className = "peer-mixer";
           var buttons = document.createElement("div");
@@ -7753,6 +8095,7 @@
           card.appendChild(camera);
           card.appendChild(identity);
           card.appendChild(level);
+          card.appendChild(channels);
           card.appendChild(mixer);
 
           card._refs = {
@@ -7763,6 +8106,8 @@
             levelLabel: levelLabel,
             levelTrack: levelTrack,
             levelFill: levelFill,
+            channelStrip: channels,
+            channelBars: [],
             meterFill: meterFill,
             muteButton: muteButton,
             soloButton: soloButton,
@@ -7859,6 +8204,216 @@
             elements.peerList.textContent = "";
           }
           syncRemoteCamToStrips();
+          renderSonobusVideo();
+        }
+
+        /*
+          Sonobus video layer. AOO carries audio only, so camera video rides a
+          parallel VDO.Ninja session — the same approach Sonobus itself uses.
+          This client publishes its webcam under a deterministic peer id, and
+          each remote peer gets a small embedded vdo.ninja page in view mode.
+          Peer ids are derived natively (MD5 of group+name) so JamJar clients
+          and Sonobus clients resolve each other identically.
+        */
+        var sonobusVideoRuntime = {
+          publishFrame: null,
+          publishSrc: "",
+          localStream: null,
+          localRequest: false,
+          tiles: {},
+          // The video wall is opt-in: it floats over the peer strips only
+          // while this is set. Persisted so it survives reloads.
+          wallOpen: (function () {
+            try { return localStorage.getItem("jamjar.sonobusVideoWall") === "1"; }
+            catch (e) { return false; }
+          })()
+        };
+
+        // VDO.Ninja params that keep every embedded page audio-free: the AOO
+        // path already carries session audio and vdo.ninja's WebRTC audio
+        // would double it.
+        var VDO_NINJA_AUDIO_OFF = [
+          ["adevice", "0"], ["nmb", ""], ["nsb", ""], ["noaudio", ""],
+          ["deaf", ""], ["noap", ""], ["autohide", ""]
+        ];
+
+        function sonobusVdoUrl(mode, id, label, extra) {
+          var parts = [mode + "=" + encodeURIComponent(id)];
+          if (label) { parts.push("label=" + encodeURIComponent(label)); }
+          VDO_NINJA_AUDIO_OFF.forEach(function (pair) {
+            parts.push(pair[0] + "=" + encodeURIComponent(pair[1]));
+          });
+          (extra || []).forEach(function (pair) {
+            parts.push(pair[0] + "=" + encodeURIComponent(pair[1]));
+          });
+          return "https://vdo.ninja/?" + parts.join("&");
+        }
+
+        function sonobusVideoTile(labelText, isLocal) {
+          var tile = document.createElement("div");
+          tile.className = "sonobus-video-tile" + (isLocal ? " is-local" : "");
+          var tag = document.createElement("span");
+          tag.className = "tile-label";
+          tag.textContent = labelText;
+          tile.appendChild(tag);
+          return tile;
+        }
+
+        function ensureSonobusPublishFrame(selfId, selfName) {
+          var src = sonobusVdoUrl("push", selfId, selfName,
+                                  [["wc", ""], ["ssb", ""], ["fsb", ""]]);
+          if (sonobusVideoRuntime.publishSrc === src && sonobusVideoRuntime.publishFrame) {
+            return;
+          }
+          if (sonobusVideoRuntime.publishFrame && sonobusVideoRuntime.publishFrame.parentNode) {
+            sonobusVideoRuntime.publishFrame.parentNode.removeChild(sonobusVideoRuntime.publishFrame);
+          }
+          var frame = document.createElement("iframe");
+          frame.src = src;
+          frame.hidden = true;
+          frame.setAttribute("allow", "autoplay; camera; microphone");
+          document.body.appendChild(frame);
+          sonobusVideoRuntime.publishFrame = frame;
+          sonobusVideoRuntime.publishSrc = src;
+        }
+
+        function ensureSonobusCamera() {
+          if (sonobusVideoRuntime.localStream || sonobusVideoRuntime.localRequest) { return; }
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { return; }
+          sonobusVideoRuntime.localRequest = true;
+          navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 360 } },
+            audio: false
+          }).then(function (stream) {
+            sonobusVideoRuntime.localStream = stream;
+            sonobusVideoRuntime.localRequest = false;
+            renderSonobusVideo();
+          }).catch(function () {
+            sonobusVideoRuntime.localRequest = false;
+          });
+        }
+
+        function teardownSonobusVideo() {
+          if (sonobusVideoRuntime.localStream) {
+            sonobusVideoRuntime.localStream.getTracks().forEach(function (track) { track.stop(); });
+            sonobusVideoRuntime.localStream = null;
+          }
+          sonobusVideoRuntime.localRequest = false;
+          if (sonobusVideoRuntime.publishFrame && sonobusVideoRuntime.publishFrame.parentNode) {
+            sonobusVideoRuntime.publishFrame.parentNode.removeChild(sonobusVideoRuntime.publishFrame);
+          }
+          sonobusVideoRuntime.publishFrame = null;
+          sonobusVideoRuntime.publishSrc = "";
+          Object.keys(sonobusVideoRuntime.tiles).forEach(function (key) {
+            var entry = sonobusVideoRuntime.tiles[key];
+            if (entry && entry.tile && entry.tile.parentNode) {
+              entry.tile.parentNode.removeChild(entry.tile);
+            }
+          });
+          sonobusVideoRuntime.tiles = {};
+        }
+
+        function renderSonobusVideo() {
+          var grid = elements.sonobusVideoGrid;
+          if (!grid) { return; }
+          var video = appState.sonobusVideo || {};
+          var active = isSonobusRoom() && video.active === true;
+          if (!active) {
+            grid.hidden = true;
+            teardownSonobusVideo();
+            return;
+          }
+          // Tiles are always reconciled so opening the wall is instant, but
+          // the grid only covers the peer strips while the toggle is on.
+          grid.hidden = !sonobusVideoRuntime.wallOpen;
+
+          var selfId = typeof video.selfId === "string" ? video.selfId : "";
+          var selfName = typeof video.selfName === "string" && video.selfName
+            ? video.selfName : "JAMJAR";
+          if (selfId) {
+            ensureSonobusPublishFrame(selfId, selfName);
+            ensureSonobusCamera();
+          }
+
+          // Local preview tile always leads the grid.
+          var localEntry = sonobusVideoRuntime.tiles["__local__"];
+          if (!localEntry) {
+            var localTile = sonobusVideoTile("YOU / " + selfName, true);
+            localTile.classList.add("is-pending");
+            var pending = document.createElement("span");
+            pending.textContent = "CAMERA";
+            localTile.appendChild(pending);
+            var localVideo = document.createElement("video");
+            localVideo.autoplay = true;
+            localVideo.muted = true;
+            localVideo.playsInline = true;
+            localVideo.hidden = true;
+            localTile.appendChild(localVideo);
+            grid.appendChild(localTile);
+            localEntry = { tile: localTile, video: localVideo, pending: pending };
+            sonobusVideoRuntime.tiles["__local__"] = localEntry;
+          }
+          if (sonobusVideoRuntime.localStream && localEntry.video.srcObject !== sonobusVideoRuntime.localStream) {
+            localEntry.video.srcObject = sonobusVideoRuntime.localStream;
+            localEntry.video.play().catch(function () {});
+          }
+          var hasLocalVideo = !!sonobusVideoRuntime.localStream;
+          localEntry.video.hidden = !hasLocalVideo;
+          if (localEntry.pending) { localEntry.pending.hidden = hasLocalVideo; }
+          localEntry.tile.classList.toggle("is-pending", !hasLocalVideo);
+
+          // One view-only vdo.ninja page per remote peer that shares video.
+          var seen = { "__local__": true };
+          (appState.roomPeers || []).forEach(function (peer) {
+            if (!peer || peer.self) { return; }
+            var videoId = typeof peer.videoId === "string" ? peer.videoId.trim() : "";
+            if (!videoId) { return; }
+            var peerKey = typeof peer.id === "string" && peer.id ? peer.id : videoId;
+            seen[peerKey] = true;
+            var peerName = typeof peer.displayName === "string" && peer.displayName.trim()
+              ? peer.displayName.trim() : peerKey;
+            var src = sonobusVdoUrl("view", videoId, peerName);
+            var entry = sonobusVideoRuntime.tiles[peerKey];
+            if (entry && entry.src === src) { return; }
+            if (entry && entry.tile && entry.tile.parentNode) {
+              entry.tile.parentNode.removeChild(entry.tile);
+            }
+            var tile = sonobusVideoTile(peerName.toUpperCase(), false);
+            var frame = document.createElement("iframe");
+            frame.src = src;
+            frame.setAttribute("allow", "autoplay");
+            frame.loading = "lazy";
+            tile.appendChild(frame);
+            grid.appendChild(tile);
+            sonobusVideoRuntime.tiles[peerKey] = { tile: tile, src: src };
+          });
+
+          Object.keys(sonobusVideoRuntime.tiles).forEach(function (key) {
+            if (seen[key]) { return; }
+            var entry = sonobusVideoRuntime.tiles[key];
+            if (entry && entry.tile && entry.tile.parentNode) {
+              entry.tile.parentNode.removeChild(entry.tile);
+            }
+            delete sonobusVideoRuntime.tiles[key];
+          });
+
+          // Keep the local tile first regardless of append order.
+          var first = sonobusVideoRuntime.tiles["__local__"];
+          if (first && first.tile && grid.firstChild !== first.tile) {
+            grid.insertBefore(first.tile, grid.firstChild);
+          }
+        }
+
+        if (elements.sonobusVideoToggle) {
+          elements.sonobusVideoToggle.addEventListener("click", function () {
+            sonobusVideoRuntime.wallOpen = !sonobusVideoRuntime.wallOpen;
+            try {
+              localStorage.setItem("jamjar.sonobusVideoWall",
+                                  sonobusVideoRuntime.wallOpen ? "1" : "0");
+            } catch (e) {}
+            elements.sonobusVideoToggle.classList.toggle("is-on", sonobusVideoRuntime.wallOpen);
+            renderSonobusVideo();
+          });
         }
 
         // Swapping an <img> src blanks it until the new JPEG arrives. Decode
@@ -7979,11 +8534,22 @@
           var workerRunning = media.running === true;
           var captureAccepted = media.captureFormatAccepted === true;
           var channelReady = Number(appState.readyDataChannelPeerCount) > 0;
+          var sonobusMode = typeof isSonobusRoom === "function" && isSonobusRoom();
+          var channelCount = Math.max(0, Math.min(8, Math.floor(Number(peer.channels) || 0)));
+          var channelLevels = Array.isArray(peer.channelLevels) ? peer.channelLevels : [];
           var levelText = "MEDIA OFFLINE";
           var stateText = "START AUDIO ENGINE";
           var levelPercent = 0;
 
-          if (released > 0) {
+          if (sonobusMode) {
+            var aooPeak = Number(peer.level);
+            aooPeak = Number.isFinite(aooPeak) ? Math.max(0, Math.min(1, aooPeak)) : 0;
+            var aooDb = aooPeak > 0.00001 ? 20 * Math.log(aooPeak) / Math.LN10 : -Infinity;
+            levelText = "AOO PEAK";
+            stateText = channelCount > 2 ? channelCount + " CH SRC" : "STEREO";
+            levelPercent = Number.isFinite(aooDb)
+              ? Math.max(0, Math.min(100, ((aooDb + 60) / 60) * 100)) : 0;
+          } else if (released > 0) {
             var decibels = peak > 0.00001 ? 20 * Math.log(peak) / Math.LN10 : -Infinity;
             levelText = "INTERVAL PEAK / TAKE " + released;
             stateText = Number.isFinite(decibels) ? decibels.toFixed(1) + " dB" : "SILENT TAKE";
@@ -8018,6 +8584,37 @@
           refs.levelTrack.setAttribute("aria-label", levelText + ": " + stateText);
           refs.levelFill.style.width = levelPercent.toFixed(1) + "%";
           refs.meterFill.style.height = levelPercent.toFixed(1) + "%";
+
+          if (refs.channelStrip) {
+            if (sonobusMode && channelCount > 2) {
+              refs.channelStrip.hidden = false;
+              while (refs.channelBars.length < channelCount) {
+                var channel = document.createElement("div");
+                channel.className = "peer-channel";
+                var channelTrack = document.createElement("div");
+                channelTrack.className = "peer-channel-track";
+                var channelFill = document.createElement("div");
+                channelFill.className = "peer-channel-fill";
+                channelTrack.appendChild(channelFill);
+                var channelLabel = document.createElement("span");
+                channel.appendChild(channelTrack);
+                channel.appendChild(channelLabel);
+                refs.channelStrip.appendChild(channel);
+                refs.channelBars.push({ root: channel, fill: channelFill, label: channelLabel });
+              }
+              refs.channelBars.forEach(function (bar, index) {
+                var active = index < channelCount;
+                bar.root.style.display = active ? "" : "none";
+                if (!active) { return; }
+                var chLevel = Number(channelLevels[index]);
+                chLevel = Number.isFinite(chLevel) ? Math.max(0, Math.min(1, chLevel)) : 0;
+                bar.fill.style.height = (chLevel * 100).toFixed(1) + "%";
+                bar.label.textContent = "CH" + (index + 1);
+              });
+            } else {
+              refs.channelStrip.hidden = true;
+            }
+          }
           syncPeerMixControls(card);
         }
 
@@ -8638,6 +9235,15 @@
               } else {
                 appState.hangout = null;
               }
+              if (payload.sonobus && typeof payload.sonobus === "object") {
+                appState.sonobusVideo = {
+                  active: payload.sonobus.active === true,
+                  selfId: typeof payload.sonobus.selfVideoId === "string" ? payload.sonobus.selfVideoId : "",
+                  selfName: typeof payload.sonobus.username === "string" ? payload.sonobus.username : ""
+                };
+              } else {
+                appState.sonobusVideo = { active: false, selfId: "", selfName: "" };
+              }
               renderHangout();
               if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
                 appState.signalingUrl = payload.signalingUrl.trim();
@@ -8858,6 +9464,8 @@
         elements.intervalModePath.addEventListener("click", function () { setDirectoryPath("interval"); });
         elements.realtimeModePath.addEventListener("click", function () { setDirectoryPath("realtime"); });
         elements.hangoutModePath.addEventListener("click", function () { setDirectoryPath("hangout"); });
+        if (elements.sonobusModePath) { elements.sonobusModePath.addEventListener("click", function () { setDirectoryPath("sonobus"); }); }
+        if (elements.ninjamModePath) { elements.ninjamModePath.addEventListener("click", function () { setDirectoryPath("ninjam"); }); }
         elements.roomDirectoryCreateView.addEventListener("submit", function (event) {
           event.preventDefault();
           requestRoomJoin(elements.directoryRoomCode.value, appState.roomDirectory.selectedMode, appState.roomDirectory.selectedKind);

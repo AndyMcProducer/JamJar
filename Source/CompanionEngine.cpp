@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 
+#if NINJAM_HAS_AOO
+#include "md5/md5.h"
+#endif
+
 namespace ninjam
 {
 namespace
@@ -55,6 +59,27 @@ juce::PropertiesFile::Options makePreferenceOptions()
     options.millisecondsBeforeSaving = 0;
     return options;
 }
+
+#if NINJAM_HAS_AOO
+// VDO.Ninja-compatible peer id: the first half of the base64 MD5 of
+// "group + name" — the same derivation Sonobus uses, so JamJar clients and
+// Sonobus clients resolve each other's video pushes identically.
+[[nodiscard]] juce::String sonobusVideoIdFor (const juce::String& group,
+                                              const juce::String& name,
+                                              bool screenShare = false)
+{
+    const auto material = (group + name + (screenShare ? "@S" : "")).toUTF8();
+    MD5_CTX context {};
+    MD5_Init (&context);
+    MD5_Update (&context, material.getAddress(),
+                static_cast<unsigned long> (material.sizeInBytes()));
+    std::array<unsigned char, 16> digest {};
+    MD5_Final (digest.data(), &context);
+    auto id = juce::Base64::toBase64 (digest.data(), static_cast<int> (digest.size()));
+    id = id.substring (0, id.length() / 2).replaceCharacters ("+/=", "XYZ");
+    return id;
+}
+#endif
 
 [[nodiscard]] bool isValidNativeGpuPreviewOverlayBounds (
     const NativeGpuPreviewOverlayBounds& bounds) noexcept
@@ -299,6 +324,12 @@ int CompanionEngine::getRemotePlayoutQueuedSamples() const noexcept
 
 CompanionEngine::~CompanionEngine()
 {
+#if NINJAM_HAS_AOO
+    leaveSonobusRoom();
+#endif
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    leaveNinjamRoom();
+#endif
 #if NINJAM_HAS_OPUS_CODEC
     stopMediaWorker();
 #endif
@@ -618,6 +649,11 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
     if (method == "room.scheduleTempo")
         return handleRoomScheduleTempo (payload);
 
+#if NINJAM_HAS_AOO
+    if (method == "sonobus.public")
+        return handleSonobusPublic (payload);
+#endif
+
     if (method == "room.hangoutSettings")
         return handleHangoutSettings (payload);
 
@@ -738,7 +774,15 @@ juce::var CompanionEngine::getState()
     const auto metronomeClockAuthoritative = hasAuthoritativeMetronomeClock();
     auto metronomeState = makeObject();
     auto& metronomeObject = objectFor (metronomeState);
-    metronomeObject.setProperty ("enabled", metronomeClockAuthoritative && metronomeStatus.enabled);
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    // In a NINJAM session the click is rendered by NinjamClient, so the
+    // AudioEngine metronome is deliberately off; report the user's choice.
+    const bool ninjamClick = ninjamClient != nullptr && ninjamClient->isActive();
+#else
+    constexpr bool ninjamClick = false;
+#endif
+    const bool clickEnabled = ninjamClick ? metronomeEnabled : metronomeStatus.enabled;
+    metronomeObject.setProperty ("enabled", metronomeClockAuthoritative && clickEnabled);
     metronomeObject.setProperty ("available", metronomeClockAuthoritative && metronomeStatus.available);
     metronomeObject.setProperty ("gain", metronomeStatus.gain);
     metronomeObject.setProperty ("bpm", metronomeStatus.bpm);
@@ -749,7 +793,7 @@ juce::var CompanionEngine::getState()
         metronomeObject.setProperty ("detail", "Select an audio output before using the native metronome.");
     else if (! metronomeClockAuthoritative)
         metronomeObject.setProperty ("detail", "Join a room and wait for its authoritative BPM/BPI clock before using the native metronome.");
-    else if (! metronomeStatus.enabled)
+    else if (! clickEnabled)
         metronomeObject.setProperty ("detail", "Native metronome is off.");
     else
         metronomeObject.setProperty ("detail", "Native click follows the authoritative room BPM/BPI clock.");
@@ -776,6 +820,20 @@ juce::var CompanionEngine::getState()
                                  static_cast<juce::int64> (nativeTransportStatus.droppedEventCount));
     transportObject.setProperty ("signalingUrl", signalingUrl);
     transportObject.setProperty ("peerId", peerId);
+#if NINJAM_HAS_AOO
+    // While a Sonobus session or browse is live its client owns the real
+    // connection status (aoonet login, group join, errors) — surface it on
+    // the shared detail line so failures are visible in every UI.
+    if (sonobusClient != nullptr
+        && (sonobusClient->isActive() || sonobusClient->isBrowsing()))
+    {
+        const auto sonobusDetail = sonobusClient->getStatusDetail();
+        transportObject.setProperty ("detail", sonobusDetail.isNotEmpty()
+                                                   ? sonobusDetail
+                                                   : lastNetworkDetail);
+    }
+    else
+#endif
     transportObject.setProperty ("detail", lastNetworkDetail);
     if (lastNetworkError.isNotEmpty())
         transportObject.setProperty ("error", lastNetworkError);
@@ -791,10 +849,28 @@ juce::var CompanionEngine::getState()
     roomObject.setProperty ("id", roomId);
     roomObject.setProperty ("kind", roomKind);
     roomObject.setProperty ("hangout", roomHangout);
-    roomObject.setProperty ("mode", roomMode == network::NativeSignalingTransport::RoomMode::realtime
-                                      ? "realtime" : "interval");
-    roomObject.setProperty ("joinRequested", roomJoinRequested);
-    roomObject.setProperty ("connected", nativeTransportStatus.joined);
+#if NINJAM_HAS_AOO
+    // Browsing the public group directory keeps the aoonet transport alive
+    // without joining a group, so it must not count as an active room.
+    const auto sonobusActive = sonobusClient != nullptr && sonobusClient->isActive()
+                               && ! sonobusClient->isBrowsing();
+#else
+    constexpr bool sonobusActive = false;
+#endif
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    const auto ninjamActive = ninjamClient != nullptr && ninjamClient->isActive();
+#else
+    constexpr bool ninjamActive = false;
+#endif
+    NinjamClient::ClockInfo ninjamClock;
+    if (ninjamActive && ninjamClient != nullptr)
+        ninjamClock = ninjamClient->getClockInfo();
+    roomObject.setProperty ("mode", ninjamActive ? "ninjam"
+                                      : sonobusActive ? "sonobus"
+                                      : roomMode == network::NativeSignalingTransport::RoomMode::realtime
+                                            ? "realtime" : "interval");
+    roomObject.setProperty ("joinRequested", roomJoinRequested || sonobusActive || ninjamActive);
+    roomObject.setProperty ("connected", sonobusActive || ninjamActive || nativeTransportStatus.joined);
     roomObject.setProperty ("clockState", roomMode == network::NativeSignalingTransport::RoomMode::realtime
                                 ? (nativeTransportStatus.joined ? "not-applicable"
                                                                 : (nativeTransportStatus.signalingOpen ? "joining" : "not-started"))
@@ -815,6 +891,92 @@ juce::var CompanionEngine::getState()
 #endif
 
     juce::Array<juce::var> peers;
+#if NINJAM_HAS_AOO
+    if (sonobusActive && sonobusClient != nullptr)
+    {
+        // Sonobus peers surface through the same peer list so the existing
+        // strip/meter UI works unchanged. The endpoint address doubles as a
+        // stable peer id for the session.
+        const auto sonobusPeers = sonobusClient->getPeers();
+        peers.ensureStorageAllocated (static_cast<int> (sonobusPeers.size()));
+        int sonobusIndex = 0;
+        for (const auto& info : sonobusPeers)
+        {
+            auto peerState = makeObject();
+            auto& peerObject = objectFor (peerState);
+            peerObject.setProperty ("id", info.address.isNotEmpty()
+                                             ? info.address
+                                             : juce::String ("sonobus-") + juce::String (sonobusIndex));
+            peerObject.setProperty ("displayName", info.userName);
+            peerObject.setProperty ("country", juce::String());
+            peerObject.setProperty ("instrument", info.groupName);
+            peerObject.setProperty ("self", false);
+            peerObject.setProperty ("host", false);
+            peerObject.setProperty ("intervalPeak", 0.0f);
+            peerObject.setProperty ("level", info.level);
+            peerObject.setProperty ("channels", info.channelCount);
+            juce::Array<juce::var> channelLevels;
+            channelLevels.ensureStorageAllocated (
+                static_cast<int> (info.channelLevels.size()));
+            for (const auto chLevel : info.channelLevels)
+                channelLevels.add (chLevel);
+            peerObject.setProperty ("channelLevels", juce::var { channelLevels });
+            peerObject.setProperty ("videoId",
+                                    sonobusVideoIdFor (sonobusGroup, info.userName));
+            peerObject.setProperty ("releasedAudioIntervals", 0);
+            peerObject.setProperty ("lastReleasedInterval", 0);
+            peers.add (peerState);
+            ++sonobusIndex;
+        }
+        roomObject.setProperty ("peerCount", static_cast<juce::int64> (peers.size()));
+    }
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    else if (ninjamActive && ninjamClient != nullptr)
+    {
+        // NINJAM users surface through the same peer list; the username is
+        // the stable id for the session. Peer ids are assigned once per
+        // username (not by sorted index) so room.peerMix gain/mute settings
+        // survive peers joining and leaving.
+        const auto ninjamPeers = ninjamClient->getPeers();
+        peers.ensureStorageAllocated (static_cast<int> (ninjamPeers.size()));
+        const auto mixGains = peerMixGains();
+        std::unordered_map<std::string, float> userGains;
+        for (const auto& info : ninjamPeers)
+        {
+            const auto nameKey = info.userName.toStdString();
+            auto [idIt, inserted] = ninjamPeerIds.emplace (
+                nameKey, juce::String());
+            if (inserted)
+                idIt->second = "ninjam-" + juce::String (++ninjamPeerIdCounter);
+            const auto& peerIdForUser = idIt->second;
+
+            const auto gainIt = mixGains.find (peerIdForUser.toStdString());
+            userGains.emplace (nameKey,
+                gainIt != mixGains.end() ? gainIt->second : 1.0f);
+
+            auto peerState = makeObject();
+            auto& peerObject = objectFor (peerState);
+            peerObject.setProperty ("id", peerIdForUser);
+            peerObject.setProperty ("displayName", info.userName);
+            peerObject.setProperty ("country", juce::String());
+            peerObject.setProperty ("instrument", juce::String ("ninjam"));
+            peerObject.setProperty ("self", false);
+            peerObject.setProperty ("host", false);
+            peerObject.setProperty ("intervalPeak", 0.0f);
+            peerObject.setProperty ("level", info.level);
+            peerObject.setProperty ("channels", info.channelCount);
+            peerObject.setProperty ("channelLevels", juce::var {});
+            peerObject.setProperty ("releasedAudioIntervals", 0);
+            peerObject.setProperty ("lastReleasedInterval", 0);
+            peers.add (peerState);
+        }
+        ninjamClient->setUserGains (userGains);
+        roomObject.setProperty ("peerCount", static_cast<juce::int64> (peers.size()));
+    }
+#endif
+    else
+#endif
+    {
     peers.ensureStorageAllocated (static_cast<int> (roomPeers.size()));
     for (const auto& peer : roomPeers)
     {
@@ -846,14 +1008,25 @@ juce::var CompanionEngine::getState()
 #endif
         peers.add (peerState);
     }
+    }
     roomObject.setProperty ("peers", juce::var { peers });
     const auto intervalRoom = roomMode == network::NativeSignalingTransport::RoomMode::interval;
-    roomObject.setProperty ("bpm", intervalRoom ? roomClock.bpm : 0.0);
-    roomObject.setProperty ("beatsPerInterval", intervalRoom ? static_cast<int> (roomClock.beatsPerInterval) : 0);
-    roomObject.setProperty ("intervalDurationSeconds", intervalRoom ? roomClock.intervalDurationSeconds() : 0.0);
-    roomObject.setProperty ("currentInterval", static_cast<juce::int64> (intervalRoom ? currentIntervalId() : 0));
+    const auto ninjamIntervalSeconds = ninjamClock.valid && ninjamClock.bpm > 0
+        ? (60.0 * ninjamClock.bpi) / ninjamClock.bpm : 0.0;
+    roomObject.setProperty ("bpm", ninjamActive ? static_cast<double> (ninjamClock.bpm)
+                                      : intervalRoom ? roomClock.bpm : 0.0);
+    roomObject.setProperty ("beatsPerInterval", ninjamActive ? ninjamClock.bpi
+                                      : intervalRoom ? static_cast<int> (roomClock.beatsPerInterval) : 0);
+    roomObject.setProperty ("intervalDurationSeconds", ninjamActive ? ninjamIntervalSeconds
+                                      : intervalRoom ? roomClock.intervalDurationSeconds() : 0.0);
+    roomObject.setProperty ("currentInterval", static_cast<juce::int64> (ninjamActive
+                                ? ninjamClock.intervalIndex
+                                : intervalRoom ? currentIntervalId() : 0));
     roomObject.setProperty ("currentIntervalStartMicros", static_cast<juce::int64> (
-                                intervalRoom ? roomClock.intervalStartMicros (currentIntervalId()) : 0));
+                                ninjamActive
+                                ? roomNowMicros() - static_cast<std::int64_t> (
+                                      ninjamIntervalSeconds * ninjamClock.intervalProgress * 1'000'000.0)
+                                : intervalRoom ? roomClock.intervalStartMicros (currentIntervalId()) : 0));
     roomObject.setProperty ("roomEpochMicros", static_cast<juce::int64> (
                                 intervalRoom ? roomClock.roomEpochMicros : 0));
     // Keep the UI's phase/counter view in the same server-time domain as the
@@ -878,6 +1051,125 @@ juce::var CompanionEngine::getState()
         roomObject.setProperty ("pendingTiming", juce::var {});
     }
     rootObject.setProperty ("room", roomState);
+
+#if NINJAM_HAS_AOO
+    auto sonobusState = makeObject();
+    auto& sonobusObject = objectFor (sonobusState);
+    sonobusObject.setProperty ("available", true);
+    sonobusObject.setProperty ("active", sonobusActive);
+    sonobusObject.setProperty ("group", sonobusGroup);
+    sonobusObject.setProperty ("server", sonobusServer);
+    sonobusObject.setProperty ("username", sonobusUsername);
+    sonobusObject.setProperty ("selfVideoId",
+                               sonobusVideoIdFor (sonobusGroup, sonobusUsername));
+    sonobusObject.setProperty ("browsing",
+                               sonobusClient != nullptr && sonobusClient->isBrowsing());
+
+    juce::Array<juce::var> publicGroups;
+    if (sonobusClient != nullptr)
+    {
+        const auto groups = sonobusClient->getPublicGroups();
+        publicGroups.ensureStorageAllocated (static_cast<int> (groups.size()));
+        for (const auto& group : groups)
+        {
+            auto groupState = makeObject();
+            auto& groupObject = objectFor (groupState);
+            groupObject.setProperty ("name", group.name);
+            groupObject.setProperty ("userCount",
+                                     static_cast<juce::int64> (group.userCount));
+            publicGroups.add (groupState);
+        }
+    }
+    sonobusObject.setProperty ("publicGroups", juce::var { publicGroups });
+    if (sonobusClient != nullptr)
+        sonobusObject.setProperty ("detail", sonobusClient->getStatusDetail());
+
+    juce::Array<juce::var> sonobusPeers;
+    if (sonobusClient != nullptr)
+    {
+        const auto peerInfos = sonobusClient->getPeers();
+        sonobusPeers.ensureStorageAllocated (static_cast<int> (peerInfos.size()));
+        for (const auto& info : peerInfos)
+        {
+            auto peerState = makeObject();
+            auto& peerObject = objectFor (peerState);
+            peerObject.setProperty ("displayName", info.userName);
+            peerObject.setProperty ("group", info.groupName);
+            peerObject.setProperty ("address", info.address);
+            peerObject.setProperty ("connected", info.connected);
+            peerObject.setProperty ("audioActive", info.audioActive);
+            peerObject.setProperty ("level", info.level);
+            peerObject.setProperty ("channels", info.channelCount);
+            juce::Array<juce::var> channelLevels;
+            channelLevels.ensureStorageAllocated (
+                static_cast<int> (info.channelLevels.size()));
+            for (const auto chLevel : info.channelLevels)
+                channelLevels.add (chLevel);
+            peerObject.setProperty ("channelLevels", juce::var { channelLevels });
+            peerObject.setProperty ("videoId",
+                                    sonobusVideoIdFor (sonobusGroup, info.userName));
+            sonobusPeers.add (peerState);
+        }
+    }
+    sonobusObject.setProperty ("peers", juce::var { sonobusPeers });
+    sonobusObject.setProperty ("peerCount",
+                               static_cast<juce::int64> (sonobusPeers.size()));
+    rootObject.setProperty ("sonobus", sonobusState);
+#else
+    auto sonobusState = makeObject();
+    objectFor (sonobusState).setProperty ("available", false);
+    objectFor (sonobusState).setProperty ("detail",
+        "This build was compiled without the AOO/Sonobus library.");
+    rootObject.setProperty ("sonobus", sonobusState);
+#endif
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    auto ninjamState = makeObject();
+    auto& ninjamObject = objectFor (ninjamState);
+    ninjamObject.setProperty ("available", true);
+    ninjamObject.setProperty ("active", ninjamActive);
+    ninjamObject.setProperty ("server", ninjamServer);
+    ninjamObject.setProperty ("username", ninjamUsername);
+    if (ninjamClient != nullptr)
+        ninjamObject.setProperty ("detail", ninjamClient->getStatusDetail());
+
+    auto ninjamClockState = makeObject();
+    auto& ninjamClockObject = objectFor (ninjamClockState);
+    ninjamClockObject.setProperty ("valid", ninjamClock.valid);
+    ninjamClockObject.setProperty ("bpm", ninjamClock.bpm);
+    ninjamClockObject.setProperty ("bpi", ninjamClock.bpi);
+    ninjamClockObject.setProperty ("beatIndex", ninjamClock.beatIndex);
+    ninjamClockObject.setProperty ("phaseBeats", ninjamClock.phaseBeats);
+    ninjamClockObject.setProperty ("intervalProgress", ninjamClock.intervalProgress);
+    ninjamClockObject.setProperty ("intervalIndex",
+                                   static_cast<juce::int64> (ninjamClock.intervalIndex));
+    ninjamObject.setProperty ("clock", ninjamClockState);
+
+    juce::Array<juce::var> ninjamChat;
+    {
+        std::lock_guard<std::mutex> lock (ninjamChatMutex);
+        ninjamChat.ensureStorageAllocated (
+            static_cast<int> (ninjamChatLog.size()));
+        for (const auto& message : ninjamChatLog)
+        {
+            auto chatState = makeObject();
+            auto& chatObject = objectFor (chatState);
+            chatObject.setProperty ("sender", message.sender);
+            chatObject.setProperty ("text", message.text);
+            chatObject.setProperty ("private", message.isPrivate);
+            chatObject.setProperty ("event", message.isEvent);
+            ninjamChat.add (chatState);
+        }
+    }
+    ninjamObject.setProperty ("chat", juce::var { ninjamChat });
+    rootObject.setProperty ("ninjam", ninjamState);
+#else
+    auto ninjamState = makeObject();
+    objectFor (ninjamState).setProperty ("available", false);
+    objectFor (ninjamState).setProperty ("detail",
+        "This build was compiled without the NINJAM protocol library.");
+    rootObject.setProperty ("ninjam", ninjamState);
+#endif
 
     auto mediaState = makeObject();
     auto& mediaObject = objectFor (mediaState);
@@ -1223,6 +1515,9 @@ juce::var CompanionEngine::getState()
 
     juce::Array<juce::var> commands;
     for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "room.peerMix", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
+#if NINJAM_HAS_AOO
+                                  "sonobus.public",
+#endif
 #if NINJAM_HAS_OPUS_CODEC
                                   "video.start", "video.stop", "video.devices", "video.capabilities",
 #endif
@@ -1235,6 +1530,25 @@ juce::var CompanionEngine::getState()
 
 juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 {
+#if NINJAM_HAS_AOO
+    // Sonobus rooms bypass the signalling/WebRTC transport entirely: the
+    // AOO client owns its own server connection and peer UDP streams.
+    if (stringProperty (payload, "mode").trim().toLowerCase() == "sonobus")
+        return handleSonobusJoin (payload);
+
+    // Joining a JamJar room supersedes any active Sonobus session.
+    leaveSonobusRoom();
+#endif
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    // NINJAM rooms are likewise an independent TCP transport with its own
+    // interval clock — no signalling server, no WebRTC.
+    if (stringProperty (payload, "mode").trim().toLowerCase() == "ninjam")
+        return handleNinjamJoin (payload);
+
+    leaveNinjamRoom();
+#endif
+
     auto requestedRoom = stringProperty (payload, "roomId");
     if (requestedRoom.isEmpty())
         requestedRoom = stringProperty (payload, "room");
@@ -1433,8 +1747,340 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     return makeResponse (true, {}, payloadState);
 }
 
+#if NINJAM_HAS_AOO
+juce::var CompanionEngine::handleSonobusJoin (const juce::var& payload)
+{
+    // Sonobus is an independent transport: leave any JamJar room first so the
+    // realtime audio endpoint and peer lists stay unambiguous.
+    handleRoomLeave();
+    leaveSonobusRoom();
+
+    auto group = stringProperty (payload, "room");
+    if (group.isEmpty())
+        group = stringProperty (payload, "roomId");
+    group = group.trim();
+    if (group.isEmpty() || group.length() > 128)
+        return makeResponse (false, "Sonobus group names must be 1-128 characters.");
+
+    auto server = stringProperty (payload, "sonobusServer").trim();
+    if (server.isEmpty())
+        server = "aoo.sonobus.net";
+    if (server.length() > 253
+        || server.containsAnyOf (" \t\r\n/"))
+    {
+        return makeResponse (false, "The Sonobus server must be a plain host name or address.");
+    }
+
+    const auto portValue = numberProperty (payload, "sonobusPort", 10998.0);
+    const auto port = static_cast<int> (portValue);
+    if (! std::isfinite (portValue) || port < 1 || port > 65535)
+        return makeResponse (false, "The Sonobus port must be between 1 and 65535.");
+
+    auto username = stringProperty (payload, "displayName").trim();
+    if (username.isEmpty())
+        username = "JamJar";
+    if (username.length() > 64)
+        return makeResponse (false, "Sonobus user names are limited to 64 characters.");
+
+    const auto password = stringProperty (payload, "sonobusPassword");
+
+    bool publicRoom = false;
+    if (const auto* object = payload.getDynamicObject())
+    {
+        const auto listed = object->getProperty ("sonobusPublic");
+        if (listed.isBool() || listed.isInt() || listed.isInt64() || listed.isDouble())
+            publicRoom = static_cast<bool> (listed);
+    }
+
+    const auto deviceStatus = audio.getStatus();
+    SonobusClient::JoinSettings joinSettings;
+    joinSettings.serverHost = server;
+    joinSettings.serverPort = port;
+    joinSettings.username = username;
+    joinSettings.group = group;
+    joinSettings.password = password;
+    joinSettings.publicRoom = publicRoom;
+    joinSettings.sampleRate = deviceStatus.sampleRate > 0
+                              ? static_cast<int> (deviceStatus.sampleRate) : 48000;
+    joinSettings.blockSize = deviceStatus.blockSize > 0
+                             ? deviceStatus.blockSize : 512;
+    joinSettings.channels = 2;
+
+    if (sonobusClient == nullptr)
+        sonobusClient = std::make_unique<SonobusClient>();
+    sonobusClient->onConnectionLost = [this]
+    {
+        // Runs on the client's net thread — hop to the message thread before
+        // touching engine state. A dead session must not leave the room
+        // flagged as joining/connected.
+        juce::MessageManager::callAsync ([this]
+        {
+            roomJoinRequested = false;
+            if (sonobusClient != nullptr)
+                lastNetworkDetail = sonobusClient->getStatusDetail();
+        });
+    };
+
+    // The client object stays alive for the engine's lifetime; leaveRoom()
+    // only drops the connection, so the endpoint pointer registered with
+    // AudioEngine can never dangle while a callback is in flight.
+    sonobusClient->joinRoom (std::move (joinSettings));
+    audio.setRealtimeAudioEndpoint (sonobusClient.get());
+
+    sonobusGroup = group;
+    sonobusServer = server + ":" + juce::String (port);
+    sonobusUsername = username;
+    roomId = group;
+    roomJoinRequested = true;
+    roomPeers.clear();
+    hostPeerId.clear();
+    lastNetworkError.clear();
+    lastNetworkDetail = "Joining Sonobus group '" + group + "' via "
+                        + sonobusServer + ".";
+
+    auto payloadState = makeObject();
+    objectFor (payloadState).setProperty ("accepted", true);
+    objectFor (payloadState).setProperty ("networkStarted", true);
+    objectFor (payloadState).setProperty (
+        "detail", "Joining the Sonobus group. Remote peers appear once the "
+                  "aoonet handshake completes; audio flows peer-to-peer over UDP.");
+    return makeResponse (true, {}, payloadState);
+}
+
+juce::var CompanionEngine::handleSonobusPublic (const juce::var& payload)
+{
+#if NINJAM_HAS_AOO
+    // Browsing replaces any current Sonobus session but leaves JamJar rooms
+    // untouched — the picked group only joins once the user selects it.
+    leaveSonobusRoom();
+
+    auto server = stringProperty (payload, "sonobusServer").trim();
+    if (server.isEmpty())
+        server = "aoo.sonobus.net";
+    if (server.length() > 253
+        || server.containsAnyOf (" \t\r\n/"))
+    {
+        return makeResponse (false, "The Sonobus server must be a plain host name or address.");
+    }
+
+    const auto portValue = numberProperty (payload, "sonobusPort", 10998.0);
+    const auto port = static_cast<int> (portValue);
+    if (! std::isfinite (portValue) || port < 1 || port > 65535)
+        return makeResponse (false, "The Sonobus port must be between 1 and 65535.");
+
+    auto username = stringProperty (payload, "displayName").trim();
+    if (username.isEmpty())
+        username = "JamJar";
+    if (username.length() > 64)
+        return makeResponse (false, "Sonobus user names are limited to 64 characters.");
+
+    const auto deviceStatus = audio.getStatus();
+    SonobusClient::JoinSettings browseSettings;
+    browseSettings.serverHost = server;
+    browseSettings.serverPort = port;
+    browseSettings.username = username;
+    browseSettings.sampleRate = deviceStatus.sampleRate > 0
+                              ? static_cast<int> (deviceStatus.sampleRate) : 48000;
+    browseSettings.blockSize = deviceStatus.blockSize > 0
+                             ? deviceStatus.blockSize : 512;
+    browseSettings.channels = 2;
+
+    if (sonobusClient == nullptr)
+        sonobusClient = std::make_unique<SonobusClient>();
+    sonobusClient->onConnectionLost = [this]
+    {
+        juce::MessageManager::callAsync ([this]
+        {
+            roomJoinRequested = false;
+            if (sonobusClient != nullptr)
+                lastNetworkDetail = sonobusClient->getStatusDetail();
+        });
+    };
+
+    sonobusClient->browsePublicGroups (std::move (browseSettings));
+
+    sonobusServer = server + ":" + juce::String (port);
+    sonobusUsername = username;
+    lastNetworkError.clear();
+    lastNetworkDetail = "Browsing public Sonobus groups via " + sonobusServer + ".";
+
+    auto payloadState = makeObject();
+    objectFor (payloadState).setProperty ("accepted", true);
+    objectFor (payloadState).setProperty ("networkStarted", true);
+    objectFor (payloadState).setProperty ("browsing", true);
+    objectFor (payloadState).setProperty (
+        "detail", "Connected to the Sonobus server and watching its public "
+                  "group directory. Pick a group to join it.");
+    return makeResponse (true, {}, payloadState);
+#else
+    return makeResponse (false, "Sonobus support is not available in this build.");
+#endif
+}
+
+void CompanionEngine::leaveSonobusRoom()
+{
+    if (sonobusClient == nullptr)
+        return;
+
+    audio.setRealtimeAudioEndpoint (nullptr);
+    sonobusClient->leaveRoom();
+    sonobusGroup.clear();
+    sonobusServer.clear();
+    sonobusUsername.clear();
+}
+#endif
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+juce::var CompanionEngine::handleNinjamJoin (const juce::var& payload)
+{
+    // NINJAM is an independent transport: leave any JamJar room and any
+    // Sonobus session first so the realtime audio endpoint stays unambiguous.
+    handleRoomLeave();
+#if NINJAM_HAS_AOO
+    leaveSonobusRoom();
+#endif
+    leaveNinjamRoom();
+
+    // The "room" is the server itself; accept "host" or "host:port".
+    auto server = stringProperty (payload, "ninjamServer").trim();
+    if (server.isEmpty())
+        server = stringProperty (payload, "room").trim();
+    if (server.isEmpty())
+        server = stringProperty (payload, "roomId").trim();
+
+    int port = 2049;
+    const auto colon = server.lastIndexOfChar (':');
+    if (colon > 0 && ! server.containsChar ('/'))
+    {
+        const auto tail = server.substring (colon + 1);
+        if (tail.containsOnly ("0123456789") && tail.isNotEmpty())
+        {
+            port = tail.getIntValue();
+            server = server.substring (0, colon);
+        }
+    }
+
+    if (server.isEmpty() || server.length() > 253
+        || server.containsAnyOf (" \t\r\n/"))
+    {
+        return makeResponse (false, "The NINJAM server must be a plain host name or address, optionally with :port.");
+    }
+    if (port < 1 || port > 65535)
+        return makeResponse (false, "The NINJAM port must be between 1 and 65535.");
+
+    const auto portValue = numberProperty (payload, "ninjamPort", static_cast<double> (port));
+    if (std::isfinite (portValue) && portValue >= 1 && portValue <= 65535
+        && portValue != static_cast<double> (port))
+        port = static_cast<int> (portValue);
+
+    // NINJAM user names are server credentials, not display names: public
+    // servers like ninbot only accept "anonymous:" logins or registered
+    // accounts, so the JamJar display name must not leak in here. Leave
+    // empty for the client's anonymous:xxxx fallback.
+    auto username = stringProperty (payload, "ninjamUsername").trim();
+    if (username.length() > 64)
+        return makeResponse (false, "NINJAM user names are limited to 64 characters.");
+
+    const auto password = stringProperty (payload, "ninjamPassword");
+    auto channelName = stringProperty (payload, "ninjamChannel").trim();
+    if (channelName.isEmpty())
+        channelName = "JamJar";
+    if (channelName.length() > 64)
+        channelName = channelName.substring (0, 64);
+
+    const auto deviceStatus = audio.getStatus();
+    NinjamClient::JoinSettings joinSettings;
+    joinSettings.serverHost = server;
+    joinSettings.serverPort = port;
+    joinSettings.username = username;
+    joinSettings.password = password;
+    joinSettings.channelName = channelName;
+    joinSettings.sampleRate = deviceStatus.sampleRate > 0
+                              ? static_cast<int> (deviceStatus.sampleRate) : 48000;
+    joinSettings.channels = 2;
+
+    if (ninjamClient == nullptr)
+        ninjamClient = std::make_unique<NinjamClient>();
+
+    ninjamClient->onChat = [this] (const NinjamClient::ChatMessage& message) {
+        appendNinjamChat (message);
+    };
+    ninjamClient->onTempoChanged = [this] (int bpm, int bpi) {
+        // Tempo is server-authoritative in NINJAM; the interval deck reads
+        // it through getState(). Nothing else to do here.
+        (void) bpm; (void) bpi;
+    };
+    ninjamClient->onConnectionStateChanged = [this]
+    {
+        juce::MessageManager::callAsync ([this]
+        {
+            roomJoinRequested = false;
+            if (ninjamClient != nullptr)
+                lastNetworkDetail = ninjamClient->getStatusDetail();
+        });
+    };
+
+    ninjamClient->joinRoom (std::move (joinSettings));
+    audio.setRealtimeAudioEndpoint (ninjamClient.get());
+
+    ninjamServer = server + ":" + juce::String (port);
+    ninjamUsername = username.isEmpty()
+        ? juce::String ("anonymous")
+        : username;
+    roomId = server;
+    roomJoinRequested = true;
+    roomPeers.clear();
+    ninjamPeerIds.clear();
+    ninjamPeerIdCounter = 0;
+    hostPeerId.clear();
+    {
+        std::lock_guard<std::mutex> lock (ninjamChatMutex);
+        ninjamChatLog.clear();
+    }
+    lastNetworkError.clear();
+    lastNetworkDetail = "Connecting to NINJAM server " + ninjamServer + ".";
+
+    auto payloadState = makeObject();
+    objectFor (payloadState).setProperty ("accepted", true);
+    objectFor (payloadState).setProperty ("networkStarted", true);
+    objectFor (payloadState).setProperty (
+        "detail", "Connecting to the NINJAM server. The session clock comes "
+                  "from the server's BPM/BPI; remote interval audio follows "
+                  "with roughly one interval of playout delay.");
+    return makeResponse (true, {}, payloadState);
+}
+
+void CompanionEngine::leaveNinjamRoom()
+{
+    if (ninjamClient == nullptr)
+        return;
+
+    audio.setRealtimeAudioEndpoint (nullptr);
+    ninjamClient->leaveRoom();
+    ninjamClient->setUserGains ({});
+    ninjamPeerIds.clear();
+    ninjamPeerIdCounter = 0;
+    ninjamServer.clear();
+    ninjamUsername.clear();
+}
+
+void CompanionEngine::appendNinjamChat (const NinjamClient::ChatMessage& message)
+{
+    std::lock_guard<std::mutex> lock (ninjamChatMutex);
+    ninjamChatLog.push_back (message);
+    while (ninjamChatLog.size() > 200)
+        ninjamChatLog.pop_front();
+}
+#endif
+
 juce::var CompanionEngine::handleRoomLeave()
 {
+#if NINJAM_HAS_AOO
+    leaveSonobusRoom();
+#endif
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    leaveNinjamRoom();
+#endif
 #if NINJAM_HAS_OPUS_CODEC
     stopMediaWorker();
 #endif
@@ -2054,6 +2700,23 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
 
     if (message.length() > 512)
         return makeResponse (false, "Chat messages are limited to 512 characters.");
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    if (ninjamClient != nullptr && ninjamClient->isActive())
+    {
+        ninjamClient->sendChat (message);
+        NinjamClient::ChatMessage echo;
+        echo.sender = ninjamUsername.isEmpty() ? juce::String ("you") : ninjamUsername;
+        echo.text = message;
+        appendNinjamChat (echo);
+
+        auto result = makeObject();
+        objectFor (result).setProperty ("queued", true);
+        objectFor (result).setProperty ("transported", true);
+        objectFor (result).setProperty ("detail", "Sent over the NINJAM session.");
+        return makeResponse (true, {}, result);
+    }
+#endif
 
     lastChatPreview = message.substring (0, 120);
 
@@ -3127,6 +3790,15 @@ std::uint64_t CompanionEngine::currentIntervalId() const noexcept
 
 bool CompanionEngine::hasAuthoritativeMetronomeClock() const noexcept
 {
+    // NINJAM carries its own interval clock; it is authoritative for the
+    // metronome while a session is live even though the WebRTC transport
+    // was never joined.
+    if (ninjamClient != nullptr && ninjamClient->isActive())
+    {
+        const auto clock = ninjamClient->getClockInfo();
+        return clock.valid && clock.bpm > 0 && clock.bpi > 0;
+    }
+
     // A valid provisional clock exists before and during join negotiation to
     // support UI preparation. It must never be treated as musical authority.
     return transport.getStatus().joined && hasAuthoritativeRoomClock && roomClock.isValid();
@@ -3134,6 +3806,12 @@ bool CompanionEngine::hasAuthoritativeMetronomeClock() const noexcept
 
 void CompanionEngine::syncMetronomeClock()
 {
+    if (ninjamClient != nullptr && ninjamClient->isActive())
+    {
+        syncNinjamMetronomeClock();
+        return;
+    }
+
     if (! hasAuthoritativeMetronomeClock())
     {
         // Make the transition to silence immediate on leave/disconnect, but
@@ -3158,6 +3836,25 @@ void CompanionEngine::syncMetronomeClock()
                               clock.roomEpochMicros,
                               roomNowMicros());
     appliedMetronomeClock = AppliedMetronomeClock { metronomeEnabled, clock };
+}
+
+void CompanionEngine::syncNinjamMetronomeClock()
+{
+    // NINJAM only stays in time when you play to the very sample clock your
+    // intervals are cut on (the reference client renders its metronome in
+    // the same loop that captures). A wall-clock reconstruction drifts by
+    // up to a block plus UI-poll jitter, so the click is rendered by
+    // NinjamClient itself and AudioEngine's metronome stays silent here.
+    const auto clock = ninjamClient->getClockInfo();
+    const bool valid = clock.valid && clock.bpm > 0 && clock.bpi > 0;
+    if (appliedMetronomeClock.has_value() || audio.getMetronomeStatus().enabled)
+        audio.configureMetronome (false, 120.0, 16, 0, roomNowMicros());
+    appliedMetronomeClock.reset();
+    ninjamMetronomeEpochMicros = 0;
+    ninjamMetronomeBpm = valid ? clock.bpm : 0;
+    ninjamMetronomeBpi = valid ? clock.bpi : 0;
+    ninjamClient->setMetronome (valid && metronomeEnabled,
+                                audio.getMetronomeStatus().gain);
 }
 
 void CompanionEngine::applyDueTimingChange()
