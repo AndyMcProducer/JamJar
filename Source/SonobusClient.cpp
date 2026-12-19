@@ -99,6 +99,7 @@ int sockaddrLength (const sockaddr* addr)
 
 #else
 using SocketType = int;
+constexpr SocketType INVALID_SOCKET = -1;   // POSIX spelling of the Winsock name
 
 void ensureNetwork() {}
 

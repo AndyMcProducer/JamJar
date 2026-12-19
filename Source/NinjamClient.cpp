@@ -111,6 +111,9 @@ int waitSocket (SocketType s, bool forWrite, int timeoutMs)
 
 #else
 using SocketType = int;
+// POSIX stand-ins for the Winsock names used by the shared code below.
+constexpr SocketType INVALID_SOCKET = -1;
+constexpr int WSAEWOULDBLOCK = EWOULDBLOCK;
 
 void ensureNetwork() {}
 
