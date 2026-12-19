@@ -290,6 +290,13 @@ NinjamClient::NinjamClient()
     });
     clock = std::make_unique<chalkwalk::ninjam::IntervalClock>();
     clock->prepare (48000.0);
+
+    // Everything the audio thread touches is allocated here, once.
+    captureRing = std::make_unique<SpscSlots<CaptureChunk, 128>>();
+    playoutCommands = std::make_unique<SpscSlots<PlayoutCommand, 1024>>();
+    retiredBuffers = std::make_unique<SpscSlots<StreamBuffer*, 1024>>();
+    blockEvents.reserve (512);
+    blockSegments.reserve (64);
 }
 
 NinjamClient::~NinjamClient()
@@ -328,16 +335,10 @@ void NinjamClient::joinRoom (JoinSettings s)
     active.store (true);
     loginGranted.store (false);
     capturing = false;
-    captureAccumFrames = 0;
+    openCaptureChunk = nullptr;
     blockBoundaryCount = 0;
     blockBeatCount = 0;
     clickRemaining = 0;
-    {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        userPlayouts.clear();
-        retiredBuffers.clear();
-        retiredBuffers.reserve (256);
-    }
     pendingTempoBpm.store (-1);
     pendingTempoBpi.store (-1);
     pendingPrepareRate.store (settings.sampleRate);
@@ -359,10 +360,10 @@ void NinjamClient::leaveRoom()
         std::lock_guard<std::mutex> lock (statusMutex);
         statusDetail = "Left the NINJAM session.";
     }
-    // Wake the encoder BEFORE stopping it: it sleeps on encodeCv whose
-    // predicate only re-checks on notify, so without this stopThread below
-    // burns its whole timeout.
-    encodeCv.notify_all();
+    // The audio callback checks `active` after announcing itself, so once
+    // the count drains to zero no callback is touching the rings or slots.
+    while (audioCallbacksInFlight.load() > 0)
+        std::this_thread::yield();
 
     if (tcpSocket >= 0)
     {
@@ -392,11 +393,29 @@ void NinjamClient::leaveRoom()
         std::lock_guard<std::mutex> lock (outMutex);
         outFrames.clear();
     }
+    // Neither the audio thread nor the worker threads run now: reset the
+    // lock-free handoffs and release every interval buffer.
+    captureRing->reset();
+    playoutCommands->reset();
+    retiredBuffers->reset();
+    openCaptureChunk = nullptr;
+    capturing = false;
+    for (auto& slot : playoutSlots)
     {
-        std::lock_guard<std::mutex> lock (encodeMutex);
-        encodeQueue.clear();
+        slot.current = slot.next[0] = slot.next[1] = nullptr;
+        slot.pos = 0;
+        slot.live = false;
+        slot.meterPeak.store (0.0f);
+        slot.meterMs.store (0);
+        slot.gain.store (1.0f);
     }
-    encodeCv.notify_all();
+    streamSlots.clear();
+    slotInUse.fill (false);
+    {
+        std::lock_guard<std::mutex> lock (slotsMutex);
+        for (auto& name : slotUserNames)
+            name.clear();
+    }
 
     rxIntervals.clear();
     users.clear();
@@ -416,11 +435,7 @@ void NinjamClient::leaveRoom()
         statusDetail.clear();
     }
     completedIntervals.store (0);
-    {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        userPlayouts.clear();
-        retiredBuffers.clear();
-    }
+    liveBuffers.clear();
     {
         std::lock_guard<std::mutex> lock (peersMutex);
         peersSnapshot.clear();
@@ -560,19 +575,9 @@ void NinjamClient::netThreadEntry()
             lastKeepaliveMs = nowMs;
         }
 
-        // Free interval buffers the audio thread retired at boundaries
-        // (it never deallocates them itself).
-        {
-            std::vector<std::shared_ptr<StreamBuffer>> graveyard;
-            {
-                std::lock_guard<std::mutex> lock (playoutMutex);
-                if (! retiredBuffers.empty())
-                {
-                    graveyard.swap (retiredBuffers);
-                    retiredBuffers.reserve (256);
-                }
-            }
-        }
+        // Free interval buffers the audio thread has finished with (it
+        // never deallocates them itself).
+        collectRetiredBuffers();
 
         if (waitSocket (sock, false, kRecvTimeoutMs) <= 0)
             continue;
@@ -826,13 +831,10 @@ void NinjamClient::handleIntervalBegin (const std::uint8_t* payload,
                                        [] (std::uint8_t v) { return v == 0; });
     if (zeroGuid)
     {
-        // Silence interval. Reference: free the slot a new interval would
-        // have used (next_ds[!!next_ds[0]]) so nothing stale plays there.
-        std::shared_ptr<StreamBuffer> displaced;
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        const auto it = userPlayouts.find (streamKey);
-        if (it != userPlayouts.end())
-            displaced = std::move (it->second.next[it->second.next[0] ? 1 : 0]);
+        // Silence interval: the audio thread frees the slot a new interval
+        // would have used, as the reference does.
+        if (const auto it = streamSlots.find (streamKey); it != streamSlots.end())
+            pushPlayoutCommand (PlayoutCommand::Kind::Silence, it->second);
         return;
     }
     if (! begin.isOggAudio())
@@ -842,30 +844,17 @@ void NinjamClient::handleIntervalBegin (const std::uint8_t* payload,
     if (intervalLen <= 0)
         return;
 
+    const int slot = acquireSlot (streamKey, toJuce (begin.username));
+    if (slot < 0)
+        return;   // out of stream slots (64 channels) or command ring full
+
     auto buffer = std::make_shared<StreamBuffer>();
     buffer->pcm.assign (static_cast<size_t> (intervalLen) * 2, 0.0f);
     buffer->capacityFrames = intervalLen;
 
-    float gain = 1.0f;
-    {
-        std::lock_guard<std::mutex> lock (userGainsMutex);
-        const auto it = userGains.find (begin.username);
-        if (it != userGains.end())
-            gain = it->second;
-    }
-
-    std::shared_ptr<StreamBuffer> displaced;   // freed here, not on the audio thread
-    {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        auto& playout = userPlayouts[streamKey];
-        playout.userName = toJuce (begin.username);
-        playout.gain = gain;
-        // Reference queue shape: slot 0 if empty, else slot 1 (replacing
-        // whatever was pending there).
-        auto& slot = playout.next[playout.next[0] ? 1 : 0];
-        displaced = std::move (slot);
-        slot = buffer;
-    }
+    if (! pushPlayoutCommand (PlayoutCommand::Kind::Queue, slot, buffer.get()))
+        return;
+    liveBuffers[buffer.get()] = buffer;
 
     RxInterval rx;
     rx.userKey = begin.username;
@@ -1092,37 +1081,29 @@ void NinjamClient::sendPendingUsermasks()
 
 namespace
 {
-constexpr int kCaptureChunkFrames = 2048;        // hand-off granularity
 constexpr std::size_t kFirstWriteBytes = 8192;   // reference MIN_ENC_BLOCKSIZE*4
 constexpr std::size_t kNextWriteBytes  = 2048;   // reference MIN_ENC_BLOCKSIZE
 constexpr std::size_t kMaxWriteBytes   = 9216;   // reference MAX_ENC_BLOCKSIZE
 }
 
-void NinjamClient::pushCaptureChunk (CaptureChunk::Kind kind)
+void NinjamClient::commitOpenCaptureChunk() noexcept
 {
-    CaptureChunk chunk;
-    chunk.kind = kind;
-    {
-        std::lock_guard<std::mutex> lock (encodeMutex);
-        encodeQueue.push_back (std::move (chunk));
-    }
-    encodeCv.notify_one();
+    if (openCaptureChunk == nullptr)
+        return;
+    if (openCaptureChunk->frames > 0)
+        captureRing->commitWrite();
+    openCaptureChunk = nullptr;   // an empty open chunk is simply reused
 }
 
-void NinjamClient::flushCaptureAccumulator()
+void NinjamClient::pushCaptureMarker (CaptureChunk::Kind kind) noexcept
 {
-    if (captureAccumFrames <= 0)
-        return;
-    CaptureChunk chunk;
-    chunk.kind = CaptureChunk::Kind::Audio;
-    chunk.pcm.assign (captureAccum.begin(),
-                      captureAccum.begin() + static_cast<std::ptrdiff_t> (captureAccumFrames) * settings.channels);
-    captureAccumFrames = 0;
+    commitOpenCaptureChunk();
+    if (auto* slot = captureRing->beginWrite())
     {
-        std::lock_guard<std::mutex> lock (encodeMutex);
-        encodeQueue.push_back (std::move (chunk));
+        slot->kind = kind;
+        slot->frames = 0;
+        captureRing->commitWrite();
     }
-    encodeCv.notify_one();
 }
 
 void NinjamClient::audioInputAvailable (const float* left,
@@ -1131,8 +1112,14 @@ void NinjamClient::audioInputAvailable (const float* left,
 {
     blockBoundaryCount = 0;
     blockBeatCount = 0;
-    try
+
+    audioCallbacksInFlight.fetch_add (1);
+    struct InFlightGuard
     {
+        std::atomic<int>& n;
+        ~InFlightGuard() { n.fetch_sub (1); }
+    } guard { audioCallbacksInFlight };
+
     if (! active.load() || ! clock || numSamples <= 0)
         return;
 
@@ -1155,8 +1142,9 @@ void NinjamClient::audioInputAvailable (const float* left,
         clock->reset();
         if (capturing)
         {
-            captureAccumFrames = 0;
-            pushCaptureChunk (CaptureChunk::Kind::Abort);
+            if (openCaptureChunk != nullptr)
+                openCaptureChunk->frames = 0;
+            pushCaptureMarker (CaptureChunk::Kind::Abort);
             capturing = false;
         }
     }
@@ -1164,18 +1152,11 @@ void NinjamClient::audioInputAvailable (const float* left,
     if (! clock->isValid())
         return;
 
-    if (static_cast<int> (captureAccum.size()) != kCaptureChunkFrames * settings.channels)
-    {
-        captureAccum.assign (static_cast<size_t> (kCaptureChunkFrames) * settings.channels, 0.0f);
-        captureAccumFrames = 0;
-    }
-
-    std::vector<chalkwalk::ninjam::IntervalClock::Event> events;
-    events.reserve (kMaxBlockEvents);
-    clock->advance (numSamples, events);
+    blockEvents.clear();   // capacity reserved at construction
+    clock->advance (numSamples, blockEvents);
     intervalSamplesAtomic.store (clock->samplesPerInterval());
 
-    for (const auto& e : events)
+    for (const auto& e : blockEvents)
     {
         if (e.type == chalkwalk::ninjam::IntervalClock::Event::Type::IntervalStart)
         {
@@ -1190,11 +1171,10 @@ void NinjamClient::audioInputAvailable (const float* left,
         }
     }
 
-    std::vector<chalkwalk::ninjam::IntervalClock::BlockSegment> segments;
-    segments.reserve (kMaxBlockEvents);
-    chalkwalk::ninjam::IntervalClock::splitAtIntervalStarts (events, numSamples, segments);
+    chalkwalk::ninjam::IntervalClock::splitAtIntervalStarts (blockEvents, numSamples, blockSegments);
 
-    for (const auto& seg : segments)
+    const int channels = settings.channels;
+    for (const auto& seg : blockSegments)
     {
         if (seg.count < 0 || seg.start + seg.count > numSamples)
             continue;
@@ -1203,16 +1183,24 @@ void NinjamClient::audioInputAvailable (const float* left,
         {
             for (int i = 0; i < seg.count; ++i)
             {
+                if (openCaptureChunk == nullptr)
+                {
+                    openCaptureChunk = captureRing->beginWrite();
+                    if (openCaptureChunk == nullptr)
+                        break;   // encoder far behind: drop rather than block
+                    openCaptureChunk->kind = CaptureChunk::Kind::Audio;
+                    openCaptureChunk->frames = 0;
+                }
                 const int src = seg.start + i;
-                float* dst = captureAccum.data()
-                           + static_cast<size_t> (captureAccumFrames) * settings.channels;
-                for (int c = 0; c < settings.channels; ++c)
+                float* dst = openCaptureChunk->pcm
+                           + static_cast<size_t> (openCaptureChunk->frames) * channels;
+                for (int c = 0; c < channels; ++c)
                 {
                     const float* ch = c == 0 ? left : right;
                     dst[c] = ch ? ch[src] : 0.0f;
                 }
-                if (++captureAccumFrames >= kCaptureChunkFrames)
-                    flushCaptureAccumulator();
+                if (++openCaptureChunk->frames >= kCaptureChunkFrames)
+                    commitOpenCaptureChunk();
             }
         }
 
@@ -1223,15 +1211,11 @@ void NinjamClient::audioInputAvailable (const float* left,
         if (seg.closesInterval)
         {
             if (capturing)
-            {
-                flushCaptureAccumulator();
-                pushCaptureChunk (CaptureChunk::Kind::End);
-            }
+                pushCaptureMarker (CaptureChunk::Kind::End);
             completedIntervals.fetch_add (1);
             capturing = loginGranted.load();
-            captureAccumFrames = 0;
             if (capturing)
-                pushCaptureChunk (CaptureChunk::Kind::Start);
+                pushCaptureMarker (CaptureChunk::Kind::Start);
         }
     }
 
@@ -1249,12 +1233,6 @@ void NinjamClient::audioInputAvailable (const float* left,
     std::uint64_t pbits = 0;
     std::memcpy (&pbits, &prog, sizeof (pbits));
     clockProgressBits.store (pbits);
-    }
-    catch (...)
-    {
-        // The audio callback must never throw; a failed allocation just
-        // drops this block's capture.
-    }
 }
 
 void NinjamClient::encodeThreadEntry()
@@ -1315,26 +1293,28 @@ void NinjamClient::encodeThreadEntry()
 
     for (;;)
     {
-        CaptureChunk chunk;
+        if (quit.load())
+            return;
+
+        // The audio thread cannot signal us without risking a lock, so poll.
+        // A 2 ms wait is nothing against an interval measured in seconds.
+        auto* chunk = captureRing->peek();
+        if (chunk == nullptr)
         {
-            std::unique_lock<std::mutex> lock (encodeMutex);
-            encodeCv.wait (lock, [&] {
-                return quit.load() || ! encodeQueue.empty();
-            });
-            if (quit.load())
-                return;
-            chunk = std::move (encodeQueue.front());
-            encodeQueue.pop_front();
+            juce::Thread::sleep (2);
+            continue;
         }
+
         if (! active.load())
         {
             enc.reset();
+            captureRing->pop();
             continue;
         }
 
         try
         {
-            switch (chunk.kind)
+            switch (chunk->kind)
             {
                 case CaptureChunk::Kind::Start:
                 {
@@ -1353,9 +1333,8 @@ void NinjamClient::encodeThreadEntry()
                 {
                     if (! enc)
                         break;
-                    const int frames = static_cast<int> (chunk.pcm.size()) / settings.channels;
-                    if (frames > 0)
-                        enc->encode (chunk.pcm.data(), frames);
+                    if (chunk->frames > 0)
+                        enc->encode (chunk->pcm, chunk->frames);
                     drain();
                     sendWrites (false);
                     break;
@@ -1389,33 +1368,89 @@ void NinjamClient::encodeThreadEntry()
         {
             enc.reset();
         }
+        captureRing->pop();
     }
 }
 
 // ---------------------------------------------------------------------------
-// Playout stream cleanup (net thread)
+// Playout slots: network-thread side
 // ---------------------------------------------------------------------------
+
+bool NinjamClient::pushPlayoutCommand (PlayoutCommand::Kind kind, int slot,
+                                       StreamBuffer* buffer)
+{
+    auto* cmd = playoutCommands->beginWrite();
+    if (cmd == nullptr)
+        return false;
+    cmd->kind = kind;
+    cmd->slot = slot;
+    cmd->buffer = buffer;
+    playoutCommands->commitWrite();
+    return true;
+}
+
+int NinjamClient::acquireSlot (const std::string& streamKey, const juce::String& userName)
+{
+    if (const auto it = streamSlots.find (streamKey); it != streamSlots.end())
+        return it->second;
+
+    int slot = -1;
+    for (int i = 0; i < kMaxStreams; ++i)
+        if (! slotInUse[static_cast<size_t> (i)])
+        {
+            slot = i;
+            break;
+        }
+    if (slot < 0)
+        return -1;
+
+    float gain = 1.0f;
+    {
+        std::lock_guard<std::mutex> lock (userGainsMutex);
+        const auto it = userGains.find (userName.toStdString());
+        if (it != userGains.end())
+            gain = it->second;
+    }
+    playoutSlots[static_cast<size_t> (slot)].gain.store (gain);
+
+    if (! pushPlayoutCommand (PlayoutCommand::Kind::Activate, slot))
+        return -1;
+
+    slotInUse[static_cast<size_t> (slot)] = true;
+    streamSlots[streamKey] = slot;
+    {
+        std::lock_guard<std::mutex> lock (slotsMutex);
+        slotUserNames[static_cast<size_t> (slot)] = userName;
+    }
+    return slot;
+}
+
+void NinjamClient::dropStream (const std::string& streamKey)
+{
+    const auto it = streamSlots.find (streamKey);
+    if (it == streamSlots.end())
+        return;
+    const int slot = it->second;
+    // If the command ring is momentarily full keep the mapping; the next
+    // drop attempt (or leaveRoom) will release it.
+    if (! pushPlayoutCommand (PlayoutCommand::Kind::Drop, slot))
+        return;
+    slotInUse[static_cast<size_t> (slot)] = false;
+    streamSlots.erase (it);
+    std::lock_guard<std::mutex> lock (slotsMutex);
+    slotUserNames[static_cast<size_t> (slot)].clear();
+}
 
 void NinjamClient::dropUserPlayouts (const std::string& userKey)
 {
     const std::string prefix = userKey + "#";
-    std::vector<std::shared_ptr<StreamBuffer>> graveyard;
-    std::vector<UserPlayout> removed;
-    {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        for (auto it = userPlayouts.begin(); it != userPlayouts.end();)
-        {
-            if (it->first.compare (0, prefix.size(), prefix) == 0)
-            {
-                removed.push_back (std::move (it->second));
-                it = userPlayouts.erase (it);
-            }
-            else
-                ++it;
-        }
-        graveyard.swap (retiredBuffers);
-        retiredBuffers.reserve (256);
-    }
+    std::vector<std::string> keys;
+    for (const auto& [key, slot] : streamSlots)
+        if (key.compare (0, prefix.size(), prefix) == 0)
+            keys.push_back (key);
+    for (const auto& key : keys)
+        dropStream (key);
+
     for (auto it = rxIntervals.begin(); it != rxIntervals.end();)
     {
         if (it->second.userKey == userKey)
@@ -1425,18 +1460,12 @@ void NinjamClient::dropUserPlayouts (const std::string& userKey)
     }
 }
 
-void NinjamClient::dropStream (const std::string& streamKey)
+void NinjamClient::collectRetiredBuffers()
 {
-    std::vector<std::shared_ptr<StreamBuffer>> graveyard;
+    while (auto* entry = retiredBuffers->peek())
     {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-        const auto it = userPlayouts.find (streamKey);
-        if (it == userPlayouts.end())
-            return;
-        graveyard.push_back (std::move (it->second.current));
-        graveyard.push_back (std::move (it->second.next[0]));
-        graveyard.push_back (std::move (it->second.next[1]));
-        userPlayouts.erase (it);
+        liveBuffers.erase (*entry);   // the decoder may still hold its own ref
+        retiredBuffers->pop();
     }
 }
 
@@ -1446,11 +1475,13 @@ void NinjamClient::setUserGains (const std::unordered_map<std::string, float>& g
         std::lock_guard<std::mutex> lock (userGainsMutex);
         userGains = gains;
     }
-    std::lock_guard<std::mutex> lock (playoutMutex);
-    for (auto& [key, playout] : userPlayouts)
+    std::lock_guard<std::mutex> lock (slotsMutex);
+    for (size_t i = 0; i < playoutSlots.size(); ++i)
     {
-        const auto it = gains.find (playout.userName.toStdString());
-        playout.gain = it != gains.end() ? it->second : 1.0f;
+        if (slotUserNames[i].isEmpty())
+            continue;
+        const auto it = gains.find (slotUserNames[i].toStdString());
+        playoutSlots[i].gain.store (it != gains.end() ? it->second : 1.0f);
     }
 }
 
@@ -1464,12 +1495,84 @@ void NinjamClient::setMetronome (bool enabled, float gain) noexcept
 // Audio thread: output mix
 // ---------------------------------------------------------------------------
 
+void NinjamClient::retireBuffer (StreamBuffer* buffer) noexcept
+{
+    if (buffer == nullptr)
+        return;
+    // The network thread owns the memory; this only tells it we are done.
+    // If the ring were ever full the buffer stays owned until leaveRoom.
+    if (auto* entry = retiredBuffers->beginWrite())
+    {
+        *entry = buffer;
+        retiredBuffers->commitWrite();
+    }
+}
+
+void NinjamClient::applyPlayoutCommands() noexcept
+{
+    while (auto* cmd = playoutCommands->peek())
+    {
+        if (cmd->slot >= 0 && cmd->slot < kMaxStreams)
+        {
+            auto& s = playoutSlots[static_cast<size_t> (cmd->slot)];
+            switch (cmd->kind)
+            {
+                case PlayoutCommand::Kind::Activate:
+                    retireBuffer (s.current);
+                    retireBuffer (s.next[0]);
+                    retireBuffer (s.next[1]);
+                    s.current = s.next[0] = s.next[1] = nullptr;
+                    s.pos = 0;
+                    s.meterPeak.store (0.0f);
+                    s.meterMs.store (0);
+                    s.live = true;
+                    break;
+                case PlayoutCommand::Kind::Queue:
+                    // Reference queue shape: slot 0 if empty, else slot 1
+                    // (replacing whatever was pending there).
+                    if (s.next[0] == nullptr)
+                        s.next[0] = cmd->buffer;
+                    else
+                    {
+                        retireBuffer (s.next[1]);
+                        s.next[1] = cmd->buffer;
+                    }
+                    break;
+                case PlayoutCommand::Kind::Silence:
+                {
+                    // Reference: free the slot a new interval would have
+                    // used (next_ds[!!next_ds[0]]).
+                    auto& slot = s.next[s.next[0] != nullptr ? 1 : 0];
+                    retireBuffer (slot);
+                    slot = nullptr;
+                    break;
+                }
+                case PlayoutCommand::Kind::Drop:
+                    retireBuffer (s.current);
+                    retireBuffer (s.next[0]);
+                    retireBuffer (s.next[1]);
+                    s.current = s.next[0] = s.next[1] = nullptr;
+                    s.live = false;
+                    s.meterPeak.store (0.0f);
+                    s.meterMs.store (0);
+                    break;
+            }
+        }
+        playoutCommands->pop();
+    }
+}
+
 void NinjamClient::audioOutputRequested (float* left,
                                          float* right,
                                          int numSamples) noexcept
 {
-    try
+    audioCallbacksInFlight.fetch_add (1);
+    struct InFlightGuard
     {
+        std::atomic<int>& n;
+        ~InFlightGuard() { n.fetch_sub (1); }
+    } guard { audioCallbacksInFlight };
+
     if (! active.load() || numSamples <= 0)
     {
         blockBoundaryCount = 0;
@@ -1477,77 +1580,84 @@ void NinjamClient::audioOutputRequested (float* left,
         return;
     }
 
+    applyPlayoutCommands();
+
     const auto nowMs = juce::Time::getMillisecondCounter();
+
+    auto mixRange = [&] (int from, int to)
     {
-        std::lock_guard<std::mutex> lock (playoutMutex);
-
-        auto mixRange = [&] (int from, int to)
+        if (to <= from)
+            return;
+        const int n = to - from;
+        for (auto& s : playoutSlots)
         {
-            if (to <= from)
-                return;
-            const int n = to - from;
-            for (auto& [key, playout] : userPlayouts)
+            if (! s.live)
+                continue;
+            const auto* buf = s.current;
+            if (buf == nullptr)
             {
-                const auto* buf = playout.current.get();
-                if (buf == nullptr)
-                {
-                    playout.pos += n;
-                    continue;
-                }
-                // Only samples already decoded are audible; a gap (late
-                // data) plays as silence and the stream stays on our grid,
-                // like the reference client's dump_samples re-alignment.
-                const int written = buf->writtenFrames.load (std::memory_order_acquire);
-                const float g = playout.gain;
-                float blockPeak = 0.0f;
-                for (int i = 0; i < n; ++i)
-                {
-                    const int src = playout.pos + i;
-                    if (src >= written)
-                        break;
-                    const float l = buf->pcm[static_cast<size_t> (src) * 2] * g;
-                    const float r = buf->pcm[static_cast<size_t> (src) * 2 + 1] * g;
-                    if (left != nullptr)  left[from + i] += l;
-                    if (right != nullptr) right[from + i] += r;
-                    blockPeak = juce::jmax (blockPeak, std::abs (l), std::abs (r));
-                }
-                playout.pos += n;
+                s.pos += n;
+                continue;
+            }
+            // Only samples already decoded are audible; a gap (late data)
+            // plays as silence and the stream stays on our grid, like the
+            // reference client's dump_samples re-alignment.
+            const int written = buf->writtenFrames.load (std::memory_order_acquire);
+            const float g = s.gain.load (std::memory_order_relaxed);
+            float blockPeak = 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                const int src = s.pos + i;
+                if (src >= written)
+                    break;
+                const float l = buf->pcm[static_cast<size_t> (src) * 2] * g;
+                const float r = buf->pcm[static_cast<size_t> (src) * 2 + 1] * g;
+                if (left != nullptr)  left[from + i] += l;
+                if (right != nullptr) right[from + i] += r;
+                blockPeak = juce::jmax (blockPeak, std::abs (l), std::abs (r));
+            }
+            s.pos += n;
 
-                const double dt = static_cast<double> (nowMs - playout.meterMs) / 1000.0;
-                const float decayed = playout.meterPeak * static_cast<float> (std::exp (-dt / 0.3));
-                if (blockPeak > 0.0f && blockPeak >= decayed)
+            if (blockPeak > 0.0f)
+            {
+                const auto lastMs = s.meterMs.load (std::memory_order_relaxed);
+                const double dt = static_cast<double> (nowMs - lastMs) / 1000.0;
+                const float decayed = s.meterPeak.load (std::memory_order_relaxed)
+                                    * static_cast<float> (std::exp (-dt / 0.3));
+                if (blockPeak >= decayed)
                 {
-                    playout.meterPeak = juce::jmin (1.0f, blockPeak);
-                    playout.meterMs = nowMs;
+                    s.meterPeak.store (juce::jmin (1.0f, blockPeak), std::memory_order_relaxed);
+                    s.meterMs.store (nowMs, std::memory_order_relaxed);
                 }
             }
-        };
-
-        // Local interval boundary: every stream switches to the interval
-        // queued during the one just finished (reference: ds = next_ds[0]).
-        auto swapAll = [&]
-        {
-            for (auto& [key, playout] : userPlayouts)
-            {
-                if (playout.current && retiredBuffers.size() < retiredBuffers.capacity())
-                    retiredBuffers.push_back (std::move (playout.current));
-                playout.current = std::move (playout.next[0]);
-                playout.next[0] = std::move (playout.next[1]);
-                playout.next[1].reset();
-                playout.pos = 0;
-            }
-        };
-
-        int cursor = 0;
-        for (int b = 0; b < blockBoundaryCount; ++b)
-        {
-            const int at = juce::jlimit (cursor, numSamples, blockBoundaryOffsets[b]);
-            mixRange (cursor, at);
-            swapAll();
-            cursor = at;
         }
-        mixRange (cursor, numSamples);
+    };
+
+    // Local interval boundary: every stream switches to the interval queued
+    // during the one just finished (reference: ds = next_ds[0]).
+    auto swapAll = [&]
+    {
+        for (auto& s : playoutSlots)
+        {
+            if (! s.live)
+                continue;
+            retireBuffer (s.current);
+            s.current = s.next[0];
+            s.next[0] = s.next[1];
+            s.next[1] = nullptr;
+            s.pos = 0;
+        }
+    };
+
+    int cursor = 0;
+    for (int b = 0; b < blockBoundaryCount; ++b)
+    {
+        const int at = juce::jlimit (cursor, numSamples, blockBoundaryOffsets[b]);
+        mixRange (cursor, at);
+        swapAll();
+        cursor = at;
     }
+    mixRange (cursor, numSamples);
     blockBoundaryCount = 0;
 
     // Metronome on the capture clock; beat 0 is the higher click.
@@ -1577,10 +1687,6 @@ void NinjamClient::audioOutputRequested (float* left,
         if (right != nullptr) right[i] += v;
     }
     blockBeatCount = 0;
-    }
-    catch (...)
-    {
-    }
 }
 
 std::vector<NinjamClient::PeerInfo> NinjamClient::getPeers() const
@@ -1595,17 +1701,21 @@ std::vector<NinjamClient::PeerInfo> NinjamClient::getPeers() const
     // so the UI reads a falling peak between loud passages.
     std::unordered_map<std::string, std::pair<float, juce::uint32>> levels;
     {
-        std::lock_guard<std::mutex> lock (playoutMutex);
+        std::lock_guard<std::mutex> lock (slotsMutex);
         const auto now = juce::Time::getMillisecondCounter();
-        for (const auto& [key, playout] : userPlayouts)
+        for (size_t i = 0; i < playoutSlots.size(); ++i)
         {
-            if (playout.meterMs == 0)
+            if (slotUserNames[i].isEmpty())
                 continue;
-            const double dt = static_cast<double> (now - playout.meterMs) / 1000.0;
-            const float level = playout.meterPeak * static_cast<float> (std::exp (-dt / 0.3));
-            auto& entry = levels[playout.userName.toStdString()];
+            const auto ms = playoutSlots[i].meterMs.load();
+            if (ms == 0)
+                continue;
+            const double dt = static_cast<double> (now - ms) / 1000.0;
+            const float level = playoutSlots[i].meterPeak.load()
+                              * static_cast<float> (std::exp (-dt / 0.3));
+            auto& entry = levels[slotUserNames[i].toStdString()];
             if (level >= entry.first)
-                entry = { level, playout.meterMs };
+                entry = { level, ms };
         }
     }
     for (auto& pi : out)

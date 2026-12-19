@@ -6,8 +6,8 @@
 #include <juce_events/juce_events.h>
 
 #include <array>
+#include <chalkwalk/ninjam/IntervalClock.h>
 #include <atomic>
-#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -19,7 +19,6 @@
 
 namespace chalkwalk::ninjam
 {
-    class IntervalClock;
     class VorbisDecoder;
     class VorbisEncoder;
 }
@@ -194,6 +193,46 @@ private:
     mutable std::mutex peersMutex;
     std::vector<PeerInfo> peersSnapshot;
 
+    // ---- lock-free single-producer / single-consumer slot ring ----------
+    // Fixed capacity, storage allocated once. The producer fills the slot
+    // beginWrite() returns and publishes it with commitWrite(); the consumer
+    // reads peek() and releases it with pop(). Neither side ever blocks,
+    // locks or allocates, so the audio thread can sit on either end.
+    template <typename T, int Capacity>
+    class SpscSlots
+    {
+    public:
+        T* beginWrite() noexcept
+        {
+            const auto h = head.load (std::memory_order_relaxed);
+            if (h - tail.load (std::memory_order_acquire) >= static_cast<std::uint32_t> (Capacity))
+                return nullptr;
+            return &slots[h % Capacity];
+        }
+        void commitWrite() noexcept
+        {
+            head.store (head.load (std::memory_order_relaxed) + 1, std::memory_order_release);
+        }
+        T* peek() noexcept
+        {
+            const auto t = tail.load (std::memory_order_relaxed);
+            if (t == head.load (std::memory_order_acquire))
+                return nullptr;
+            return &slots[t % Capacity];
+        }
+        void pop() noexcept
+        {
+            tail.store (tail.load (std::memory_order_relaxed) + 1, std::memory_order_release);
+        }
+        // Only while neither side is running.
+        void reset() noexcept { head.store (0); tail.store (0); }
+
+    private:
+        std::array<T, Capacity> slots {};
+        std::atomic<std::uint32_t> head { 0 };
+        std::atomic<std::uint32_t> tail { 0 };
+    };
+
     // ---- download (remote -> us) --------------------------------------
     // Mirrors the reference NJClient: every remote channel has a `current`
     // interval and two `next` slots. DOWNLOAD_INTERVAL_BEGIN puts a fresh,
@@ -202,25 +241,56 @@ private:
     // at every LOCAL interval boundary the audio thread promotes next[0] to
     // current and plays it from sample 0. That is what makes everyone's
     // audio line up with our own interval grid, one interval late.
+    //
+    // Threading: the network thread owns every StreamBuffer (shared_ptr in
+    // liveBuffers, plus the decoder's own reference) and hands the audio
+    // thread raw pointers through playoutCommands. The audio thread hands
+    // pointers it has finished with back through retiredBuffers, and only
+    // the network thread ever frees one. Neither side locks.
     struct StreamBuffer
     {
         std::vector<float> pcm;          // interleaved stereo, device rate
         int capacityFrames = 0;          // == local interval length
         std::atomic<int> writtenFrames { 0 };
     };
-    struct UserPlayout
+
+    static constexpr int kMaxStreams = 64;
+
+    struct PlayoutSlot                   // pointers/pos/live: audio thread only
     {
-        juce::String userName;
-        std::shared_ptr<StreamBuffer> current;
-        std::shared_ptr<StreamBuffer> next[2];
+        StreamBuffer* current = nullptr;
+        StreamBuffer* next[2] {};
         int pos = 0;                     // frame offset into current
-        float gain = 1.0f;               // local per-user monitor gain
-        float meterPeak = 0.0f;          // audible peak, decayed in getPeers
-        juce::uint32 meterMs = 0;
+        bool live = false;
+        std::atomic<float> gain { 1.0f };        // any thread writes
+        std::atomic<float> meterPeak { 0.0f };   // audio thread writes
+        std::atomic<juce::uint32> meterMs { 0 };
     };
-    std::unordered_map<std::string, UserPlayout> userPlayouts;  // playoutMutex
-    std::vector<std::shared_ptr<StreamBuffer>> retiredBuffers;  // playoutMutex
-    mutable std::mutex playoutMutex;
+    std::array<PlayoutSlot, kMaxStreams> playoutSlots;
+
+    struct PlayoutCommand
+    {
+        enum class Kind { Activate, Queue, Silence, Drop };
+        Kind kind = Kind::Queue;
+        int slot = 0;
+        StreamBuffer* buffer = nullptr;
+    };
+    std::unique_ptr<SpscSlots<PlayoutCommand, 1024>> playoutCommands;  // net -> audio
+    std::unique_ptr<SpscSlots<StreamBuffer*, 1024>> retiredBuffers;    // audio -> net
+    void applyPlayoutCommands() noexcept;          // audio thread
+    void retireBuffer (StreamBuffer* buffer) noexcept;  // audio thread
+    void collectRetiredBuffers();                  // net thread
+
+    // Network-thread bookkeeping for the slots.
+    std::unordered_map<std::string, int> streamSlots;    // streamKey -> slot
+    std::array<bool, kMaxStreams> slotInUse {};
+    std::unordered_map<StreamBuffer*, std::shared_ptr<StreamBuffer>> liveBuffers;
+    int acquireSlot (const std::string& streamKey, const juce::String& userName);
+    bool pushPlayoutCommand (PlayoutCommand::Kind kind, int slot, StreamBuffer* buffer = nullptr);
+
+    // Slot -> user name, for meters and gains read from the UI thread.
+    std::array<juce::String, kMaxStreams> slotUserNames;  // slotsMutex
+    mutable std::mutex slotsMutex;
 
     std::unordered_map<std::string, float> userGains;        // userGainsMutex
     std::mutex userGainsMutex;
@@ -239,29 +309,35 @@ private:
     void resampleInto (RxInterval& rx, bool isFinal);
 
     // ---- upload (us -> remote) ----------------------------------------
-    // Streamed like the reference client: the audio thread hands capture to
-    // the encoder in small chunks while the interval is in progress; the
-    // encoder sends UPLOAD_INTERVAL_BEGIN once the first ~8 KB of Ogg exist
-    // and then WRITE frames as data accumulates, so the server can relay
-    // each interval to listeners while it is still being played.
+    // Streamed like the reference client: the audio thread writes capture
+    // straight into preallocated chunk slots while the interval is in
+    // progress; the encoder sends UPLOAD_INTERVAL_BEGIN once the first ~8 KB
+    // of Ogg exist and then WRITE frames as data accumulates, so the server
+    // can relay each interval to listeners while it is still being played.
+    static constexpr int kCaptureChunkFrames = 2048;
     struct CaptureChunk
     {
         enum class Kind { Start, Audio, End, Abort };
         Kind kind = Kind::Audio;
-        std::vector<float> pcm;          // interleaved, settings.channels
+        int frames = 0;
+        float pcm[kCaptureChunkFrames * 2] {};   // interleaved, settings.channels
     };
-    void pushCaptureChunk (CaptureChunk::Kind kind);
-    void flushCaptureAccumulator();
-    std::vector<float> captureAccum;     // audio thread only
-    int captureAccumFrames = 0;          // audio thread only
-    bool capturing = false;              // audio thread only
-    std::deque<CaptureChunk> encodeQueue;
-    std::mutex encodeMutex;
-    std::condition_variable encodeCv;
+    // 128 chunks is ~5 s at 48 kHz: the encoder never falls that far behind.
+    std::unique_ptr<SpscSlots<CaptureChunk, 128>> captureRing;  // audio -> encoder
+    void pushCaptureMarker (CaptureChunk::Kind kind) noexcept;
+    void commitOpenCaptureChunk() noexcept;
+    CaptureChunk* openCaptureChunk = nullptr;  // audio thread only
+    bool capturing = false;                    // audio thread only
     int uploadSerial = 0;
+
+    // Callbacks in flight, so leaveRoom can wait until the audio thread is
+    // provably out before it resets what that thread touches.
+    std::atomic<int> audioCallbacksInFlight { 0 };
 
     // ---- audio-thread handoff from input to output callback ----------
     static constexpr int kMaxBlockEvents = 32;
+    std::vector<chalkwalk::ninjam::IntervalClock::Event> blockEvents;        // reserved once
+    std::vector<chalkwalk::ninjam::IntervalClock::BlockSegment> blockSegments;
     int blockBoundaryCount = 0;
     int blockBoundaryOffsets[kMaxBlockEvents] {};
     int blockBeatCount = 0;
