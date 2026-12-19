@@ -706,6 +706,7 @@ void WebViewHost::publishState()
         object.setProperty ("peers", room->getProperty ("peers"));
         object.setProperty ("sonobus", root->getProperty ("sonobus"));
         object.setProperty ("ninjam", root->getProperty ("ninjam"));
+        object.setProperty ("jamulus", root->getProperty ("jamulus"));
         object.setProperty ("peerConnectionCount", nativeTransport != nullptr
                                                     ? nativeTransport->getProperty ("peerConnectionCount")
                                                     : juce::var { 0 });

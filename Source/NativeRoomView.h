@@ -59,6 +59,8 @@ private:
     void fetchPublicRooms (bool quiet = false);
     // Fetches the live NINJAM public server list (autosong.ninjam.com).
     void fetchNinjamServers (bool quiet = false);
+    void requestJamulusDirectory();
+    juce::String selectedJamulusDirectory() const;
     // Show the directory rooms matching the selected room type.
     void applyRoomListFilter();
     // A room type was picked: reload Sonobus groups or the JamJar directory.
@@ -86,6 +88,7 @@ private:
     juce::ToggleButton hangoutButton { "Hangout" };
     juce::ToggleButton sonobusButton { "Sonobus" };
     juce::ToggleButton ninjamButton { "Ninjam" };
+    juce::ToggleButton jamulusButton { "Jamulus" };
     juce::ToggleButton listedButton { "Public" };
     juce::TextButton joinButton { "Join" };
     juce::Label statusLabel;
@@ -102,6 +105,7 @@ private:
     juce::ComboBox audioOutputChannelsBox;
     std::unique_ptr<AudioSettingsPanel> audioSettingsPanel;
     juce::Label roomsHeading;
+    juce::ComboBox jamulusDirectoryBox;   // Jamulus genre directories
     juce::Label cameraHeading;
     juce::Label sessionHeading;
     juce::ComboBox cameraBox;
@@ -174,6 +178,9 @@ private:
     juce::String lastSonobusGroupSignature;
     bool lastSonobusBrowsing = false;
     bool sonobusListShown = false;
+    bool lastJamulusBrowsing = false;
+    juce::String lastJamulusSignature;
+    juce::uint32 lastJamulusFetchMs = 0;
 };
 
 } // namespace ninjam

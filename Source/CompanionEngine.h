@@ -11,6 +11,9 @@
 // so it can be included even in builds without the protocol library; only
 // its .cpp is conditional.
 #include "NinjamClient.h"
+// JamulusClient.h is likewise self-contained; its .cpp needs the Opus
+// custom-mode API and is only compiled when NINJAM_HAS_JAMULUS is set.
+#include "JamulusClient.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 
@@ -192,6 +195,12 @@ private:
     void leaveNinjamRoom();
     void appendNinjamChat (const NinjamClient::ChatMessage& message);
 #endif
+#if NINJAM_HAS_JAMULUS
+    juce::var handleJamulusJoin (const juce::var& payload);
+    juce::var handleJamulusDirectory (const juce::var& payload);
+    void leaveJamulusRoom();
+    void appendJamulusChat (const JamulusClient::ChatMessage& message);
+#endif
     juce::var handleRoomScheduleTempo (const juce::var& payload);
     juce::var handleHangoutSettings (const juce::var& payload);
     juce::var handlePlaybackUpdate (const juce::var& payload);
@@ -308,6 +317,13 @@ private:
     // is absent — it simply never gets joined.
     std::unique_ptr<NinjamClient> ninjamClient;
 
+#if NINJAM_HAS_JAMULUS
+    // Jamulus protocol client (UDP + Opus). Same realtime-endpoint
+    // integration; declared before `audio` for the same teardown-order
+    // reason.
+    std::unique_ptr<JamulusClient> jamulusClient;
+#endif
+
     AudioEngine audio;
     // Native, per-user device preferences survive WebView profile rotation and
     // are intentionally limited to hardware choices and click gain.
@@ -387,6 +403,14 @@ private:
     // sorted peer index would re-key the mix on every join/part).
     std::unordered_map<std::string, juce::String> ninjamPeerIds;
     int ninjamPeerIdCounter = 0;
+#endif
+
+#if NINJAM_HAS_JAMULUS
+    juce::String jamulusServer;
+    juce::String jamulusUsername;
+    juce::String jamulusDirectory;
+    mutable std::mutex jamulusChatMutex;
+    std::deque<JamulusClient::ChatMessage> jamulusChatLog;
 #endif
 
     // A single owned snapshot prevents the native renderer from retaining a

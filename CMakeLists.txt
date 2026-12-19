@@ -109,7 +109,8 @@ if (NINJAM_ENABLE_OPUS_CODEC)
         set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "Build libopus as a static library" FORCE)
         set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "Disable libopus demo programs" FORCE)
         set(OPUS_BUILD_TESTING OFF CACHE BOOL "Disable libopus upstream tests" FORCE)
-        set(OPUS_CUSTOM_MODES OFF CACHE BOOL "Disable libopus custom modes" FORCE)
+        # Jamulus needs the opus_custom_* API; custom modes must stay enabled.
+        set(OPUS_CUSTOM_MODES ON CACHE BOOL "Enable libopus custom modes" FORCE)
         set(OPUS_DRED OFF CACHE BOOL "Disable libopus DRED" FORCE)
         set(OPUS_OSCE OFF CACHE BOOL "Disable libopus OSCE" FORCE)
         set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "Disable libopus pkg-config install" FORCE)
@@ -330,10 +331,24 @@ if (NINJAM_HAS_AOO)
         Source/SonobusClient.cpp)
 endif()
 
+# Jamulus room support is implemented directly against the Jamulus wire
+# protocol (UDP + Opus custom modes) — there is no vendored Jamulus library.
+# It therefore requires the Opus codec build.
+set(NINJAM_HAS_JAMULUS OFF)
+if (NINJAM_HAS_OPUS_CODEC)
+    set(NINJAM_HAS_JAMULUS ON)
+endif()
+
 if (NINJAM_HAS_NINJAM_PROTOCOL)
     list(APPEND NINJAM_SHARED_SOURCES
         Source/NinjamClient.h
         Source/NinjamClient.cpp)
+endif()
+
+if (NINJAM_HAS_JAMULUS)
+    list(APPEND NINJAM_SHARED_SOURCES
+        Source/JamulusClient.h
+        Source/JamulusClient.cpp)
 endif()
 
 target_sources(NINJAMCompanion
@@ -364,6 +379,7 @@ target_compile_definitions(NINJAMCompanion
         NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
         NINJAM_HAS_AOO=$<BOOL:${NINJAM_HAS_AOO}>
         NINJAM_HAS_NINJAM_PROTOCOL=$<BOOL:${NINJAM_HAS_NINJAM_PROTOCOL}>
+        NINJAM_HAS_JAMULUS=$<BOOL:${NINJAM_HAS_JAMULUS}>
         NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(NINJAMCompanion
@@ -471,6 +487,7 @@ target_compile_definitions(JamJarPlugin
         NINJAM_HAS_OPUS_CODEC=$<BOOL:${NINJAM_HAS_OPUS_CODEC}>
         NINJAM_HAS_AOO=$<BOOL:${NINJAM_HAS_AOO}>
         NINJAM_HAS_NINJAM_PROTOCOL=$<BOOL:${NINJAM_HAS_NINJAM_PROTOCOL}>
+        NINJAM_HAS_JAMULUS=$<BOOL:${NINJAM_HAS_JAMULUS}>
         NINJAM_HAS_VPX=$<BOOL:${NINJAM_HAS_VPX}>)
 
 target_link_libraries(JamJarPlugin

@@ -3299,6 +3299,7 @@
 
       .mode-path[data-room-mode="realtime"]::before { background: var(--cyan); }
       .mode-path[data-room-mode="sonobus"]::before { background: #88e7dc; }
+      .mode-path[data-room-mode="jamulus"]::before { background: #c792ea; }
       .mode-path:hover { border-color: rgba(199, 250, 76, 0.58); transform: translateY(-1px); }
       .mode-path[aria-checked="true"] { border-color: var(--lime); background: rgba(199, 250, 76, 0.08); box-shadow: inset 3px 0 0 var(--lime); }
 
@@ -4523,6 +4524,11 @@
                   <strong>NINJAM<br>INTERVAL / VORBIS</strong>
                   <small>Join a NINJAM server — interval-synchronised Ogg Vorbis audio on the server's BPM/BPI clock.</small>
                 </button>
+                <button class="mode-path" id="jamulusModePath" type="button" role="radio" aria-checked="false" data-room-mode="jamulus">
+                  <span>Jamulus path</span>
+                  <strong>JAMULUS<br>UDP / OPUS</strong>
+                  <small>Join a Jamulus server — low-latency Opus audio with everyone on that server's mix bus.</small>
+                </button>
               </div>
             </div>
 
@@ -4562,6 +4568,48 @@
                 <input type="password" id="ninjamPasswordInput" maxlength="128" autocomplete="off">
               </label>
               <p class="sonobus-note">The room name above becomes your NINJAM channel name. Your JamJar display name is the login name; leave the password empty for anonymous access. Interval tempo comes from the server.</p>
+            </div>
+
+            <div class="sonobus-options" id="jamulusOptions" hidden>
+              <span class="field-label">Jamulus connection</span>
+              <label class="sonobus-field">
+                <span>Server</span>
+                <input type="text" id="jamulusServerInput" value="anygenre1.jamulus.app" maxlength="253" spellcheck="false" autocomplete="off">
+              </label>
+              <label class="sonobus-field sonobus-field-port">
+                <span>Port</span>
+                <input type="number" id="jamulusPortInput" value="22124" min="1" max="65535">
+              </label>
+              <label class="sonobus-field">
+                <span>Quality</span>
+                <select id="jamulusQualitySelect">
+                  <option value="0">Low</option>
+                  <option value="1" selected>Normal</option>
+                  <option value="2">High</option>
+                </select>
+              </label>
+              <label class="sonobus-field">
+                <span>Directory</span>
+                <input type="text" id="jamulusDirectoryInput" value="anygenre1.jamulus.app:22124" list="jamulusDirectoryList" maxlength="253" spellcheck="false" autocomplete="off">
+                <!-- Official Jamulus genre directories (upstream src/global.h). -->
+                <datalist id="jamulusDirectoryList">
+                  <option value="anygenre1.jamulus.app:22124">Any Genre 1</option>
+                  <option value="anygenre2.jamulus.app:22224">Any Genre 2</option>
+                  <option value="asia.jamulus.app:22624">Any Genre Asia</option>
+                  <option value="rock.jamulus.app:22424">Genre Rock</option>
+                  <option value="jazz.jamulus.app:22324">Genre Jazz</option>
+                  <option value="classical.jamulus.app:22524">Genre Classical/Folk</option>
+                  <option value="choral.jamulus.app:22724">Genre Choral/Barbershop</option>
+                </datalist>
+              </label>
+              <div class="directory-create-actions">
+                <button class="utility-button" id="jamulusBrowseButton" type="button">Browse servers</button>
+              </div>
+              <label class="sonobus-field" id="jamulusServerPickRow" hidden>
+                <span>Pick a server</span>
+                <select id="jamulusServerSelect"></select>
+              </label>
+              <p class="sonobus-note">The room name above becomes your Jamulus channel name (max 16 characters). Audio is Opus over UDP with no BPM/BPI clock; use the directory browse to find public servers.</p>
             </div>
 
             <p class="mode-brief" id="roomModeBrief">Interval engages the BPM/BPI delayed-loop path for synchronized takes.</p>
@@ -4910,6 +4958,15 @@
           ,ninjamServerInput: document.getElementById("ninjamServerInput")
           ,ninjamPortInput: document.getElementById("ninjamPortInput")
           ,ninjamPasswordInput: document.getElementById("ninjamPasswordInput")
+          ,jamulusModePath: document.getElementById("jamulusModePath")
+          ,jamulusOptions: document.getElementById("jamulusOptions")
+          ,jamulusServerInput: document.getElementById("jamulusServerInput")
+          ,jamulusPortInput: document.getElementById("jamulusPortInput")
+          ,jamulusQualitySelect: document.getElementById("jamulusQualitySelect")
+          ,jamulusDirectoryInput: document.getElementById("jamulusDirectoryInput")
+          ,jamulusBrowseButton: document.getElementById("jamulusBrowseButton")
+          ,jamulusServerSelect: document.getElementById("jamulusServerSelect")
+          ,jamulusServerPickRow: document.getElementById("jamulusServerPickRow")
           ,roomModeBrief: document.getElementById("roomModeBrief")
           ,roomDirectoryBack: document.getElementById("roomDirectoryBack")
           ,roomDirectoryJoin: document.getElementById("roomDirectoryJoin")
@@ -5556,7 +5613,7 @@
 
         function normaliseRoomMode(mode) {
           var value = typeof mode === "string" ? mode.trim().toLowerCase() : "";
-          return value === "realtime" || value === "sonobus" || value === "ninjam" ? value : "interval";
+          return value === "realtime" || value === "sonobus" || value === "ninjam" || value === "jamulus" ? value : "interval";
         }
 
         function isRealtimeRoom() {
@@ -5571,6 +5628,10 @@
           return appState.roomMode === "ninjam";
         }
 
+        function isJamulusRoom() {
+          return appState.roomMode === "jamulus";
+        }
+
         function remotePeerCount() {
           return Array.isArray(appState.roomPeers) ? appState.roomPeers.filter(function (peer) {
             return peer && !peer.self && peer.id !== appState.selfPeerId;
@@ -5581,40 +5642,44 @@
           var realtime = isRealtimeRoom();
           var sonobus = isSonobusRoom();
           var ninjam = isNinjamRoom();
-          var directLike = realtime || sonobus;
+          var jamulus = isJamulusRoom();
+          var directLike = realtime || sonobus || jamulus;
           if (elements.transportPanel) {
-            elements.transportPanel.dataset.transportMode = (realtime || sonobus) ? (sonobus ? "sonobus" : "realtime") : "interval";
+            elements.transportPanel.dataset.transportMode = sonobus ? "sonobus"
+              : (jamulus ? "jamulus" : (realtime ? "realtime" : "interval"));
             elements.transportPanel.dataset.joined = appState.joined === true ? "true" : "false";
           }
-          if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = sonobus ? "AOO stream I/O" : ninjam ? "NINJAM stream I/O" : (realtime ? "RTP media I/O" : "Interval I/O"); }
-          if (elements.transportTitle) { elements.transportTitle.textContent = sonobus ? "Sonobus room deck" : ninjam ? "NINJAM interval deck" : (realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"); }
-          if (elements.transportIndex) { elements.transportIndex.textContent = sonobus ? "04 / AOO" : ninjam ? "04 / NJAM" : (realtime ? "04 / DIRECT" : "04 / CLOCK"); }
+          if (elements.mediaIoLabel) { elements.mediaIoLabel.textContent = sonobus ? "AOO stream I/O" : jamulus ? "Jamulus stream I/O" : ninjam ? "NINJAM stream I/O" : (realtime ? "RTP media I/O" : "Interval I/O"); }
+          if (elements.transportTitle) { elements.transportTitle.textContent = sonobus ? "Sonobus room deck" : jamulus ? "Jamulus room deck" : ninjam ? "NINJAM interval deck" : (realtime ? "Direct RTP room deck" : "BPM / BPI interval deck"); }
+          if (elements.transportIndex) { elements.transportIndex.textContent = sonobus ? "04 / AOO" : jamulus ? "04 / JAM" : ninjam ? "04 / NJAM" : (realtime ? "04 / DIRECT" : "04 / CLOCK"); }
           if (elements.intervalTransportBody) { elements.intervalTransportBody.hidden = directLike; }
           if (elements.intervalLane) { elements.intervalLane.hidden = directLike; }
           if (elements.realtimeTransport) { elements.realtimeTransport.hidden = !directLike; }
           if (elements.realtimeSignalMark) {
-            elements.realtimeSignalMark.innerHTML = sonobus ? "AOO<br>OPUS" : "DIRECT<br>RTP";
+            elements.realtimeSignalMark.innerHTML = sonobus ? "AOO<br>OPUS" : jamulus ? "JAMULUS<br>OPUS" : "DIRECT<br>RTP";
           }
           if (elements.realtimeSignalSub) {
-            elements.realtimeSignalSub.textContent = sonobus ? "SONOBUS GROUP" : "NO INTERVAL CLOCK";
+            elements.realtimeSignalSub.textContent = sonobus ? "SONOBUS GROUP" : jamulus ? "NO INTERVAL CLOCK" : "NO INTERVAL CLOCK";
           }
           if (elements.realtimeNote) {
             elements.realtimeNote.textContent = sonobus
               ? "Audio streams peer-to-peer inside the Sonobus group over AOO/Opus. This room has no BPM, BPI, loop counter, or scheduled handoff."
-              : "Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.";
+              : jamulus
+                ? "Everyone on the Jamulus server hears the same server-side mix. Audio is Opus over UDP with a small jitter buffer; this room has no BPM, BPI, loop counter, or scheduled handoff."
+                : "Audio and video travel directly between native peers as tracks open. This room has no BPM, BPI, loop counter, or scheduled handoff.";
           }
-          // Sonobus and NINJAM are both audio-only paths: collapse the
+          // Sonobus, NINJAM and Jamulus are all audio-only paths: collapse the
           // synchronized video stage so it doesn't sit there saying
           // "NO REMOTE VIDEO" for the whole session.
           if (elements.peerPanel) {
-            elements.peerPanel.dataset.roomMode = sonobus ? "sonobus" : ninjam ? "ninjam" : (realtime ? "realtime" : "interval");
+            elements.peerPanel.dataset.roomMode = sonobus ? "sonobus" : jamulus ? "jamulus" : ninjam ? "ninjam" : (realtime ? "realtime" : "interval");
           }
           var sonobusVideo = appState.sonobusVideo || {};
           if (elements.sonobusVideoToggle) {
             elements.sonobusVideoToggle.hidden = !(sonobus && sonobusVideo.active === true);
             elements.sonobusVideoToggle.classList.toggle("is-on", sonobusVideoRuntime.wallOpen);
           }
-          if (elements.remoteFocusStage) { elements.remoteFocusStage.style.display = (sonobus || ninjam) ? "none" : ""; }
+          if (elements.remoteFocusStage) { elements.remoteFocusStage.style.display = (sonobus || ninjam || jamulus) ? "none" : ""; }
           if (elements.realtimeRoomName) { elements.realtimeRoomName.textContent = "ROOM " + (appState.room || "—"); }
           if (elements.realtimePeerReadout) {
             var peerCount = remotePeerCount();
@@ -5627,6 +5692,10 @@
               elements.realtimePathReadout.textContent = appState.joined
                 ? (remotePeerCount() ? "AOO STREAMS LIVE" : "SONOBUS ROOM READY")
                 : (appState.joinRequested ? "OPENING AOO PATH" : "AOO STANDBY");
+            } else if (jamulus) {
+              elements.realtimePathReadout.textContent = appState.joined
+                ? (remotePeerCount() ? "JAMULUS MIX LIVE" : "JAMULUS ROOM READY")
+                : (appState.joinRequested ? "OPENING JAMULUS PATH" : "JAMULUS STANDBY");
             } else {
               elements.realtimePathReadout.textContent = appState.joined
                 ? (remotePeerCount() ? "RTP TRACKS OPEN" : "RTP ROOM READY")
@@ -5636,6 +5705,8 @@
           if (elements.topClock && directLike) {
             if (sonobus) {
               elements.topClock.textContent = appState.joined ? "SONOBUS" : (appState.joinRequested ? "JOINING" : "SONOBUS");
+            } else if (jamulus) {
+              elements.topClock.textContent = appState.joined ? "JAMULUS" : (appState.joinRequested ? "JOINING" : "JAMULUS");
             } else {
               elements.topClock.textContent = appState.joined ? "DIRECT RTP" : (appState.joinRequested ? "OPENING RTP" : "RTP STANDBY");
             }
@@ -5643,9 +5714,47 @@
           renderSonobusVideo();
         }
 
+        function renderJamulusServers() {
+          if (!elements.jamulusServerSelect || !elements.jamulusServerPickRow) { return; }
+          var jamulus = appState.jamulus || {};
+          var servers = Array.isArray(jamulus.servers) ? jamulus.servers : [];
+          var browsing = jamulus.browsing === true;
+          if (elements.jamulusBrowseButton) {
+            elements.jamulusBrowseButton.textContent = browsing ? "Browsing…" : "Browse servers";
+            elements.jamulusBrowseButton.disabled = browsing;
+          }
+          if (!servers.length) {
+            elements.jamulusServerPickRow.hidden = true;
+            elements.jamulusServerSelect.innerHTML = "";
+            return;
+          }
+          elements.jamulusServerPickRow.hidden = false;
+          var previous = elements.jamulusServerSelect.value;
+          elements.jamulusServerSelect.innerHTML = "";
+          servers.forEach(function (server) {
+            if (!server || typeof server.host !== "string" || !server.host) { return; }
+            var option = document.createElement("option");
+            var label = server.name || "Unnamed server";
+            var detail = [];
+            if (server.city) { detail.push(server.city); }
+            if (Number.isFinite(server.userCount) && server.userCount >= 0) {
+              detail.push(server.userCount + (server.userCount === 1 ? " user" : " users"));
+            }
+            if (Number.isFinite(server.pingMs) && server.pingMs >= 0) {
+              detail.push(Math.round(server.pingMs) + " ms");
+            }
+            option.value = server.host + ":" + (Number.isFinite(server.port) ? server.port : 22124);
+            option.textContent = label + (detail.length ? " — " + detail.join(" · ") : "");
+            elements.jamulusServerSelect.appendChild(option);
+          });
+          if (previous && Array.prototype.some.call(elements.jamulusServerSelect.options, function (o) { return o.value === previous; })) {
+            elements.jamulusServerSelect.value = previous;
+          }
+        }
+
         function setRoomMode(mode) {
           appState.roomMode = normaliseRoomMode(mode);
-          if (isRealtimeRoom() || isSonobusRoom()) {
+          if (isRealtimeRoom() || isSonobusRoom() || isJamulusRoom()) {
             appState.hasRoomTiming = false;
             appState.pendingTiming = null;
             appState.intervalSeconds = 0;
@@ -5675,27 +5784,32 @@
           var hangout = path === "hangout";
           var sonobus = path === "sonobus";
           var ninjam = path === "ninjam";
-          var mode = sonobus ? "sonobus" : ninjam ? "ninjam" : (hangout ? "realtime" : normaliseRoomMode(path));
+          var jamulus = path === "jamulus";
+          var mode = sonobus ? "sonobus" : ninjam ? "ninjam" : jamulus ? "jamulus" : (hangout ? "realtime" : normaliseRoomMode(path));
           var kind = hangout ? "hangout" : "jam";
           appState.roomDirectory.selectedMode = mode;
           appState.roomDirectory.selectedKind = kind;
-          elements.intervalModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && mode === "interval"));
-          elements.realtimeModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && mode === "realtime"));
+          elements.intervalModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && !jamulus && mode === "interval"));
+          elements.realtimeModePath.setAttribute("aria-checked", String(!hangout && !sonobus && !ninjam && !jamulus && mode === "realtime"));
           elements.hangoutModePath.setAttribute("aria-checked", String(hangout));
           if (elements.sonobusModePath) { elements.sonobusModePath.setAttribute("aria-checked", String(sonobus)); }
           if (elements.ninjamModePath) { elements.ninjamModePath.setAttribute("aria-checked", String(ninjam)); }
+          if (elements.jamulusModePath) { elements.jamulusModePath.setAttribute("aria-checked", String(jamulus)); }
           if (elements.sonobusOptions) { elements.sonobusOptions.hidden = !sonobus; }
           if (elements.ninjamOptions) { elements.ninjamOptions.hidden = !ninjam; }
+          if (elements.jamulusOptions) { elements.jamulusOptions.hidden = !jamulus; }
           elements.roomModeBrief.textContent = hangout
             ? "Hangout arms a realtime room with a shared synced stream — video URLs, HLS, or one of the built-in multiplayer games. The first peer in becomes the stream owner."
             : sonobus
               ? "Sonobus joins an existing Sonobus group over AOO/Opus. The room name is the group name; peers already in that group appear here with live levels."
               : ninjam
                 ? "NINJAM joins a NINJAM server over TCP with interval-synchronised Ogg Vorbis audio on the server's BPM/BPI clock. The room name becomes your channel name."
-                : (mode === "realtime"
-                  ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
-                  : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.");
-          elements.roomDirectoryJoin.textContent = hangout ? "Arm hangout room" : sonobus ? "Join Sonobus group" : ninjam ? "Join NINJAM server" : (mode === "realtime" ? "Arm direct room" : "Arm interval room");
+                : jamulus
+                  ? "Jamulus joins a Jamulus server over UDP with low-latency Opus audio. Everyone on that server hears the same mix; there is no BPM/BPI clock. Browse the directory to pick a server."
+                  : (mode === "realtime"
+                    ? "Realtime arms direct native RTP audio and video. It has no BPM, BPI, loop counter, or scheduled handoff."
+                    : "Interval engages the BPM/BPI delayed-loop path for synchronized takes.");
+          elements.roomDirectoryJoin.textContent = hangout ? "Arm hangout room" : sonobus ? "Join Sonobus group" : ninjam ? "Join NINJAM server" : jamulus ? "Join Jamulus server" : (mode === "realtime" ? "Arm direct room" : "Arm interval room");
         }
 
         function setRoomDirectoryFeedback(message, kind) {
@@ -6021,10 +6135,22 @@
               ? elements.ninjamPasswordInput.value : "";
             joinPayload.ninjamChannel = room;
           }
+          if (roomMode === "jamulus") {
+            joinPayload.jamulusServer = elements.jamulusServerInput
+              ? elements.jamulusServerInput.value.trim() : "";
+            var jamulusPort = elements.jamulusPortInput
+              ? parseInt(elements.jamulusPortInput.value, 10) : NaN;
+            joinPayload.jamulusPort = Number.isFinite(jamulusPort) ? jamulusPort : 22124;
+            joinPayload.jamulusQuality = elements.jamulusQualitySelect
+              ? parseInt(elements.jamulusQualitySelect.value, 10) : 1;
+            // The room name doubles as the Jamulus channel name (<=16 chars
+            // enforced natively); fall back to the profile display name.
+            joinPayload.jamulusUsername = room || "";
+          }
           if (!bridge.send("room.join", joinPayload)) { return false; }
           setConnectionState(false, true, "request");
           closeRoomDirectory();
-          showToast((roomKind === "hangout" ? "Hangout" : (roomMode === "sonobus" ? "Sonobus" : (roomMode === "ninjam" ? "NINJAM" : (roomMode === "realtime" ? "Direct RTP" : "Interval")))) + " room request sent to the native companion.");
+          showToast((roomKind === "hangout" ? "Hangout" : (roomMode === "sonobus" ? "Sonobus" : (roomMode === "ninjam" ? "NINJAM" : (roomMode === "jamulus" ? "Jamulus" : (roomMode === "realtime" ? "Direct RTP" : "Interval"))))) + " room request sent to the native companion.");
           return true;
         }
 
@@ -9319,6 +9445,12 @@
               } else {
                 appState.sonobusVideo = { active: false, selfId: "", selfName: "" };
               }
+              if (payload.jamulus && typeof payload.jamulus === "object") {
+                appState.jamulus = payload.jamulus;
+                renderJamulusServers();
+              } else {
+                appState.jamulus = null;
+              }
               renderHangout();
               if (typeof payload.signalingUrl === "string" && /^wss?:\/\//i.test(payload.signalingUrl.trim())) {
                 appState.signalingUrl = payload.signalingUrl.trim();
@@ -9541,6 +9673,32 @@
         elements.hangoutModePath.addEventListener("click", function () { setDirectoryPath("hangout"); });
         if (elements.sonobusModePath) { elements.sonobusModePath.addEventListener("click", function () { setDirectoryPath("sonobus"); }); }
         if (elements.ninjamModePath) { elements.ninjamModePath.addEventListener("click", function () { setDirectoryPath("ninjam"); }); }
+        if (elements.jamulusModePath) { elements.jamulusModePath.addEventListener("click", function () { setDirectoryPath("jamulus"); }); }
+        if (elements.jamulusBrowseButton) {
+          elements.jamulusBrowseButton.addEventListener("click", function () {
+            var directory = elements.jamulusDirectoryInput
+              ? elements.jamulusDirectoryInput.value.trim() : "";
+            if (!directory) {
+              showToast("Enter a Jamulus directory host first.");
+              return;
+            }
+            bridge.send("jamulus.directory", {
+              jamulusDirectory: directory,
+              displayName: (appState.profile.name || "").trim() || "JamJar musician"
+            });
+            showToast("Fetching the Jamulus server directory…");
+          });
+        }
+        if (elements.jamulusServerSelect) {
+          elements.jamulusServerSelect.addEventListener("change", function () {
+            var value = elements.jamulusServerSelect.value || "";
+            var colon = value.lastIndexOf(":");
+            if (colon > 0) {
+              if (elements.jamulusServerInput) { elements.jamulusServerInput.value = value.substring(0, colon); }
+              if (elements.jamulusPortInput) { elements.jamulusPortInput.value = value.substring(colon + 1); }
+            }
+          });
+        }
         elements.roomDirectoryCreateView.addEventListener("submit", function (event) {
           event.preventDefault();
           requestRoomJoin(elements.directoryRoomCode.value, appState.roomDirectory.selectedMode, appState.roomDirectory.selectedKind);

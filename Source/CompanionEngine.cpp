@@ -654,6 +654,11 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
         return handleSonobusPublic (payload);
 #endif
 
+#if NINJAM_HAS_JAMULUS
+    if (method == "jamulus.directory")
+        return handleJamulusDirectory (payload);
+#endif
+
     if (method == "room.hangoutSettings")
         return handleHangoutSettings (payload);
 
@@ -789,6 +794,10 @@ juce::var CompanionEngine::getState()
     metronomeObject.setProperty ("bpi", static_cast<int> (metronomeStatus.beatsPerInterval));
     if (roomMode == network::NativeSignalingTransport::RoomMode::realtime)
         metronomeObject.setProperty ("detail", "Realtime rooms do not use a BPM/BPI metronome.");
+#if NINJAM_HAS_JAMULUS
+    else if (jamulusClient != nullptr && jamulusClient->isActive())
+        metronomeObject.setProperty ("detail", "Jamulus rooms do not use a BPM/BPI metronome.");
+#endif
     else if (! metronomeStatus.available)
         metronomeObject.setProperty ("detail", "Select an audio output before using the native metronome.");
     else if (! metronomeClockAuthoritative)
@@ -834,6 +843,17 @@ juce::var CompanionEngine::getState()
     }
     else
 #endif
+#if NINJAM_HAS_JAMULUS
+    if (jamulusClient != nullptr
+        && (jamulusClient->isActive() || jamulusClient->isBrowsingDirectory()))
+    {
+        const auto jamulusDetail = jamulusClient->getStatusDetail();
+        transportObject.setProperty ("detail", jamulusDetail.isNotEmpty()
+                                                   ? jamulusDetail
+                                                   : lastNetworkDetail);
+    }
+    else
+#endif
     transportObject.setProperty ("detail", lastNetworkDetail);
     if (lastNetworkError.isNotEmpty())
         transportObject.setProperty ("error", lastNetworkError);
@@ -862,15 +882,21 @@ juce::var CompanionEngine::getState()
 #else
     constexpr bool ninjamActive = false;
 #endif
+#if NINJAM_HAS_JAMULUS
+    const auto jamulusActive = jamulusClient != nullptr && jamulusClient->isActive();
+#else
+    constexpr bool jamulusActive = false;
+#endif
     NinjamClient::ClockInfo ninjamClock;
     if (ninjamActive && ninjamClient != nullptr)
         ninjamClock = ninjamClient->getClockInfo();
     roomObject.setProperty ("mode", ninjamActive ? "ninjam"
+                                      : jamulusActive ? "jamulus"
                                       : sonobusActive ? "sonobus"
                                       : roomMode == network::NativeSignalingTransport::RoomMode::realtime
                                             ? "realtime" : "interval");
-    roomObject.setProperty ("joinRequested", roomJoinRequested || sonobusActive || ninjamActive);
-    roomObject.setProperty ("connected", sonobusActive || ninjamActive || nativeTransportStatus.joined);
+    roomObject.setProperty ("joinRequested", roomJoinRequested || sonobusActive || ninjamActive || jamulusActive);
+    roomObject.setProperty ("connected", sonobusActive || ninjamActive || jamulusActive || nativeTransportStatus.joined);
     roomObject.setProperty ("clockState", roomMode == network::NativeSignalingTransport::RoomMode::realtime
                                 ? (nativeTransportStatus.joined ? "not-applicable"
                                                                 : (nativeTransportStatus.signalingOpen ? "joining" : "not-started"))
@@ -891,6 +917,48 @@ juce::var CompanionEngine::getState()
 #endif
 
     juce::Array<juce::var> peers;
+#if NINJAM_HAS_JAMULUS
+    if (jamulusActive && jamulusClient != nullptr)
+    {
+        // Jamulus channels surface through the same peer list. The server
+        // channel id is stable for the session, so "jamulus-<id>" is a safe
+        // room.peerMix key.
+        const auto jamulusPeers = jamulusClient->getPeers();
+        peers.ensureStorageAllocated (static_cast<int> (jamulusPeers.size()));
+        const auto mixGains = peerMixGains();
+        const auto mixPans = peerMixPans();
+        std::unordered_map<int, float> jamulusPeerGains;
+        std::unordered_map<int, float> jamulusPeerPans;
+        for (const auto& info : jamulusPeers)
+        {
+            const auto peerKey = ("jamulus-" + juce::String (info.channelId)).toStdString();
+            jamulusPeerGains[info.channelId] = ninjam::peerMixGainFor (mixGains, peerKey);
+            if (const auto p = mixPans.find (peerKey); p != mixPans.end())
+                jamulusPeerPans[info.channelId] = p->second;
+
+            auto peerState = makeObject();
+            auto& peerObject = objectFor (peerState);
+            peerObject.setProperty ("id", "jamulus-" + juce::String (info.channelId));
+            peerObject.setProperty ("displayName", info.userName);
+            peerObject.setProperty ("country", juce::String());
+            peerObject.setProperty ("instrument", info.instrument.isNotEmpty()
+                                                       ? info.instrument
+                                                       : juce::String ("jamulus"));
+            peerObject.setProperty ("self", info.self);
+            peerObject.setProperty ("host", false);
+            peerObject.setProperty ("intervalPeak", 0.0f);
+            peerObject.setProperty ("level", info.level);
+            peerObject.setProperty ("channels", 2);
+            peerObject.setProperty ("channelLevels", juce::var {});
+            peerObject.setProperty ("releasedAudioIntervals", 0);
+            peerObject.setProperty ("lastReleasedInterval", 0);
+            peers.add (peerState);
+        }
+        jamulusClient->setPeerMix (jamulusPeerGains, jamulusPeerPans);
+        roomObject.setProperty ("peerCount", static_cast<juce::int64> (peers.size()));
+    }
+    else
+#endif
 #if NINJAM_HAS_AOO
     if (sonobusActive && sonobusClient != nullptr)
     {
@@ -1183,6 +1251,72 @@ juce::var CompanionEngine::getState()
     objectFor (ninjamState).setProperty ("detail",
         "This build was compiled without the NINJAM protocol library.");
     rootObject.setProperty ("ninjam", ninjamState);
+#endif
+
+#if NINJAM_HAS_JAMULUS
+    auto jamulusState = makeObject();
+    auto& jamulusObject = objectFor (jamulusState);
+    jamulusObject.setProperty ("available", true);
+    jamulusObject.setProperty ("active", jamulusActive);
+    jamulusObject.setProperty ("server", jamulusServer);
+    jamulusObject.setProperty ("username", jamulusUsername);
+    jamulusObject.setProperty ("directory", jamulusDirectory);
+    if (jamulusClient != nullptr)
+    {
+        jamulusObject.setProperty ("detail", jamulusClient->getStatusDetail());
+        jamulusObject.setProperty ("browsing", jamulusClient->isBrowsingDirectory());
+        jamulusObject.setProperty ("pingMs", static_cast<double> (jamulusClient->getPingMs()));
+
+        juce::Array<juce::var> servers;
+        const auto serverInfos = jamulusClient->getServers();
+        servers.ensureStorageAllocated (static_cast<int> (serverInfos.size()));
+        for (const auto& info : serverInfos)
+        {
+            auto serverState = makeObject();
+            auto& serverObj = objectFor (serverState);
+            serverObj.setProperty ("host", info.host);
+            serverObj.setProperty ("port", static_cast<juce::int64> (info.port));
+            serverObj.setProperty ("name", info.name);
+            serverObj.setProperty ("city", info.city);
+            serverObj.setProperty ("maxClients", static_cast<juce::int64> (info.maxClients));
+            serverObj.setProperty ("userCount", static_cast<juce::int64> (info.userCount));
+            serverObj.setProperty ("pingMs", static_cast<double> (info.pingMs));
+            serverObj.setProperty ("permanent", info.permanent);
+            servers.add (serverState);
+        }
+        jamulusObject.setProperty ("servers", juce::var { servers });
+
+        juce::Array<juce::var> jamulusChat;
+        {
+            std::lock_guard<std::mutex> lock (jamulusChatMutex);
+            jamulusChat.ensureStorageAllocated (
+                static_cast<int> (jamulusChatLog.size()));
+            for (const auto& message : jamulusChatLog)
+            {
+                auto chatState = makeObject();
+                auto& chatObject = objectFor (chatState);
+                chatObject.setProperty ("sender", message.sender);
+                chatObject.setProperty ("text", message.text);
+                chatObject.setProperty ("event", message.isEvent);
+                jamulusChat.add (chatState);
+            }
+        }
+        jamulusObject.setProperty ("chat", juce::var { jamulusChat });
+    }
+    else
+    {
+        jamulusObject.setProperty ("browsing", false);
+        jamulusObject.setProperty ("pingMs", -1.0);
+        jamulusObject.setProperty ("servers", juce::var {});
+        jamulusObject.setProperty ("chat", juce::var {});
+    }
+    rootObject.setProperty ("jamulus", jamulusState);
+#else
+    auto jamulusState = makeObject();
+    objectFor (jamulusState).setProperty ("available", false);
+    objectFor (jamulusState).setProperty ("detail",
+        "This build was compiled without Jamulus protocol support.");
+    rootObject.setProperty ("jamulus", jamulusState);
 #endif
 
     auto mediaState = makeObject();
@@ -1559,6 +1693,11 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     // interval clock — no signalling server, no WebRTC.
     if (stringProperty (payload, "mode").trim().toLowerCase() == "ninjam")
         return handleNinjamJoin (payload);
+
+#if NINJAM_HAS_JAMULUS
+    if (stringProperty (payload, "mode").trim().toLowerCase() == "jamulus")
+        return handleJamulusJoin (payload);
+#endif
 
     leaveNinjamRoom();
 #endif
@@ -2087,6 +2226,223 @@ void CompanionEngine::appendNinjamChat (const NinjamClient::ChatMessage& message
 }
 #endif
 
+#if NINJAM_HAS_JAMULUS
+juce::var CompanionEngine::handleJamulusJoin (const juce::var& payload)
+{
+    // Jamulus is an independent UDP transport: leave any JamJar room and any
+    // other external session first so the realtime audio endpoint stays
+    // unambiguous.
+    handleRoomLeave();
+#if NINJAM_HAS_AOO
+    leaveSonobusRoom();
+#endif
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    leaveNinjamRoom();
+#endif
+    leaveJamulusRoom();
+
+    // The "room" is the server itself; accept "host" or "host:port".
+    auto server = stringProperty (payload, "jamulusServer").trim();
+    if (server.isEmpty())
+        server = stringProperty (payload, "room").trim();
+    if (server.isEmpty())
+        server = stringProperty (payload, "roomId").trim();
+
+    int port = 22124;
+    const auto colon = server.lastIndexOfChar (':');
+    if (colon > 0 && ! server.containsChar ('/'))
+    {
+        const auto tail = server.substring (colon + 1);
+        if (tail.containsOnly ("0123456789") && tail.isNotEmpty())
+        {
+            port = tail.getIntValue();
+            server = server.substring (0, colon);
+        }
+    }
+
+    if (server.isEmpty() || server.length() > 253
+        || server.containsAnyOf (" \t\r\n/"))
+    {
+        return makeResponse (false, "The Jamulus server must be a plain host name or address, optionally with :port.");
+    }
+    if (port < 1 || port > 65535)
+        return makeResponse (false, "The Jamulus port must be between 1 and 65535.");
+
+    const auto portValue = numberProperty (payload, "jamulusPort", static_cast<double> (port));
+    if (std::isfinite (portValue) && portValue >= 1 && portValue <= 65535
+        && portValue != static_cast<double> (port))
+        port = static_cast<int> (portValue);
+
+    // The Jamulus "user name" is the channel name other clients see; it is
+    // not a credential. Default to the JamJar display name.
+    auto userName = stringProperty (payload, "jamulusUsername").trim();
+    if (userName.isEmpty())
+        userName = stringProperty (payload, "displayName").trim();
+    if (userName.isEmpty())
+        userName = "JamJar";
+    if (userName.length() > 64)
+        return makeResponse (false, "Jamulus channel names are limited to 64 characters.");
+
+    const auto city = stringProperty (payload, "jamulusCity").trim();
+    const auto instrumentValue = numberProperty (payload, "jamulusInstrument", -1.0);
+    const auto skillValue = numberProperty (payload, "jamulusSkill", 0.0);
+    const auto countryValue = numberProperty (payload, "jamulusCountry", 0.0);
+    const auto qualityValue = numberProperty (payload, "jamulusQuality", 1.0);
+    const auto quality = static_cast<int> (qualityValue);
+    if (std::isfinite (qualityValue) && (quality < 0 || quality > 2))
+        return makeResponse (false, "Jamulus audio quality must be 0 (low), 1 (normal) or 2 (high).");
+
+    const auto deviceStatus = audio.getStatus();
+    JamulusClient::JoinSettings joinSettings;
+    joinSettings.serverHost = server;
+    joinSettings.serverPort = port;
+    joinSettings.userName = userName;
+    joinSettings.city = city;
+    joinSettings.instrument = std::isfinite (instrumentValue)
+                              ? juce::jlimit (0, 64, static_cast<int> (instrumentValue)) : 0;
+    joinSettings.skillLevel = std::isfinite (skillValue)
+                              ? juce::jlimit (0, 3, static_cast<int> (skillValue)) : 0;
+    joinSettings.country = std::isfinite (countryValue)
+                           ? juce::jlimit (0, 65535, static_cast<int> (countryValue)) : 0;
+    joinSettings.quality = quality;
+    joinSettings.sampleRate = deviceStatus.sampleRate > 0
+                              ? static_cast<int> (deviceStatus.sampleRate) : 48000;
+    joinSettings.blockSize = deviceStatus.blockSize > 0
+                             ? deviceStatus.blockSize : 512;
+    joinSettings.channels = 2;
+
+    if (jamulusClient == nullptr)
+        jamulusClient = std::make_unique<JamulusClient>();
+
+    jamulusClient->onChat = [this] (const JamulusClient::ChatMessage& message) {
+        // Callbacks arrive on the client's net thread — marshal before
+        // touching engine state.
+        juce::MessageManager::callAsync ([this, message] { appendJamulusChat (message); });
+    };
+    jamulusClient->onConnectionLost = [this]
+    {
+        juce::MessageManager::callAsync ([this]
+        {
+            roomJoinRequested = false;
+            if (jamulusClient != nullptr)
+                lastNetworkDetail = jamulusClient->getStatusDetail();
+        });
+    };
+
+    // The client object stays alive for the engine's lifetime; leaveRoom()
+    // only drops the connection, so the endpoint pointer registered with
+    // AudioEngine can never dangle while a callback is in flight.
+    jamulusClient->joinRoom (std::move (joinSettings));
+    audio.setRealtimeAudioEndpoint (jamulusClient.get());
+
+    jamulusServer = server + ":" + juce::String (port);
+    jamulusUsername = userName;
+    roomId = server;
+    roomJoinRequested = true;
+    roomPeers.clear();
+    hostPeerId.clear();
+    {
+        std::lock_guard<std::mutex> lock (jamulusChatMutex);
+        jamulusChatLog.clear();
+    }
+    lastNetworkError.clear();
+    lastNetworkDetail = "Connecting to Jamulus server " + jamulusServer + ".";
+
+    auto payloadState = makeObject();
+    objectFor (payloadState).setProperty ("accepted", true);
+    objectFor (payloadState).setProperty ("networkStarted", true);
+    objectFor (payloadState).setProperty (
+        "detail", "Connecting to the Jamulus server. Remote channels and chat "
+                  "appear once the UDP handshake completes; there is no "
+                  "BPM/BPI clock in Jamulus rooms.");
+    return makeResponse (true, {}, payloadState);
+}
+
+juce::var CompanionEngine::handleJamulusDirectory (const juce::var& payload)
+{
+    // Browsing the directory is connectionless: it replaces any current
+    // Jamulus session but leaves JamJar rooms untouched.
+    leaveJamulusRoom();
+
+    auto directory = stringProperty (payload, "jamulusDirectory").trim();
+    if (directory.isEmpty())
+        directory = stringProperty (payload, "directory").trim();
+    if (directory.isEmpty())
+        directory = "anygenre1.jamulus.app";
+    if (directory.length() > 253 || directory.containsAnyOf (" \t\r\n/"))
+        return makeResponse (false, "The Jamulus directory must be a plain host name or address.");
+
+    int port = 22124;
+    const auto colon = directory.lastIndexOfChar (':');
+    if (colon > 0 && ! directory.containsChar ('/'))
+    {
+        const auto tail = directory.substring (colon + 1);
+        if (tail.containsOnly ("0123456789") && tail.isNotEmpty())
+        {
+            port = tail.getIntValue();
+            directory = directory.substring (0, colon);
+        }
+    }
+    if (port < 1 || port > 65535)
+        return makeResponse (false, "The Jamulus directory port must be between 1 and 65535.");
+
+    const auto portValue = numberProperty (payload, "jamulusDirectoryPort",
+                                           static_cast<double> (port));
+    if (std::isfinite (portValue) && portValue >= 1 && portValue <= 65535
+        && portValue != static_cast<double> (port))
+        port = static_cast<int> (portValue);
+
+    auto username = stringProperty (payload, "displayName").trim();
+    if (username.isEmpty())
+        username = "JamJar";
+    if (username.length() > 64)
+        return makeResponse (false, "Jamulus channel names are limited to 64 characters.");
+
+    if (jamulusClient == nullptr)
+        jamulusClient = std::make_unique<JamulusClient>();
+
+    JamulusClient::DirectorySettings directorySettings;
+    directorySettings.host = directory;
+    directorySettings.port = port;
+    jamulusClient->browseDirectory (directorySettings);
+
+    jamulusDirectory = directory + ":" + juce::String (port);
+    jamulusUsername = username;
+    roomJoinRequested = false;
+    lastNetworkError.clear();
+    lastNetworkDetail = "Fetching the Jamulus server directory from " + jamulusDirectory + ".";
+
+    auto payloadState = makeObject();
+    objectFor (payloadState).setProperty ("accepted", true);
+    objectFor (payloadState).setProperty ("networkStarted", true);
+    objectFor (payloadState).setProperty ("browsing", true);
+    objectFor (payloadState).setProperty (
+        "detail", "Fetching the public Jamulus server list. Pick a server to join it.");
+    return makeResponse (true, {}, payloadState);
+}
+
+void CompanionEngine::leaveJamulusRoom()
+{
+    if (jamulusClient == nullptr)
+        return;
+
+    audio.setRealtimeAudioEndpoint (nullptr);
+    jamulusClient->leaveRoom();
+    jamulusClient->setPeerMix ({}, {});
+    jamulusServer.clear();
+    jamulusUsername.clear();
+    jamulusDirectory.clear();
+}
+
+void CompanionEngine::appendJamulusChat (const JamulusClient::ChatMessage& message)
+{
+    std::lock_guard<std::mutex> lock (jamulusChatMutex);
+    jamulusChatLog.push_back (message);
+    while (jamulusChatLog.size() > 200)
+        jamulusChatLog.pop_front();
+}
+#endif
+
 juce::var CompanionEngine::handleRoomLeave()
 {
 #if NINJAM_HAS_AOO
@@ -2094,6 +2450,9 @@ juce::var CompanionEngine::handleRoomLeave()
 #endif
 #if NINJAM_HAS_NINJAM_PROTOCOL
     leaveNinjamRoom();
+#endif
+#if NINJAM_HAS_JAMULUS
+    leaveJamulusRoom();
 #endif
 #if NINJAM_HAS_OPUS_CODEC
     stopMediaWorker();
@@ -2412,6 +2771,20 @@ void CompanionEngine::pushRemoteClientMix()
             peerPans[info.id] = panFor (key);
         }
         sonobusClient->setPeerMix (peerGains, peerPans);
+    }
+#endif
+#if NINJAM_HAS_JAMULUS
+    if (jamulusClient != nullptr && jamulusClient->isActive())
+    {
+        std::unordered_map<int, float> peerGains;
+        std::unordered_map<int, float> peerPans;
+        for (const auto& info : jamulusClient->getPeers())
+        {
+            const auto key = ("jamulus-" + juce::String (info.channelId)).toStdString();
+            peerGains[info.channelId] = ninjam::peerMixGainFor (gains, key);
+            peerPans[info.channelId] = panFor (key);
+        }
+        jamulusClient->setPeerMix (peerGains, peerPans);
     }
 #endif
 }
@@ -2792,6 +3165,23 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
         objectFor (result).setProperty ("queued", true);
         objectFor (result).setProperty ("transported", true);
         objectFor (result).setProperty ("detail", "Sent over the NINJAM session.");
+        return makeResponse (true, {}, result);
+    }
+#endif
+
+#if NINJAM_HAS_JAMULUS
+    if (jamulusClient != nullptr && jamulusClient->isActive())
+    {
+        jamulusClient->sendChat (message);
+        JamulusClient::ChatMessage echo;
+        echo.sender = jamulusUsername.isEmpty() ? juce::String ("you") : jamulusUsername;
+        echo.text = message;
+        appendJamulusChat (echo);
+
+        auto result = makeObject();
+        objectFor (result).setProperty ("queued", true);
+        objectFor (result).setProperty ("transported", true);
+        objectFor (result).setProperty ("detail", "Sent over the Jamulus session.");
         return makeResponse (true, {}, result);
     }
 #endif

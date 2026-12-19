@@ -1064,17 +1064,53 @@ public:
         auto r = juce::Rectangle<int> (8, 4, width - 16, height - 8);
         g.setColour (textColour);
         g.setFont (uiFont (13.0f, true));
-        auto roomName = propString (room, "roomId");
+        // "displayName" is an optional friendly heading (e.g. a Jamulus
+        // server name); "roomId" stays the address used to join.
+        auto roomName = propString (room, "displayName");
+        if (roomName.isEmpty()) roomName = propString (room, "roomId");
         if (roomName.isEmpty()) roomName = propString (room, "room");
         if (roomName.isEmpty()) roomName = propString (room, "id");
         if (roomName.isEmpty()) roomName = propString (room, "name");
-        g.drawText (roomName, r.removeFromTop (18), juce::Justification::centredLeft, 1);
+        auto headingRow = r.removeFromTop (18);
+        if ((room.getDynamicObject() != nullptr && room.getDynamicObject()->hasProperty ("pingMs")))
+        {
+            // Ping column, coloured like the official Jamulus client.
+            const auto pingMs = propNumber (room, "pingMs", -1.0);
+            auto pingArea = headingRow.removeFromRight (52);
+            g.setFont (uiFont (11.0f, true));
+            if (pingMs < 0.0)
+            {
+                g.setColour (mutedColour);
+                g.drawText (juce::String (juce::CharPointer_UTF8 ("–")), pingArea,
+                            juce::Justification::centredRight, 1);
+            }
+            else
+            {
+                g.setColour (pingMs < 40.0 ? juce::Colour (0xff4caf50)
+                             : pingMs < 80.0 ? juce::Colour (0xffd4b62c)
+                                             : juce::Colour (0xffe0574f));
+                g.drawText (juce::String (juce::roundToInt (pingMs)) + " ms", pingArea,
+                            juce::Justification::centredRight, 1);
+            }
+            g.setColour (textColour);
+            g.setFont (uiFont (13.0f, true));
+        }
+        g.drawText (roomName, headingRow, juce::Justification::centredLeft, 1);
+
+        if ((room.getDynamicObject() != nullptr && room.getDynamicObject()->hasProperty ("detail")))
+        {
+            g.setFont (uiFont (10.0f));
+            g.setColour (mutedColour);
+            g.drawText (propString (room, "detail"), r, juce::Justification::centredLeft, 1);
+            return;
+        }
 
         g.setFont (uiFont (10.0f));
         g.setColour (mutedColour);
         auto modeLabel = propString (room, "mode");
         if (modeLabel == "sonobus") modeLabel = "AOO / OPUS";
         if (modeLabel == "ninjam") modeLabel = "NINJAM / OGG VORBIS";
+        if (modeLabel == "jamulus") modeLabel = "JAMULUS / OPUS";
         juce::String detail = propString (room, "kind") + juce::String (juce::CharPointer_UTF8 ("  ·  "))
                             + modeLabel;
         const auto peers = propNumber (room, "peerCount",
@@ -1087,6 +1123,9 @@ public:
         if (bpm > 0.0)
             detail += juce::String (juce::CharPointer_UTF8 ("  ·  ")) + juce::String (bpm, 0) + " bpm"
                     + (bpi > 0.0 ? " / " + juce::String (bpi, 0) + " bpi" : "");
+        const auto title = propString (room, "title");
+        if (title.isNotEmpty())
+            detail += juce::String (juce::CharPointer_UTF8 ("  —  ")) + title;
         g.drawText (detail, r, juce::Justification::centredLeft, 1);
     }
 
@@ -1172,6 +1211,25 @@ const NinjamFallbackServer kNinjamFallbackServers[] = {
     { "getaroom-na.ninjam.com:2049", 0, 0, 0 }
 };
 
+// Jamulus genre directories, in the official client's dropdown order.
+// Source: upstream jamulussoftware/jamulus src/global.h (DEFAULT_SERVER_ADDRESS
+// and DIR_ADDR_*). "Any Genre 3" was replaced by "Any Genre Asia" upstream.
+struct JamulusDirectory
+{
+    const char* label;
+    const char* address;
+};
+
+const JamulusDirectory kJamulusDirectories[] = {
+    { "Any Genre 1",             "anygenre1.jamulus.app:22124" },
+    { "Any Genre 2",             "anygenre2.jamulus.app:22224" },
+    { "Any Genre Asia",          "asia.jamulus.app:22624" },
+    { "Genre Rock",              "rock.jamulus.app:22424" },
+    { "Genre Jazz",              "jazz.jamulus.app:22324" },
+    { "Genre Classical/Folk",    "classical.jamulus.app:22524" },
+    { "Genre Choral/Barbershop", "choral.jamulus.app:22724" }
+};
+
 } // namespace
 
 NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
@@ -1197,7 +1255,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         editor->setJustification (juce::Justification::centredLeft);
         editor->setIndents (10, 0);
     }
-    for (auto* chip : { &intervalModeButton, &realtimeModeButton, &hangoutButton, &sonobusButton, &ninjamButton, &listedButton })
+    for (auto* chip : { &intervalModeButton, &realtimeModeButton, &hangoutButton, &sonobusButton, &ninjamButton, &jamulusButton, &listedButton })
         chip->getProperties().set ("chip", true);
     // Interval/Realtime read as one segmented control.
     intervalModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
@@ -1224,6 +1282,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         realtimeModeButton.setToggleState (false, juce::dontSendNotification);
         sonobusButton.setToggleState (false, juce::dontSendNotification);
         ninjamButton.setToggleState (false, juce::dontSendNotification);
+        jamulusButton.setToggleState (false, juce::dontSendNotification);
         // Hangouts are realtime-only, so choosing Interval ends hangout mode.
         hangoutButton.setToggleState (false, juce::dontSendNotification);
         roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
@@ -1235,6 +1294,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         intervalModeButton.setToggleState (false, juce::dontSendNotification);
         sonobusButton.setToggleState (false, juce::dontSendNotification);
         ninjamButton.setToggleState (false, juce::dontSendNotification);
+        jamulusButton.setToggleState (false, juce::dontSendNotification);
         // Hangouts run realtime, so a hangout stays selected here.
         roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
         refreshRoomListForMode();
@@ -1250,6 +1310,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
             intervalModeButton.setToggleState (false, juce::dontSendNotification);
             sonobusButton.setToggleState (false, juce::dontSendNotification);
             ninjamButton.setToggleState (false, juce::dontSendNotification);
+        jamulusButton.setToggleState (false, juce::dontSendNotification);
             roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
         }
         refreshRoomListForMode();
@@ -1264,6 +1325,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
             realtimeModeButton.setToggleState (false, juce::dontSendNotification);
             hangoutButton.setToggleState (false, juce::dontSendNotification);
             ninjamButton.setToggleState (false, juce::dontSendNotification);
+        jamulusButton.setToggleState (false, juce::dontSendNotification);
             roomsHeading.setText ("SONOBUS GROUPS", juce::dontSendNotification);
         }
         else
@@ -1283,6 +1345,25 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
             hangoutButton.setToggleState (false, juce::dontSendNotification);
             sonobusButton.setToggleState (false, juce::dontSendNotification);
             roomsHeading.setText ("NINJAM SERVERS", juce::dontSendNotification);
+        }
+        else
+        {
+            roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+        }
+        refreshRoomListForMode();
+    };
+    jamulusButton.setClickingTogglesState (true);
+    jamulusButton.setTooltip ("Join a Jamulus server over UDP/Opus; Join with an empty room browses the public server directory");
+    jamulusButton.onClick = [this]
+    {
+        if (jamulusButton.getToggleState())
+        {
+            intervalModeButton.setToggleState (false, juce::dontSendNotification);
+            realtimeModeButton.setToggleState (false, juce::dontSendNotification);
+            hangoutButton.setToggleState (false, juce::dontSendNotification);
+            sonobusButton.setToggleState (false, juce::dontSendNotification);
+            ninjamButton.setToggleState (false, juce::dontSendNotification);
+            roomsHeading.setText ("JAMULUS SERVERS", juce::dontSendNotification);
         }
         else
         {
@@ -1313,6 +1394,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                      static_cast<juce::Component*> (&hangoutButton),
                      static_cast<juce::Component*> (&sonobusButton),
                      static_cast<juce::Component*> (&ninjamButton),
+                     static_cast<juce::Component*> (&jamulusButton),
                      static_cast<juce::Component*> (&listedButton),
                      static_cast<juce::Component*> (&joinButton),
                      static_cast<juce::Component*> (&statusLabel) })
@@ -1426,6 +1508,25 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         addAndMakeVisible (*heading);
     }
     refreshRoomsButton.setTooltip ("Refresh the public room directory");
+
+    {
+        int itemId = 1;
+        for (const auto& d : kJamulusDirectories)
+            jamulusDirectoryBox.addItem (juce::String::fromUTF8 (d.label), itemId++);
+    }
+    jamulusDirectoryBox.setSelectedId (1, juce::dontSendNotification);
+    jamulusDirectoryBox.setTooltip ("Jamulus server directory (genre)");
+    jamulusDirectoryBox.onChange = [this]
+    {
+        if (! jamulusButton.getToggleState())
+            return;
+        lastJamulusSignature = "\x01";
+        lastJamulusFetchMs = juce::Time::getMillisecondCounter();
+        roomListModel->rooms.clear();
+        publicRoomList.updateContent();
+        requestJamulusDirectory();
+    };
+    addChildComponent (jamulusDirectoryBox);
     metronomeButton.setTooltip ("Play the room click on your output");
     monitorButton.setTooltip ("Hear your own input through your output");
 
@@ -1600,6 +1701,7 @@ void NativeRoomView::joinOrLeave()
 
     const auto isSonobus = sonobusButton.getToggleState();
     const auto isNinjam = ninjamButton.getToggleState();
+    const auto isJamulus = jamulusButton.getToggleState();
     const auto id = roomId.getText().trim();
 
     // Sonobus with no group typed browses the server's public group list
@@ -1613,10 +1715,19 @@ void NativeRoomView::joinOrLeave()
         return;
     }
 
+    // Jamulus with no server typed browses the public server directory
+    // instead of joining — the picked server fills the room field on click.
+    if (isJamulus && id.isEmpty())
+    {
+        requestJamulusDirectory();
+        return;
+    }
+
     if (id.isEmpty())
     {
         statusLabel.setText (isNinjam ? "Enter a NINJAM server (host or host:port) first."
-                                     : "Enter a room id first.",
+                               : isJamulus ? "Enter a Jamulus server (host or host:port) first."
+                                           : "Enter a room id first.",
                              juce::dontSendNotification);
         return;
     }
@@ -1624,6 +1735,7 @@ void NativeRoomView::joinOrLeave()
     const auto isHangout = hangoutButton.getToggleState();
     const auto mode = isSonobus ? "sonobus"
                                 : isNinjam ? "ninjam"
+                                : isJamulus ? "jamulus"
                                 : ((isHangout || realtimeModeButton.getToggleState())
                                        ? "realtime" : "interval");
     auto payload = makeVarObject (
@@ -1646,6 +1758,23 @@ void NativeRoomView::joinOrLeave()
     dispatchCommand ("room.join", payload);
 }
 
+juce::String NativeRoomView::selectedJamulusDirectory() const
+{
+    const auto index = jamulusDirectoryBox.getSelectedId() - 1;
+    if (index >= 0 && index < static_cast<int> (std::size (kJamulusDirectories)))
+        return juce::String::fromUTF8 (kJamulusDirectories[static_cast<size_t> (index)].address);
+    return juce::String::fromUTF8 (kJamulusDirectories[0].address);
+}
+
+void NativeRoomView::requestJamulusDirectory()
+{
+    dispatchCommand ("jamulus.directory", makeVarObject (
+        { { "directory", selectedJamulusDirectory() },
+          { "displayName", profileName.getText().trim().isNotEmpty()
+                               ? profileName.getText().trim()
+                               : juce::String ("JamJar musician") } }));
+}
+
 void NativeRoomView::joinListedRoom (const juce::String& id,
                                      const juce::String& kind,
                                      const juce::String& mode)
@@ -1659,11 +1788,13 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
     hangoutButton.setToggleState (isHangout, juce::dontSendNotification);
     sonobusButton.setToggleState (isSonobus, juce::dontSendNotification);
     ninjamButton.setToggleState (mode == "ninjam", juce::dontSendNotification);
+    jamulusButton.setToggleState (mode == "jamulus", juce::dontSendNotification);
     roomsHeading.setText (isSonobus ? "SONOBUS GROUPS"
                           : mode == "ninjam" ? "NINJAM SERVERS"
+                          : mode == "jamulus" ? "JAMULUS SERVERS"
                                              : "PUBLIC ROOMS",
                           juce::dontSendNotification);
-    if (isSonobus)
+    if (isSonobus || mode == "jamulus")
     {
         intervalModeButton.setToggleState (false, juce::dontSendNotification);
         realtimeModeButton.setToggleState (false, juce::dontSendNotification);
@@ -1702,9 +1833,9 @@ void NativeRoomView::sendChat()
 
 void NativeRoomView::applyRoomListFilter()
 {
-    // The NINJAM server list is static; a late directory fetch must not
-    // replace it.
-    if (ninjamButton.getToggleState())
+    // The NINJAM server list and Jamulus directory are static; a late
+    // directory fetch must not replace them.
+    if (ninjamButton.getToggleState() || jamulusButton.getToggleState())
         return;
 
     const auto hangout = hangoutButton.getToggleState();
@@ -1737,13 +1868,28 @@ void NativeRoomView::applyRoomListFilter()
 
 void NativeRoomView::refreshRoomListForMode()
 {
-    // NINJAM "rooms" are server addresses, so the field also accepts dots
-    // and a :port suffix while that type is selected.
+    // NINJAM and Jamulus "rooms" are server addresses, so the field also
+    // accepts dots and a :port suffix while one of those types is selected.
+    const auto serverAddressMode = ninjamButton.getToggleState()
+                                || jamulusButton.getToggleState();
     roomId.setInputRestrictions (
-        ninjamButton.getToggleState() ? 253 : 64,
-        ninjamButton.getToggleState()
+        serverAddressMode ? 253 : 64,
+        serverAddressMode
             ? "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-:"
             : "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+
+    if (jamulusButton.getToggleState())
+    {
+        // Jamulus "rooms" are directory-listed servers. Show whatever the
+        // engine's last browse returned, then ask for a fresh list.
+        roomsHeading.setText ("JAMULUS SERVERS", juce::dontSendNotification);
+        lastJamulusSignature = "\x01";   // force the next state poll to redraw
+        lastJamulusFetchMs = juce::Time::getMillisecondCounter();
+        roomListModel->rooms.clear();
+        publicRoomList.updateContent();
+        requestJamulusDirectory();
+        return;
+    }
 
     if (ninjamButton.getToggleState())
     {
@@ -2230,11 +2376,20 @@ void NativeRoomView::timerCallback()
     // have their own browse paths.
     constexpr juce::uint32 directoryRefreshMs = 5'000;
     constexpr juce::uint32 ninjamRefreshMs = 30'000;
+    constexpr juce::uint32 jamulusRefreshMs = 60'000;
     const auto nowMs = juce::Time::getMillisecondCounter();
     if (ninjamButton.getToggleState())
     {
         if (nowMs - lastNinjamFetchMs >= ninjamRefreshMs)
             fetchNinjamServers (true);
+    }
+    else if (jamulusButton.getToggleState())
+    {
+        if (nowMs - lastJamulusFetchMs >= jamulusRefreshMs)
+        {
+            lastJamulusFetchMs = nowMs;
+            requestJamulusDirectory();
+        }
     }
     else if (! sonobusButton.getToggleState()
              && nowMs - lastDirectoryFetchMs >= directoryRefreshMs)
@@ -2278,7 +2433,8 @@ void NativeRoomView::applyState (const juce::var& state)
 
     const auto joined = propBool (room, "connected") || propBool (room, "joinRequested");
     const auto roomModeText = propString (room, "mode");
-    const auto intervalMode = roomModeText != "realtime" && roomModeText != "sonobus";
+    const auto intervalMode = roomModeText != "realtime" && roomModeText != "sonobus"
+                           && roomModeText != "jamulus";
 
     // Status line: room id + transport detail/error.
     juce::String status = joined ? propString (room, "id") : juce::String ("Ready");
@@ -2388,6 +2544,66 @@ void NativeRoomView::applyState (const juce::var& state)
         if (sonobusButton.getToggleState())
         {
             roomListModel->rooms = sonobusRooms;
+            publicRoomList.updateContent();
+        }
+    }
+
+    // Jamulus directory servers own the list while that type is selected.
+    const auto jamulus = propVar (state, "jamulus");
+    const auto jamulusBrowsing = propBool (jamulus, "browsing");
+    juce::Array<juce::var> jamulusRooms;
+    juce::String jamulusSignature;
+    // The client publishes the finished list at the same moment it clears
+    // "browsing", so list whatever servers are present, browsing or not.
+    {
+        if (const auto* servers = propArray (jamulus, "servers"))
+        {
+            for (const auto& entry : *servers)
+            {
+                const auto host = propString (entry, "host");
+                if (host.isEmpty())
+                    continue;
+                const auto port = static_cast<int> (propNumber (entry, "port", 22124.0));
+                const auto addr = host + ":" + juce::String (port);
+                const auto users = static_cast<int> (
+                    propNumber (entry, "userCount", -1.0));
+                const auto name = propString (entry, "name");
+                const auto city = propString (entry, "city");
+                const auto maxClients = static_cast<int> (propNumber (entry, "maxClients", 0.0));
+                const auto pingMs = propNumber (entry, "pingMs", -1.0);
+                juce::String detail;
+                if (users >= 0)
+                    detail << users << (maxClients > 0 ? "/" + juce::String (maxClients) : juce::String())
+                           << " musicians";
+                if (city.isNotEmpty())
+                    detail << (detail.isNotEmpty() ? juce::String (juce::CharPointer_UTF8 ("  ·  ")) : juce::String())
+                           << city;
+                jamulusRooms.add (makeVarObject (
+                    { { "roomId", addr },
+                      // The address stays in roomId for joining but is never shown.
+                      { "displayName", name.isNotEmpty() ? name : juce::String ("Unnamed server") },
+                      { "kind", "jamulus" },
+                      { "mode", "jamulus" },
+                      { "pingMs", pingMs },
+                      { "detail", detail } }));
+                jamulusSignature += addr + "|" + juce::String (users) + "|"
+                                  + juce::String (juce::roundToInt (pingMs)) + ";";
+            }
+        }
+    }
+    if (jamulusDirectoryBox.isVisible() != jamulusButton.getToggleState())
+    {
+        jamulusDirectoryBox.setVisible (jamulusButton.getToggleState());
+        resized();
+    }
+    if (jamulusBrowsing != lastJamulusBrowsing
+        || jamulusSignature != lastJamulusSignature)
+    {
+        lastJamulusBrowsing = jamulusBrowsing;
+        lastJamulusSignature = jamulusSignature;
+        if (jamulusButton.getToggleState())
+        {
+            roomListModel->rooms = jamulusRooms;
             publicRoomList.updateContent();
         }
     }
@@ -2667,6 +2883,7 @@ void NativeRoomView::resized()
         place (hangoutButton, 70);
         place (sonobusButton, 70);
         place (ninjamButton, 64);
+        place (jamulusButton, 70);
         place (listedButton, 60, 16);
         place (joinButton, 64);
         if (settingsButton != nullptr)
@@ -2731,6 +2948,8 @@ void NativeRoomView::resized()
         // control sits on the heading row instead of a full-width button.
         heading (roomsHeading);
         refreshRoomsButton.setBounds (left.getRight() - 6 - 64, roomsHeading.getY() - 2, 64, 22);
+        if (jamulusDirectoryBox.isVisible())
+            row (jamulusDirectoryBox, 26);
         const int fixedBelow = 24 + 28 + 5 + 30 + 5 + 24 + 2 * 26 + 24 + 10 + 100;
         const int listH = juce::jmax (100, left.getBottom() - y - fixedBelow);
         publicRoomList.setBounds (left.getX() + 6, y, left.getWidth() - 12, listH);
