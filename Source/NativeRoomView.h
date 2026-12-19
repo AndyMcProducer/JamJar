@@ -4,6 +4,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -30,6 +31,9 @@ private:
     class VideoTile;
     class IntervalDeck;
     class RoomListModel;
+    class CogButton;
+    class AudioSettingsPanel;
+    class RoomLookAndFeel;
 
     void timerCallback() override;
     void applyState (const juce::var& state);
@@ -41,7 +45,9 @@ private:
                          const juce::String& kind,
                          const juce::String& mode);
     void sendChat();
-    void dispatchDeviceSelect();
+    void dispatchDeviceSelect (const char* changedControl = "device");
+    void setAudioSettingsVisible (bool shouldBeVisible);
+    void updateAudioDeviceRows();
 
     void loadProfile();
     void saveProfile();
@@ -56,6 +62,9 @@ private:
     VideoTile* localPreviewTile();
     void recordPeerMix (const juce::String& peerId, const juce::var& patch);
 
+    // Declared first so it is destroyed after every child that draws with it.
+    std::unique_ptr<RoomLookAndFeel> lookAndFeel;
+
     // --- top bar ---
     juce::TextEditor profileName;
     juce::ComboBox profileCountry;
@@ -67,6 +76,7 @@ private:
     juce::ToggleButton listedButton { "Public" };
     juce::TextButton joinButton { "Join" };
     juce::Label statusLabel;
+    std::unique_ptr<CogButton> settingsButton;
 
     // --- left rail ---
     juce::ListBox publicRoomList;
@@ -75,9 +85,16 @@ private:
     juce::ComboBox audioTypeBox;
     juce::ComboBox audioInputBox;
     juce::ComboBox audioOutputBox;
+    juce::ComboBox audioInputChannelsBox;
+    juce::ComboBox audioOutputChannelsBox;
+    std::unique_ptr<AudioSettingsPanel> audioSettingsPanel;
+    juce::Label roomsHeading;
+    juce::Label cameraHeading;
+    juce::Label sessionHeading;
     juce::ComboBox cameraBox;
     juce::TextButton cameraToggleButton { "Start camera" };
     juce::ToggleButton metronomeButton { "Metronome" };
+    juce::Slider metronomeVolume { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::ToggleButton monitorButton { "Monitor" };
 
     // --- centre ---
@@ -105,6 +122,8 @@ private:
     juce::String cameraCatalogSignature;
     juce::String fetchedDirectoryUrl;
     juce::StringArray cameraIds;
+    juce::StringArray audioInputChannelMasks;
+    juce::StringArray audioOutputChannelMasks;
     bool audioRunning = false;
     bool cameraRunning = false;
     bool audioTypeHasSeparateIO = true;

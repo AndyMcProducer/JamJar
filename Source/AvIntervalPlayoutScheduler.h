@@ -95,6 +95,13 @@ struct AvIntervalPlayoutSchedulerSettings
     // strict A/V waiting until the boundary.
     std::int64_t optionalVideoGraceMicros = 0;
 
+    // Interval rooms with per-peer clocks map remote takes directly onto the
+    // receiver's own future intervals (delayIntervals = 0). A local BPM/BPI
+    // change may then land on an interval that already holds a take recorded
+    // at the old tempo; when set, such takes are dropped (and counted) rather
+    // than refusing the tempo change.
+    bool dropQueuedDataCrossingTimingChange = false;
+
     // Limits apply across all peers.  `maxBufferedBytes` counts opaque
     // payload storage only; the unit cap also bounds map/string overhead.
     std::size_t maxPendingUnits = 128;
@@ -116,6 +123,7 @@ struct AvIntervalPlayoutDiagnostics
     std::uint64_t rejectedForPendingCapacity = 0;
     std::uint64_t rejectedForBufferedByteCapacity = 0;
     std::uint64_t rejectedForTimingRevision = 0;
+    std::uint64_t droppedForTimingChange = 0;
 };
 
 enum class AvPlayoutIssueKind : std::uint8_t

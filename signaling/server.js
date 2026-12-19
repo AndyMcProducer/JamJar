@@ -29,8 +29,11 @@ const MAX_BPI = 256;
 // the same policy so an otherwise-valid host revision never makes native
 // peers stop their media path mid-session.
 const MAX_INTERVAL_DURATION_MS = 12_000;
-const MIN_START_LEAD_MS = 5_000;
-const DEFAULT_START_LEAD_MS = 10_000;
+// A new interval room starts its first interval shortly after creation so
+// the creator's media worker has the authoritative clock before capture
+// begins. Clients show a count-in during this lead.
+const MIN_START_LEAD_MS = 2_000;
+const DEFAULT_START_LEAD_MS = 4_000;
 const MAX_INITIAL_START_AHEAD_MS = 10 * 60_000;
 const MIN_TIMING_CHANGE_LEAD_INTERVALS = 2;
 const MAX_TIMING_CHANGE_AHEAD_INTERVALS = 1_024;

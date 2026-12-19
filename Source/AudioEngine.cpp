@@ -604,7 +604,61 @@ std::uint64_t AudioEngine::RemotePlayoutRing::getDiscontinuityCount() const noex
     return discontinuityCount.load (std::memory_order_relaxed);
 }
 
-AudioEngine::AudioEngine() = default;
+AudioEngine::AudioEngine()
+{
+    const auto testTone = juce::SystemStats::getEnvironmentVariable ("JAMJAR_TEST_TONE", {});
+    captureTestToneEnabled = testTone.isNotEmpty() && testTone != "0";
+    if (captureTestToneEnabled)
+        for (auto& lane : captureTestToneScratch)
+            lane.assign (16384, 0.0f);
+}
+
+bool AudioEngine::renderCaptureTestTone (const int numSamples,
+                                         const std::uint64_t blockStartOutputSample) noexcept
+{
+    if (! captureTestToneEnabled || numSamples <= 0
+        || numSamples > static_cast<int> (captureTestToneScratch[0].size()))
+        return false;
+
+    for (auto& lane : captureTestToneScratch)
+        std::fill (lane.begin(), lane.begin() + numSamples, 0.0f);
+
+    const auto snapshot = readMetronomeSnapshot();
+    const auto deviceSampleRate = sampleRate.load (std::memory_order_relaxed);
+    if (! isValidMetronomePlan (snapshot.bpm, snapshot.beatsPerInterval, snapshot.roomEpochMicros)
+        || ! (deviceSampleRate > 0.0))
+        return true; // silence until an authoritative room clock exists
+
+    const auto microsPerSample = 1'000'000.0 / deviceSampleRate;
+    const auto intervalMicros = static_cast<double> (snapshot.beatsPerInterval) * 60'000'000.0 / snapshot.bpm;
+    const auto blockStartRoomMicros = static_cast<double> (snapshot.anchorRoomMicros)
+                                    + (static_cast<double> (blockStartOutputSample)
+                                       - static_cast<double> (snapshot.anchorOutputSample)) * microsPerSample;
+    const auto increment = static_cast<float> (metronomeTwoPi * 660.0 / deviceSampleRate);
+
+    for (int sample = 0; sample < numSamples; ++sample)
+    {
+        const auto relative = blockStartRoomMicros + sample * microsPerSample
+                            - static_cast<double> (snapshot.roomEpochMicros);
+        if (relative < 0.0)
+            continue;
+
+        const auto intervalId = static_cast<std::int64_t> (std::floor (relative / intervalMicros));
+        const auto intoInterval = relative - static_cast<double> (intervalId) * intervalMicros;
+        if (intoInterval >= 400'000.0) // 400 ms burst at the top of each interval
+            continue;
+
+        const auto level = 0.1f * static_cast<float> (1 + intervalId % 4);
+        const auto value = std::sin (captureTestTonePhase) * level;
+        captureTestTonePhase += increment;
+        if (captureTestTonePhase >= static_cast<float> (metronomeTwoPi))
+            captureTestTonePhase -= static_cast<float> (metronomeTwoPi);
+        captureTestToneScratch[0][static_cast<std::size_t> (sample)] = value;
+        captureTestToneScratch[1][static_cast<std::size_t> (sample)] = value;
+    }
+
+    return true;
+}
 
 AudioEngine::~AudioEngine()
 {
@@ -1325,9 +1379,14 @@ void AudioEngine::processAudioBlock (const float* const* inputChannelData,
         }
     }
 
-    captureRing.push (selectedInputs.data(), static_cast<int> (selectedInputs.size()), numSamples);
     const auto blockStartOutputSample = outputSampleSequence.fetch_add (
         static_cast<std::uint64_t> (juce::jmax (0, numSamples)), std::memory_order_release);
+    if (renderCaptureTestTone (numSamples, blockStartOutputSample))
+    {
+        selectedInputs[0] = captureTestToneScratch[0].data();
+        selectedInputs[1] = captureTestToneScratch[1].data();
+    }
+    captureRing.push (selectedInputs.data(), static_cast<int> (selectedInputs.size()), numSamples);
 
     auto inputMax = 0.0f;
     for (const auto* input : selectedInputs)

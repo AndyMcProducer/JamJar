@@ -327,10 +327,16 @@ AvPlayoutTimingChangeResult AvIntervalPlayoutScheduler::scheduleTimingChange (
     // queued source interval at/after the transition, in contrast, carries
     // old-revision metadata and must never be reinterpreted.
     std::vector<std::pair<UnitKey, std::int64_t>> rebasedBoundaries;
+    std::vector<UnitKey> droppedKeys;
     for (const auto& entry : pending_)
     {
         if (entry.first.intervalId >= change.effectiveFromInterval)
         {
+            if (settings_.dropQueuedDataCrossingTimingChange)
+            {
+                droppedKeys.push_back (entry.first);
+                continue;
+            }
             result.error = AvPlayoutSchedulerError::queuedDataCrossesTimingChange;
             return result;
         }
@@ -353,6 +359,15 @@ AvPlayoutTimingChangeResult AvIntervalPlayoutScheduler::scheduleTimingChange (
             return result;
         }
         rebasedBoundaries.emplace_back (entry.first, rebasedBoundary);
+    }
+
+    for (const auto& key : droppedKeys)
+    {
+        if (const auto iterator = pending_.find (key); iterator != pending_.end())
+        {
+            erasePending (iterator);
+            ++diagnostics_.droppedForTimingChange;
+        }
     }
 
     clocks_.push_back (change.clock);

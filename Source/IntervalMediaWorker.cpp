@@ -235,6 +235,8 @@ void IntervalMediaWorker::stop()
     receivePipeline.reset();
     clocks.clear();
     pendingTiming.clear();
+    peerTakeTargets.clear();
+    lastPeerTakeTarget.clear();
     pendingAudioOutbound.clear();
     pendingVideoOutbound.clear();
     outboundAudioQueue.clear();
@@ -468,6 +470,8 @@ bool IntervalMediaWorker::initialisePipelines (std::string* reason)
     clocks.clear();
     clocks.push_back (settings.initialClock);
     pendingTiming.clear();
+    peerTakeTargets.clear();
+    lastPeerTakeTarget.clear();
     activeClock = settings.initialClock;
 
     playout::AvIntervalPlayoutSchedulerSettings schedulerSettings;
@@ -475,6 +479,7 @@ bool IntervalMediaWorker::initialisePipelines (std::string* reason)
     schedulerSettings.delayIntervals = settings.playoutDelayIntervals;
     schedulerSettings.requirements = settings.playoutRequirements;
     schedulerSettings.optionalVideoGraceMicros = settings.optionalVideoGraceMicros;
+    schedulerSettings.dropQueuedDataCrossingTimingChange = settings.perPeerIntervalClocks;
     if (const auto schedulerError = playoutScheduler.configure (schedulerSettings);
         schedulerError != playout::AvPlayoutSchedulerError::none)
     {
@@ -789,6 +794,13 @@ void IntervalMediaWorker::drainCapturedAudio (const std::int64_t nowRoomMicros)
         if (drained.discontinuityBefore && lastCaptureEndRoomMicros > 0
             && captureStart > lastCaptureEndRoomMicros && audioEncoder.isConfigured())
         {
+            // A dropout may skip across a queued BPM/BPI boundary. Finish the
+            // old revision at that boundary first; filling the gap on the old
+            // clock would run its encoder past the point where the new
+            // revision must begin.
+            if (! transitionThroughPendingTiming (captureStart))
+                return;
+
             const auto gapResult = audioEncoder.advanceTo (captureStart, pendingAudioOutbound);
             if (! gapResult)
             {
@@ -999,12 +1011,44 @@ void IntervalMediaWorker::processInboundWire (InboundWire&& inbound,
     const auto hasManifest = transport::deserializeManifest (inbound.wire, manifest);
     if (hasManifest)
     {
-        const auto* clock = clockForRevision (manifest.av.intervalId, manifest.av.timingRevision);
         std::string timingReason;
-        if (clock == nullptr
-            || ! transport::validateManifestAgainstRoomClock (
-                manifest, *clock, kMaximumNativeIntervalDurationMicros,
-                kMaximumNativeVideoPresentationFrames, &timingReason))
+        bool timingValid = false;
+        if (settings.perPeerIntervalClocks)
+        {
+            // The sender's epoch and interval numbering are its own; only the
+            // revision's shared BPM/BPI must agree with ours.
+            const auto* revisionClock = clockForTimingRevision (manifest.av.timingRevision);
+            timingValid = revisionClock != nullptr
+                && transport::validateManifestAgainstPeerTiming (
+                    manifest, revisionClock->bpm, revisionClock->beatsPerInterval,
+                    kMaximumNativeIntervalDurationMicros,
+                    kMaximumNativeVideoPresentationFrames, &timingReason);
+        }
+        else
+        {
+            const auto* clock = clockForRevision (manifest.av.intervalId, manifest.av.timingRevision);
+            timingValid = clock != nullptr
+                && transport::validateManifestAgainstRoomClock (
+                    manifest, *clock, kMaximumNativeIntervalDurationMicros,
+                    kMaximumNativeVideoPresentationFrames, &timingReason);
+        }
+
+        std::uint64_t playoutIntervalId = manifest.av.intervalId;
+        if (timingValid && settings.perPeerIntervalClocks
+            && ! localTargetForPeerTake (inbound.peerId, manifest.av.intervalId,
+                                         manifest.av.timingRevision, nowRoomMicros,
+                                         true, playoutIntervalId))
+        {
+            // The take was recorded at a tempo that no longer matches the
+            // local interval it would land in (a BPM/BPI change is crossing).
+            // Skip it quietly: the next take at the new tempo will play.
+            ++rejectedInboundPackets;
+            if (settings.callbacks.onDiagnostic)
+                settings.callbacks.onDiagnostic ("Skipped a peer take that crosses a local BPM/BPI change.");
+            return;
+        }
+
+        if (! timingValid)
         {
             ++rejectedInboundPackets;
             reportError (IntervalMediaWorkerError::receiveRejected,
@@ -1014,7 +1058,11 @@ void IntervalMediaWorker::processInboundWire (InboundWire&& inbound,
             return;
         }
 
-        deadline = monotonicDeadlineForManifest (manifest, nowRoomMicros, nowMonotonicMicros);
+        {
+            auto playoutManifest = manifest;
+            playoutManifest.av.intervalId = playoutIntervalId;
+            deadline = monotonicDeadlineForManifest (playoutManifest, nowRoomMicros, nowMonotonicMicros);
+        }
         if (receivePipeline == nullptr)
             return;
         auto result = receivePipeline->submitWire (inbound.peerId, inbound.wire,
@@ -1034,7 +1082,7 @@ void IntervalMediaWorker::processInboundWire (InboundWire&& inbound,
                 ? playout::AvPlayoutStream::audio
                 : playout::AvPlayoutStream::video;
             const auto expectation = playoutScheduler.expectStream (inbound.peerId,
-                                                                      manifest.av.intervalId,
+                                                                      playoutIntervalId,
                                                                       manifest.av.timingRevision,
                                                                       expectedStream,
                                                                       nowRoomMicros);
@@ -1096,6 +1144,11 @@ void IntervalMediaWorker::submitReceivedAudio (receive::ReceivedAudioInterval&& 
     playout::OpaqueAvIntervalSegment segment;
     segment.peerId = audio.peerId;
     segment.metadata = audio.metadata;
+    if (settings.perPeerIntervalClocks && ! restampPeerTake (segment.peerId, segment.metadata, nowRoomMicros))
+    {
+        ++rejectedInboundPackets;
+        return;
+    }
     segment.stream = playout::AvPlayoutStream::audio;
     segment.payload.resize (byteCount);
     if (byteCount != 0)
@@ -1128,6 +1181,11 @@ void IntervalMediaWorker::submitReceivedVideo (receive::ReceivedVideoInterval&& 
     playout::OpaqueAvIntervalSegment segment;
     segment.peerId = video.peerId;
     segment.metadata = video.metadata;
+    if (settings.perPeerIntervalClocks && ! restampPeerTake (segment.peerId, segment.metadata, nowRoomMicros))
+    {
+        ++rejectedInboundPackets;
+        return;
+    }
     segment.stream = playout::AvPlayoutStream::video;
     segment.codec = video.codec;
     segment.payload = std::move (video.encodedPayload);
@@ -1516,6 +1574,100 @@ std::int64_t IntervalMediaWorker::monotonicDeadlineForManifest (
     return nowMonotonicMicros > std::numeric_limits<std::int64_t>::max() - delta
         ? std::numeric_limits<std::int64_t>::max()
         : nowMonotonicMicros + delta;
+}
+
+const RoomIntervalClock* IntervalMediaWorker::clockForTimingRevision (
+    const std::uint64_t revision) const noexcept
+{
+    for (const auto& clock : clocks)
+        if (clock.revision == revision)
+            return &clock;
+    return nullptr;
+}
+
+std::uint64_t IntervalMediaWorker::localIntervalAtMicros (const std::int64_t roomMicros) const noexcept
+{
+    const RoomIntervalClock* owner = clocks.empty() ? &activeClock : &clocks.front();
+    for (const auto& clock : clocks)
+        if (clock.roomEpochMicros <= roomMicros)
+            owner = &clock;
+    return owner->intervalIdAtMicros (roomMicros);
+}
+
+bool IntervalMediaWorker::localTargetForPeerTake (const std::string& peerId,
+                                                  const std::uint64_t senderIntervalId,
+                                                  const std::uint64_t timingRevision,
+                                                  const std::int64_t nowRoomMicros,
+                                                  const bool assign,
+                                                  std::uint64_t& localIntervalId)
+{
+    const PeerTakeKey key { peerId, senderIntervalId, timingRevision };
+    if (const auto existing = peerTakeTargets.find (key); existing != peerTakeTargets.end())
+    {
+        localIntervalId = existing->second;
+        return true;
+    }
+
+    if (! assign || clocks.empty())
+        return false;
+
+    // The take plays in the first local interval that starts after it can be
+    // fully received and handed to the output FIFO. During the count-in the
+    // first local interval itself is a candidate.
+    const auto earliest = nowRoomMicros + settings.playoutPreparationLookaheadMicros
+                        + settings.peerTakeArrivalMarginMicros;
+    auto candidate = nowRoomMicros < clocks.front().roomEpochMicros
+        ? clocks.front().firstIntervalId
+        : localIntervalAtMicros (nowRoomMicros) + 1u;
+    for (int guard = 0; guard < 64; ++guard, ++candidate)
+    {
+        const auto* clock = clockForInterval (candidate);
+        if (clock != nullptr && clock->intervalStartMicros (candidate) >= earliest)
+            break;
+    }
+
+    // Never stack two takes from one peer onto a single local interval.
+    if (const auto last = lastPeerTakeTarget.find (peerId);
+        last != lastPeerTakeTarget.end() && candidate <= last->second)
+        candidate = last->second + 1u;
+
+    const auto* targetClock = clockForInterval (candidate);
+    if (targetClock == nullptr || targetClock->revision != timingRevision)
+        return false;
+
+    // Forget mappings whose local interval has already played.
+    const auto current = localIntervalAtMicros (nowRoomMicros);
+    for (auto iterator = peerTakeTargets.begin(); iterator != peerTakeTargets.end();)
+        iterator = iterator->second + 4u < current ? peerTakeTargets.erase (iterator) : std::next (iterator);
+
+    peerTakeTargets.emplace (key, candidate);
+    lastPeerTakeTarget[peerId] = candidate;
+    localIntervalId = candidate;
+    return true;
+}
+
+bool IntervalMediaWorker::restampPeerTake (const std::string& peerId,
+                                           AvIntervalMetadata& metadata,
+                                           const std::int64_t nowRoomMicros)
+{
+    std::uint64_t localIntervalId = 0;
+    if (! localTargetForPeerTake (peerId, metadata.intervalId, metadata.timingRevision,
+                                  nowRoomMicros, false, localIntervalId))
+        return false;
+
+    const auto* clock = clockForInterval (localIntervalId);
+    if (clock == nullptr || clock->revision != metadata.timingRevision)
+        return false;
+
+    const auto localStart = clock->intervalStartMicros (localIntervalId);
+    const auto shift = localStart - metadata.intervalStartRoomMicros;
+    metadata.intervalId = localIntervalId;
+    metadata.roomEpochMicros = clock->roomEpochMicros;
+    metadata.intervalStartRoomMicros = localStart;
+    metadata.audioCaptureStartRoomPtsMicros += shift;
+    metadata.videoCaptureStartRoomPtsMicros += shift;
+    metadata.videoCaptureEndRoomPtsMicros += shift;
+    return true;
 }
 
 std::int64_t IntervalMediaWorker::samplesToMicros (const std::uint64_t samples) noexcept

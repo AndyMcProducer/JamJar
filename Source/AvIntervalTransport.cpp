@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <utility>
@@ -380,6 +381,36 @@ bool validateManifestAgainstRoomClock (const IntervalStreamManifest& manifest,
     }
 
     return true;
+}
+
+bool validateManifestAgainstPeerTiming (const IntervalStreamManifest& manifest,
+                                        const double bpm,
+                                        const std::uint32_t beatsPerInterval,
+                                        const std::int64_t maximumIntervalDurationMicros,
+                                        const std::uint32_t maximumVideoFrames,
+                                        std::string* reason)
+{
+    RoomIntervalClock senderClock;
+    senderClock.bpm = bpm;
+    senderClock.beatsPerInterval = beatsPerInterval;
+    senderClock.revision = manifest.av.timingRevision;
+    senderClock.roomEpochMicros = manifest.av.roomEpochMicros;
+    if (! senderClock.isValid())
+        return fail (reason, "The manifest's sender timeline or the shared BPM/BPI is invalid.");
+
+    const auto durationMicros = senderClock.intervalDurationSeconds() * 1'000'000.0;
+    const auto offsetMicros = manifest.av.intervalStartRoomMicros - manifest.av.roomEpochMicros;
+    if (! std::isfinite (durationMicros) || durationMicros <= 0.0 || offsetMicros < 0)
+        return fail (reason, "The manifest interval boundary precedes its sender's epoch.");
+
+    const auto steps = std::llround (static_cast<double> (offsetMicros) / durationMicros);
+    if (steps < 0 || static_cast<std::uint64_t> (steps) > manifest.av.intervalId)
+        return fail (reason, "The manifest interval ID is inconsistent with its sender's epoch.");
+
+    senderClock.firstIntervalId = manifest.av.intervalId - static_cast<std::uint64_t> (steps);
+    return validateManifestAgainstRoomClock (manifest, senderClock,
+                                             maximumIntervalDurationMicros,
+                                             maximumVideoFrames, reason);
 }
 
 bool serializeManifest (const IntervalStreamManifest& manifest,

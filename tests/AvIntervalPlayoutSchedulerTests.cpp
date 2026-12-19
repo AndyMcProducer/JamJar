@@ -380,6 +380,37 @@ int main()
                  "pending-unit and payload-byte limits bound scheduler memory"))
         return 1;
 
+    // Per-peer clocks (delay 0): a take mapped onto local interval 3 was
+    // recorded at the old tempo. A local tempo change at 3 is refused by
+    // default, but drops the take when dropQueuedDataCrossingTimingChange is on.
+    auto direct = makeSettings();
+    direct.delayIntervals = 0;
+    AvIntervalPlayoutScheduler strictDirect;
+    if (! expect (strictDirect.configure (direct) == AvPlayoutSchedulerError::none
+                 && strictDirect.submit (makeSegment ("local-peer", initialClock, 3,
+                                                       AvPlayoutStream::audio, { 1 }),
+                                         1'000'000)
+                 && strictDirect.scheduleTimingChange (change, 1'000'000).error
+                        == AvPlayoutSchedulerError::queuedDataCrossesTimingChange,
+                 "a tempo change across a queued take is refused by default"))
+        return 1;
+
+    direct.dropQueuedDataCrossingTimingChange = true;
+    AvIntervalPlayoutScheduler droppingDirect;
+    if (! expect (droppingDirect.configure (direct) == AvPlayoutSchedulerError::none
+                 && droppingDirect.submit (makeSegment ("local-peer", initialClock, 3,
+                                                         AvPlayoutStream::audio, { 1 }),
+                                           1'000'000)
+                 && droppingDirect.submit (makeSegment ("local-peer", initialClock, 2,
+                                                         AvPlayoutStream::audio, { 2 }),
+                                           1'000'000)
+                 && droppingDirect.scheduleTimingChange (change, 1'000'000).accepted()
+                 && droppingDirect.pendingUnits() == 1
+                 && droppingDirect.bufferedBytes() == 1
+                 && droppingDirect.getDiagnostics().droppedForTimingChange == 1,
+                 "a local tempo change drops only the take that crosses it"))
+        return 1;
+
     std::cout << "AvIntervalPlayoutScheduler tests passed\n";
     return 0;
 }

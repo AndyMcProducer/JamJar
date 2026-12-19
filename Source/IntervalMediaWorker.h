@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <memory>
 #include <optional>
@@ -158,6 +159,16 @@ struct IntervalMediaWorkerSettings
     std::size_t maxOutboundPacketsPerIteration = 4;
 
     std::uint64_t playoutDelayIntervals = 2;
+    // NINJAM-style interval rooms: each peer runs its own interval timeline
+    // (own epoch, own beat 1) and shares only BPM/BPI. Inbound takes are then
+    // validated against the shared BPM/BPI of their revision rather than this
+    // worker's clock, and each completed take is re-stamped onto the first of
+    // this worker's own future intervals that leaves time to prepare it.
+    // playoutDelayIntervals must be 0 in this mode: the mapping is the delay.
+    bool perPeerIntervalClocks = false;
+    // Extra slack, on top of the preparation lookahead, between a take's
+    // manifest arriving and the local boundary it is mapped to.
+    std::int64_t peerTakeArrivalMarginMicros = 750'000;
     // Native FIFO pre-roll horizon. Complete A/V pairs are handed to output
     // consumers this many room-clock microseconds before their N+delay
     // boundary. Keep it below the native FIFO duration; four seconds leaves
@@ -332,6 +343,20 @@ private:
         std::int64_t nowRoomMicros,
         std::int64_t nowMonotonicMicros) const noexcept;
     [[nodiscard]] static std::int64_t samplesToMicros (std::uint64_t samples) noexcept;
+    [[nodiscard]] const RoomIntervalClock* clockForTimingRevision (
+        std::uint64_t revision) const noexcept;
+    [[nodiscard]] std::uint64_t localIntervalAtMicros (std::int64_t roomMicros) const noexcept;
+    // Per-peer clock mode: the local interval a peer's take plays in. Assigns
+    // one on first sight (audio and video manifests share it); false drops it.
+    [[nodiscard]] bool localTargetForPeerTake (const std::string& peerId,
+                                               std::uint64_t senderIntervalId,
+                                               std::uint64_t timingRevision,
+                                               std::int64_t nowRoomMicros,
+                                               bool assign,
+                                               std::uint64_t& localIntervalId);
+    [[nodiscard]] bool restampPeerTake (const std::string& peerId,
+                                        AvIntervalMetadata& metadata,
+                                        std::int64_t nowRoomMicros);
 
     IntervalMediaWorkerSettings settings;
     AudioIntervalEncodePipeline audioEncoder;
@@ -341,6 +366,22 @@ private:
     std::vector<RoomIntervalClock> clocks;
     std::vector<ScheduledRoomTimingChange> pendingTiming;
     RoomIntervalClock activeClock;
+    struct PeerTakeKey
+    {
+        std::string peerId;
+        std::uint64_t senderIntervalId = 0;
+        std::uint64_t timingRevision = 0;
+        [[nodiscard]] bool operator< (const PeerTakeKey& other) const noexcept
+        {
+            if (peerId != other.peerId)
+                return peerId < other.peerId;
+            if (senderIntervalId != other.senderIntervalId)
+                return senderIntervalId < other.senderIntervalId;
+            return timingRevision < other.timingRevision;
+        }
+    };
+    std::map<PeerTakeKey, std::uint64_t> peerTakeTargets;
+    std::map<std::string, std::uint64_t> lastPeerTakeTarget;
 
     // All members below this line are only accessed by workerLoop(), except
     // the producer queues guarded by queueMutex and the atomics/status text.

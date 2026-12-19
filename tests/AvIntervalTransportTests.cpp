@@ -294,6 +294,50 @@ int main()
                  "a video frame count beyond its duration/frame-rate bound is rejected"))
         return 1;
 
+    // Per-peer clocks: a sender with its own (unrelated) epoch is accepted on
+    // the shared BPM/BPI alone, while a wrong tempo or length is still caught.
+    auto senderClock = roomClock;
+    senderClock.roomEpochMicros += 3'217'000;
+    senderClock.firstIntervalId = 0;
+    const auto senderAudioMetadata = makeClockBoundMetadata (senderClock, 5, false);
+    IntervalStreamManifest senderAudio;
+    if (! expect (makeIntervalStreamManifest (senderAudioMetadata, StreamKind::audio,
+                                              CodecKind::opus, 1'024, 1'024, senderAudio, &reason)
+                 && ! validateManifestAgainstRoomClock (senderAudio, roomClock, 12'000'000, 240)
+                 && validateManifestAgainstPeerTiming (senderAudio, roomClock.bpm,
+                                                       roomClock.beatsPerInterval,
+                                                       12'000'000, 240, &reason),
+                 "a take on the sender's own interval timeline is accepted by shared BPM/BPI"))
+    {
+        std::cerr << reason << '\n';
+        return 1;
+    }
+
+    if (! expect (! validateManifestAgainstPeerTiming (senderAudio, roomClock.bpm + 1.0,
+                                                         roomClock.beatsPerInterval, 12'000'000, 240),
+                 "a take recorded at another BPM is rejected"))
+        return 1;
+
+    auto senderShortTake = senderAudio;
+    --senderShortTake.av.audioSampleCount;
+    if (! expect (! validateManifestAgainstPeerTiming (senderShortTake, roomClock.bpm,
+                                                         roomClock.beatsPerInterval, 12'000'000, 240),
+                 "a sender take one sample short is rejected"))
+        return 1;
+
+    const auto senderVideoMetadata = makeClockBoundMetadata (senderClock, 5, true);
+    IntervalStreamManifest senderVideo;
+    if (! expect (makeIntervalStreamManifest (senderVideoMetadata, StreamKind::video,
+                                              CodecKind::h264, 1'024, 1'024, senderVideo, &reason)
+                 && validateManifestAgainstPeerTiming (senderVideo, roomClock.bpm,
+                                                       roomClock.beatsPerInterval,
+                                                       12'000'000, 240, &reason),
+                 "a sender video take on its own timeline is accepted"))
+    {
+        std::cerr << reason << '\n';
+        return 1;
+    }
+
     std::cout << "AvIntervalTransport tests passed\n";
     return 0;
 }

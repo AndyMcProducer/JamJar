@@ -129,6 +129,19 @@ enum class OutboundPriority : std::uint8_t
     std::uint32_t maximumVideoFrames,
     std::string* reason = nullptr);
 
+// Interval rooms run NINJAM-style: every peer keeps its own interval
+// timeline (its own epoch and interval numbering) and only BPM/BPI and the
+// timing revision are shared. This reconstructs the *sender's* clock from the
+// manifest's own epoch/boundary plus the shared BPM/BPI, then applies the same
+// exact 48 kHz checks as validateManifestAgainstRoomClock().
+[[nodiscard]] bool validateManifestAgainstPeerTiming (
+    const IntervalStreamManifest& manifest,
+    double bpm,
+    std::uint32_t beatsPerInterval,
+    std::int64_t maximumIntervalDurationMicros,
+    std::uint32_t maximumVideoFrames,
+    std::string* reason = nullptr);
+
 // All integer fields are written little-endian, independently of CPU
 // endianness. The manifest has its own CRC-32 trailer.
 [[nodiscard]] bool serializeManifest (const IntervalStreamManifest& manifest,

@@ -235,6 +235,11 @@ private:
     bool applyTimingMessage (const juce::DynamicObject& message,
                              bool includesPendingTiming);
     std::optional<RoomIntervalClock> parseRoomClock (const juce::DynamicObject& timing) const;
+    void scheduleLocalTimingChange (const RoomIntervalClock& serverClock);
+    // Joining an interval room counts in this long before the client's own
+    // beat 1. Tempo changes need at least this lead before a local boundary.
+    static constexpr std::int64_t kLocalIntervalCountInMicros = 3'000'000;
+    static constexpr std::int64_t kMinimumLocalTimingLeadMicros = 1'500'000;
     void publishNativeGpuPreview (video::MediaFoundationNv12PreviewFrame&& preview);
     void clearNativeGpuPreview();
 
@@ -383,7 +388,21 @@ private:
         float peak = 0.0f;
         std::uint64_t releasedIntervals = 0;
         std::uint64_t lastIntervalId = 0;
+
+        // Post-fader level envelope for each queued take, one peak per
+        // kPeerMeterWindowFrames, keyed to the room time the take starts
+        // playing. getState() reads the window that is audible "now", so the
+        // strip meter moves with what the listener actually hears.
+        struct Envelope
+        {
+            std::int64_t boundaryRoomMicros = 0;
+            std::int64_t durationMicros = 0;
+            std::vector<float> peaks;
+        };
+        std::deque<Envelope> envelopes;
     };
+    static constexpr std::size_t kPeerMeterWindowFrames = 480; // 10 ms at 48 kHz
+    static float playbackLevelAt (const RemotePeerIntervalMeter& meter, std::int64_t roomMicros) noexcept;
     mutable std::mutex remotePeerIntervalMetersMutex;
     std::unordered_map<std::string, RemotePeerIntervalMeter> remotePeerIntervalMeters;
     // Per-peer live-mix state driven by room.peerMix. Both playout paths

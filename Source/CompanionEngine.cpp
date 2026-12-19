@@ -830,6 +830,8 @@ juce::var CompanionEngine::getState()
         const auto meter = peerIntervalMeters.find (peer.id.toStdString());
         peerObject.setProperty ("intervalPeak", meter != peerIntervalMeters.end()
                                                      ? meter->second.peak : 0.0f);
+        peerObject.setProperty ("level", meter != peerIntervalMeters.end()
+                                              ? playbackLevelAt (meter->second, roomNowMicros()) : 0.0f);
         peerObject.setProperty ("releasedAudioIntervals",
                                 static_cast<juce::int64> (meter != peerIntervalMeters.end()
                                                                ? meter->second.releasedIntervals : 0));
@@ -838,6 +840,7 @@ juce::var CompanionEngine::getState()
                                                                ? meter->second.lastIntervalId : 0));
 #else
         peerObject.setProperty ("intervalPeak", 0.0f);
+        peerObject.setProperty ("level", 0.0f);
         peerObject.setProperty ("releasedAudioIntervals", 0);
         peerObject.setProperty ("lastReleasedInterval", 0);
 #endif
@@ -1290,8 +1293,11 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 
     // An initial timing proposal matters only if this creates the room. The
     // server ignores it when joining an existing room and responds with that
-    // room's authoritative BPM/BPI/epoch instead.
-    const auto startEpochMs = wallClockNowMilliseconds() + 10'000;
+    // room's authoritative BPM/BPI/epoch instead. Six seconds clears every
+    // deployed server's minimum lead (older servers require five); a room at
+    // the default 120/16 sends no proposal and takes the server's own,
+    // shorter default start lead.
+    const auto startEpochMs = wallClockNowMilliseconds() + 6'000;
     RoomIntervalClock proposedClock;
     proposedClock.roomEpochMicros = startEpochMs * 1'000;
     proposedClock.bpm = roomClock.isValid() ? roomClock.bpm : 120.0;
@@ -1313,7 +1319,10 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
     }
     config.roomMode = requestedRoomMode;
     config.roomKind = requestedKind.toStdString();
-    if (requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval)
+    const auto usesServerDefaultTiming = proposedClock.bpm == 120.0
+                                      && proposedClock.beatsPerInterval == 16;
+    if (requestedRoomMode == network::NativeSignalingTransport::RoomMode::interval
+        && ! usesServerDefaultTiming)
     {
         config.initialTiming = network::NativeSignalingTransport::InitialTiming {
             proposedClock.bpm,
@@ -1475,20 +1484,11 @@ juce::var CompanionEngine::handleRoomScheduleTempo (const juce::var& payload)
     const auto transportStatus = transport.getStatus();
     if (transportStatus.joined)
     {
-        // The signalling server is the only authority that can approve a
-        // BPM/BPI revision. Ignore a UI's too-soon suggestion and let the
-        // server choose its guaranteed-safe (at least two intervals ahead)
-        // boundary instead.
-        std::optional<std::uint64_t> requestedBoundary;
-        const auto rawBoundary = numberProperty (payload, "applyAtInterval", -1.0);
-        if (std::isfinite (rawBoundary) && rawBoundary >= 0.0
-            && std::floor (rawBoundary) == rawBoundary
-            && rawBoundary <= static_cast<double> (std::numeric_limits<std::int64_t>::max()))
-        {
-            const auto boundary = static_cast<std::uint64_t> (rawBoundary);
-            if (boundary >= currentIntervalId() + 2)
-                requestedBoundary = boundary;
-        }
+        // The signalling server approves the BPM/BPI revision. Interval
+        // numbers are per client now, so a UI's local "apply at interval"
+        // means nothing to the server: every client switches at its own next
+        // boundary once the revision arrives.
+        const std::optional<std::uint64_t> requestedBoundary;
 
         std::string reason;
         if (! transport.scheduleTiming (bpm, bpi, requestedBoundary, &reason))
@@ -1619,6 +1619,31 @@ std::unordered_map<std::string, float> CompanionEngine::peerMixGains() const
     }
     return gains;
 }
+
+#if NINJAM_HAS_OPUS_CODEC
+float CompanionEngine::playbackLevelAt (const RemotePeerIntervalMeter& meter,
+                                        const std::int64_t roomMicros) noexcept
+{
+    for (const auto& envelope : meter.envelopes)
+    {
+        const auto offset = roomMicros - envelope.boundaryRoomMicros;
+        if (offset < 0 || offset >= envelope.durationMicros || envelope.peaks.empty())
+            continue;
+
+        // The UI polls at ~20 Hz; report the loudest of the last ~50 ms so
+        // short transients between polls still register on the meter.
+        const auto index = static_cast<std::size_t> (
+            offset * static_cast<std::int64_t> (kIntervalAudioSampleRate)
+            / 1'000'000 / static_cast<std::int64_t> (kPeerMeterWindowFrames));
+        auto level = 0.0f;
+        for (std::size_t back = 0; back < 5 && back <= index; ++back)
+            if (index - back < envelope.peaks.size())
+                level = juce::jmax (level, envelope.peaks[index - back]);
+        return level;
+    }
+    return 0.0f;
+}
+#endif
 
 juce::var CompanionEngine::handlePeerMix (const juce::var& payload)
 {
@@ -2371,31 +2396,50 @@ bool CompanionEngine::applyTimingMessage (const juce::DynamicObject& message,
         return false;
     }
 
-    // Signalling is ordered, but retaining the newest revision also makes a
-    // delayed room-state reply harmless after a timing-applied notification.
-    if (! roomClock.isValid() || parsedCurrent->revision >= roomClock.revision)
-        roomClock = *parsedCurrent;
+    // NINJAM-style interval rooms: the server shares BPM/BPI (and their
+    // revision) only. Every client runs its own interval timeline, so a
+    // joining musician counts in and starts on their own beat 1 instead of
+    // dropping into the middle of somebody else's interval. Peers' takes are
+    // re-stamped onto our own future intervals by the media worker.
+    if (! hasAuthoritativeRoomClock)
+    {
+        auto local = *parsedCurrent;
+        local.firstIntervalId = 0;
+        local.roomEpochMicros = roomNowMicros() + kLocalIntervalCountInMicros;
+        roomClock = local;
+        pendingTimingChange.reset();
+    }
+    else if (parsedCurrent->revision > roomClock.revision
+             && (! pendingTimingChange.has_value()
+                 || pendingTimingChange->clock.revision < parsedCurrent->revision))
+    {
+        // Missed the scheduled notice: move to the new tempo at our own next
+        // boundary.
+        scheduleLocalTimingChange (*parsedCurrent);
+    }
 
     if (! includesPendingTiming)
         return true;
 
+    // No server-side pending revision does not cancel a local one: the server
+    // may already have applied it while our own boundary is still ahead.
     const auto pendingValue = message.getProperty ("pendingTiming");
     if (pendingValue.isVoid() || pendingValue.isUndefined())
-    {
-        pendingTimingChange.reset();
         return true;
-    }
 
     const auto* pendingObject = pendingValue.getDynamicObject();
     const auto parsedPending = pendingObject != nullptr ? parseRoomClock (*pendingObject)
                                                         : std::optional<RoomIntervalClock> {};
-    if (! parsedPending.has_value()
-        || parsedPending->firstIntervalId <= currentIntervalId()
-        || parsedPending->revision <= roomClock.revision)
+    if (! parsedPending.has_value())
     {
         lastNetworkError = "The signalling service sent an invalid pending timing revision.";
         return false;
     }
+
+    if (parsedPending->revision <= roomClock.revision
+        || (pendingTimingChange.has_value()
+            && parsedPending->revision <= pendingTimingChange->clock.revision))
+        return true;
 
     if (! isNativeIntervalDurationSupported (*parsedPending))
     {
@@ -2407,11 +2451,25 @@ bool CompanionEngine::applyTimingMessage (const juce::DynamicObject& message,
         return false;
     }
 
-    pendingTimingChange = ScheduledRoomTimingChange {
-        *parsedPending,
-        parsedPending->firstIntervalId,
-    };
+    scheduleLocalTimingChange (*parsedPending);
     return true;
+}
+
+void CompanionEngine::scheduleLocalTimingChange (const RoomIntervalClock& serverClock)
+{
+    // Apply at this client's own next boundary, or the one after when the
+    // next is too close for the media/camera workers to reconfigure.
+    const auto now = roomNowMicros();
+    auto effective = currentIntervalId() + 1u;
+    if (roomClock.intervalStartMicros (effective) - now < kMinimumLocalTimingLeadMicros)
+        ++effective;
+    if (pendingTimingChange.has_value())
+        effective = std::max (effective, pendingTimingChange->effectiveFromInterval + 1u);
+
+    auto next = serverClock;
+    next.firstIntervalId = effective;
+    next.roomEpochMicros = roomClock.intervalStartMicros (effective);
+    pendingTimingChange = ScheduledRoomTimingChange { next, effective };
 }
 
 bool CompanionEngine::applyRoomSnapshot (const juce::DynamicObject& room)
@@ -2657,10 +2715,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
 #if NINJAM_HAS_OPUS_CODEC
             if (! ensureJoinedRoomMedia())
                 return;
+            schedulePendingMediaTiming();
 #endif
 
             lastNetworkError.clear();
-            lastNetworkDetail = "Server-authoritative room clock received.";
+            lastNetworkDetail = "Room BPM/BPI received; this client's interval clock is running.";
             return;
         }
 
@@ -2691,7 +2750,11 @@ void CompanionEngine::handleTransportEvent (const network::NativeSignalingTransp
             if (! applyTimingMessage (*message, false))
                 return;
 
-            pendingTimingChange.reset();
+            // The server's boundary is not ours: the local revision (if any)
+            // stays queued until this client's own boundary.
+#if NINJAM_HAS_OPUS_CODEC
+            schedulePendingMediaTiming();
+#endif
 #if NINJAM_HAS_OPUS_CODEC
             // The matching schedule event normally arrives first. Do not
             // trust merely having queued that command: the worker validates
@@ -3152,7 +3215,10 @@ bool CompanionEngine::startMediaWorker()
     settings.enableVideoCapture = cameraCaptureEnabled;
     settings.playoutRequirements.requireAudio = true;
     settings.playoutRequirements.requireVideo = false;
-    settings.playoutDelayIntervals = 2;
+    // Per-peer clocks: each take is mapped onto our own next interval that
+    // leaves time to prepare it, so there is no fixed N+2 delay.
+    settings.perPeerIntervalClocks = true;
+    settings.playoutDelayIntervals = 0;
     settings.playoutPreparationLookaheadMicros = 4'000'000;
     settings.roomNowMicros = [this] { return roomNowMicros(); };
     settings.monotonicNowMicros = [] { return monotonicNowMicros(); };
@@ -3808,6 +3874,7 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
     {
         std::string peerId;
         float peak = 0.0f;
+        RemotePeerIntervalMeter::Envelope envelope;
     };
     std::vector<IntervalPeak> sourcePeaks;
     sourcePeaks.reserve (plan.sources.size());
@@ -3819,6 +3886,11 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
         const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
         const auto effectiveGain = gain * sourceGain;
         auto peak = 0.0f;
+        RemotePeerIntervalMeter::Envelope envelope;
+        envelope.boundaryRoomMicros = plan.playoutBoundaryRoomMicros;
+        envelope.durationMicros = static_cast<std::int64_t> (frames) * 1'000'000
+                                / static_cast<std::int64_t> (kIntervalAudioSampleRate);
+        envelope.peaks.assign ((frames + kPeerMeterWindowFrames - 1) / kPeerMeterWindowFrames, 0.0f);
         for (std::size_t frame = 0; frame < frames; ++frame)
         {
             const auto sourceOffset = frame * source.channels;
@@ -3829,8 +3901,10 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
             peak = juce::jmax (peak, std::abs (rightSample));
             left[frame] += leftSample * effectiveGain;
             right[frame] += rightSample * effectiveGain;
+            auto& window = envelope.peaks[frame / kPeerMeterWindowFrames];
+            window = juce::jmax (window, juce::jmax (std::abs (leftSample), std::abs (rightSample)) * sourceGain);
         }
-        sourcePeaks.push_back ({ source.peerId, peak });
+        sourcePeaks.push_back ({ source.peerId, peak, std::move (envelope) });
     }
 
     const auto now = roomNowMicros();
@@ -3894,6 +3968,9 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
 
             auto& meter = remotePeerIntervalMeters[source.peerId];
             meter.peak = source.peak;
+            meter.envelopes.push_back (source.envelope);
+            while (meter.envelopes.size() > 3)
+                meter.envelopes.pop_front();
             ++meter.releasedIntervals;
             meter.lastIntervalId = plan.intervalId;
         }

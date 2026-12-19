@@ -3,6 +3,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <vector>
@@ -354,6 +355,16 @@ private:
     std::atomic<std::int64_t> metronomeAnchorRoomMicros { 0 };
     std::atomic<std::uint64_t> metronomeAnchorOutputSample { 0 };
     std::atomic<float> metronomeGain { 0.18f };
+
+    // Development-only interval test signal (JAMJAR_TEST_TONE=1). When set,
+    // the capture lanes are replaced by a short tone at the start of every
+    // room interval whose level encodes the interval ID (0.1 * (1 + id % 4)),
+    // so a second instance can prove which interval it played back.
+    bool captureTestToneEnabled = false;
+    float captureTestTonePhase = 0.0f;
+    std::array<std::vector<float>, 2> captureTestToneScratch;
+    [[nodiscard]] bool renderCaptureTestTone (int numSamples,
+                                              std::uint64_t blockStartOutputSample) noexcept;
 
     // Audio-callback-owned click voice and beat scheduler state.
     std::uint64_t callbackMetronomeGeneration = 0;

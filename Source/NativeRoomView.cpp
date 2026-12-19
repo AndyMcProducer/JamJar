@@ -136,47 +136,55 @@ class NativeRoomView::PeerStrip final : public juce::Component,
 {
 public:
     PeerStrip (NativeRoomView& owner, const juce::String& id)
-        : view (owner), peerId (id)
+        : peerId (id), view (owner)
     {
         cameraTile.setOpaque (true);
         addAndMakeVisible (cameraTile);
         startTimerHz (30);
 
-        muteButton.setClickingTogglesState (true);
-        muteButton.setButtonText ("M");
+        const auto styleToggle = [] (juce::TextButton& button, juce::Colour onColour)
+        {
+            button.setClickingTogglesState (true);
+            button.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff16202b));
+            button.setColour (juce::TextButton::buttonOnColourId, onColour);
+            button.setColour (juce::TextButton::textColourOffId, mutedColour);
+            button.setColour (juce::TextButton::textColourOnId, juce::Colour (0xff0b1016));
+        };
+        styleToggle (muteButton, coralColour);
+        styleToggle (soloButton, amberColour);
         muteButton.setTooltip ("Mute this peer");
+        soloButton.setTooltip ("Solo this peer");
         muteButton.onClick = [this]
         {
             const auto muted = muteButton.getToggleState();
             view.recordPeerMix (peerId, makeObjectVar ({ { "muted", muted } }));
             view.dispatchCommand ("room.peerMix",
-                                  makeObjectVar ({ { "peerId", peerId },
-                                                   { "muted", muted } }));
+                                  makeObjectVar ({ { "peerId", peerId }, { "muted", muted } }));
         };
-        addAndMakeVisible (muteButton);
-
-        soloButton.setClickingTogglesState (true);
-        soloButton.setButtonText ("S");
-        soloButton.setTooltip ("Solo this peer");
         soloButton.onClick = [this]
         {
             const auto solo = soloButton.getToggleState();
             view.recordPeerMix (peerId, makeObjectVar ({ { "solo", solo } }));
             view.dispatchCommand ("room.peerMix",
-                                  makeObjectVar ({ { "peerId", peerId },
-                                                   { "solo", solo } }));
+                                  makeObjectVar ({ { "peerId", peerId }, { "solo", solo } }));
         };
+        addAndMakeVisible (muteButton);
         addAndMakeVisible (soloButton);
 
         fader.setSliderStyle (juce::Slider::LinearVertical);
         fader.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         fader.setRange (0.0, 200.0, 1.0);
         fader.setValue (100.0, juce::dontSendNotification);
-        fader.setTooltip ("Peer level (0-200%)");
+        fader.setDoubleClickReturnValue (true, 100.0);
+        fader.setTooltip ("Peer volume (double-click for 100%)");
+        fader.setColour (juce::Slider::trackColourId, limeColour.withAlpha (0.55f));
+        fader.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff06090d));
+        fader.setColour (juce::Slider::thumbColourId, textColour);
         fader.onValueChange = [this]
         {
             const auto gain = fader.getValue() / 100.0;
             view.recordPeerMix (peerId, makeObjectVar ({ { "gain", gain } }));
+            repaint();
             if (fader.isMouseButtonDown())
             {
                 pendingGain = gain;
@@ -184,21 +192,21 @@ public:
             }
             pendingGain.reset();
             view.dispatchCommand ("room.peerMix",
-                                  makeObjectVar ({ { "peerId", peerId },
-                                                   { "gain", gain } }));
+                                  makeObjectVar ({ { "peerId", peerId }, { "gain", gain } }));
         };
         fader.onDragEnd = [this]
         {
             if (pendingGain.has_value())
             {
                 view.dispatchCommand ("room.peerMix",
-                                      makeObjectVar ({ { "peerId", peerId },
-                                                       { "gain", *pendingGain } }));
+                                      makeObjectVar ({ { "peerId", peerId }, { "gain", *pendingGain } }));
                 pendingGain.reset();
             }
         };
         addAndMakeVisible (fader);
     }
+
+    ~PeerStrip() override { stopTimer(); }
 
     void timerCallback() override
     {
@@ -206,74 +214,140 @@ public:
         if (pendingGain.has_value() && ! fader.isMouseButtonDown())
         {
             view.dispatchCommand ("room.peerMix",
-                                  makeObjectVar ({ { "peerId", peerId },
-                                                   { "gain", *pendingGain } }));
+                                  makeObjectVar ({ { "peerId", peerId }, { "gain", *pendingGain } }));
             pendingGain.reset();
         }
-    }
 
-    ~PeerStrip() override { stopTimer(); }
+        // Meter ballistics: instant attack, ~20 dB/s release, 1.5 s peak hold.
+        const auto target = levelToMeter (targetLevel);
+        displayLevel = target >= displayLevel ? target : juce::jmax (target, displayLevel - 0.012f);
+        if (target >= peakHold)
+        {
+            peakHold = target;
+            peakHoldFrames = 45;
+        }
+        else if (peakHoldFrames > 0)
+            --peakHoldFrames;
+        else
+            peakHold = juce::jmax (0.0f, peakHold - 0.02f);
+        repaint (meterBounds);
+    }
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (panelColour);
-        g.setColour (lineColour);
+        g.setColour (panelColour);
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+        g.setColour (isSelf ? limeColour.withAlpha (0.35f) : lineColour);
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
-
-        auto r = getLocalBounds().reduced (8);
-        auto top = r.removeFromTop (static_cast<int> (r.getWidth() * 0.72f));
-        auto info = r.removeFromTop (44);
-        auto controls = r.removeFromBottom (30);
 
         // identity
         g.setColour (textColour);
         g.setFont (uiFont (12.0f, true));
-        g.drawText (displayName, info.removeFromTop (16).reduced (2, 0),
-                    juce::Justification::centredLeft, 1);
+        auto identity = nameBounds;
+        g.drawText (displayName, identity.removeFromTop (16).withTrimmedLeft (2),
+                    juce::Justification::centredLeft, true);
+        auto sub = identity;
         g.setColour (mutedColour);
         g.setFont (uiFont (9.5f));
-        juce::String sub = instrument.isNotEmpty() ? instrument : "REMOTE PEER";
-        if (host) sub += juce::String (juce::CharPointer_UTF8 ("  ·  HOST"));
-        g.drawText (sub, info.reduced (2, 0),
-                    juce::Justification::centredLeft, 1);
+        juce::String subText = isSelf ? "YOU" : (instrument.isNotEmpty() ? instrument.toUpperCase() : "PEER");
+        if (host) subText += juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  HOST"));
+        g.drawText (subText, sub.withTrimmedLeft (2), juce::Justification::centredLeft, true);
 
-        // level meter
-        auto meter = controls.removeFromRight (6);
+        // meter: -60..+6 dB, green to amber at -12 dB, red above -3 dB
+        auto m = meterBounds.toFloat();
         g.setColour (juce::Colour (0xff06090d));
-        g.fillRect (meter.toFloat());
-        auto fillH = juce::jlimit (0.0f, 1.0f, level) * static_cast<float> (meter.getHeight());
-        g.setColour (level > 0.85f ? coralColour : (level > 0.6f ? amberColour : limeColour));
-        g.fillRect (meter.withY (meter.getBottom() - static_cast<int> (fillH))
-                         .toFloat());
+        g.fillRoundedRectangle (m, 2.0f);
+        const auto fillTop = m.getBottom() - displayLevel * m.getHeight();
+        const auto amberY = m.getBottom() - dbToMeter (-12.0f) * m.getHeight();
+        const auto redY = m.getBottom() - dbToMeter (-3.0f) * m.getHeight();
+        const auto section = [&] (float from, float to, juce::Colour colour)
+        {
+            const auto top = juce::jmax (from, fillTop);
+            if (top < to)
+            {
+                g.setColour (colour);
+                g.fillRect (juce::Rectangle<float> (m.getX() + 1.0f, top, m.getWidth() - 2.0f, to - top));
+            }
+        };
+        section (amberY, m.getBottom() - 1.0f, limeColour);
+        section (redY, amberY, amberColour);
+        section (m.getY() + 1.0f, redY, coralColour);
+        if (peakHold > 0.01f)
+        {
+            const auto y = m.getBottom() - peakHold * m.getHeight();
+            g.setColour (peakHold > dbToMeter (-3.0f) ? coralColour : textColour.withAlpha (0.8f));
+            g.fillRect (juce::Rectangle<float> (m.getX() + 1.0f, y - 1.0f, m.getWidth() - 2.0f, 2.0f));
+        }
+        // 0 dB tick
+        g.setColour (mutedColour.withAlpha (0.6f));
+        const auto zeroY = m.getBottom() - dbToMeter (0.0f) * m.getHeight();
+        g.drawHorizontalLine (static_cast<int> (zeroY), m.getX() - 3.0f, m.getX());
 
-        // M/S + fader bounds are assigned in resized() alongside the meter.
+        // gain readout under the fader
+        if (! isSelf)
+        {
+            g.setColour (mutedColour);
+            g.setFont (uiFont (10.0f));
+            g.drawText (juce::String (juce::roundToInt (fader.getValue())) + "%", gainBounds,
+                        juce::Justification::centred, false);
+        }
+        else
+        {
+            g.setColour (mutedColour);
+            g.setFont (uiFont (9.0f));
+            g.drawFittedText ("INPUT", gainBounds, juce::Justification::centred, 1);
+        }
     }
 
     void resized() override
     {
         auto r = getLocalBounds().reduced (8);
-        auto top = r.removeFromTop (static_cast<int> (r.getWidth() * 0.72f));
-        cameraTile.setBounds (top);
-        r.removeFromTop (44); // identity row
-        auto controls = r.removeFromBottom (30);
-        controls.removeFromRight (6); // meter gutter
-        auto buttons = controls.removeFromLeft (44);
-        muteButton.setBounds (buttons.removeFromTop (14).reduced (1));
-        soloButton.setBounds (buttons.removeFromTop (14).withY (buttons.getY() + 2).reduced (1));
-        fader.setBounds (controls.reduced (4, 2));
+        cameraTile.setBounds (r.removeFromTop (r.getWidth() * 9 / 16));
+        r.removeFromTop (4);
+        nameBounds = r.removeFromTop (32);
+        r.removeFromTop (4);
+
+        gainBounds = r.removeFromBottom (16);
+        auto channel = r;
+        meterBounds = channel.removeFromRight (10);
+        channel.removeFromRight (6);
+        if (isSelf)
+        {
+            // Your own strip is a meter only: no fader or mix buttons.
+            meterBounds = meterBounds.withX (getLocalBounds().getCentreX() - 5);
+            gainBounds = gainBounds.withX (meterBounds.getCentreX() - 30).withWidth (60);
+            return;
+        }
+        auto buttons = channel.removeFromLeft (30);
+        muteButton.setBounds (buttons.removeFromTop (26));
+        buttons.removeFromTop (6);
+        soloButton.setBounds (buttons.removeFromTop (26));
+        fader.setBounds (channel.reduced (2, 0));
+        gainBounds = gainBounds.withX (fader.getX()).withWidth (fader.getWidth());
     }
 
     void setInfo (const juce::String& name, const juce::String& instrumentText,
-                  const juce::String& country, bool isHost)
+                  const juce::String& country, bool isHost, bool self)
     {
-        displayName = name;
+        juce::ignoreUnused (country);
+        const auto changed = name != displayName || instrumentText != instrument
+                          || isHost != host || self != isSelf;
+        displayName = name.isNotEmpty() ? name : "Peer";
         instrument = instrumentText;
         host = isHost;
-        flag = flagEmoji (country);
-        repaint();
+        if (self != isSelf)
+        {
+            isSelf = self;
+            muteButton.setVisible (! isSelf);
+            soloButton.setVisible (! isSelf);
+            fader.setVisible (! isSelf);
+            resized();
+        }
+        if (changed)
+            repaint();
     }
 
-    void setLevel (float peak) { level = juce::jlimit (0.0f, 1.0f, peak); repaint(); }
+    void setLevel (float linearPeak) { targetLevel = juce::jmax (0.0f, linearPeak); }
 
     void setMix (bool muted, bool solo)
     {
@@ -281,11 +355,10 @@ public:
         soloButton.setToggleState (solo, juce::dontSendNotification);
     }
 
-    void setGain (double gain01to2)
+    void setGain (double gain0to2)
     {
         if (! fader.isMouseButtonDown())
-            fader.setValue (juce::jlimit (0.0, 200.0, gain01to2 * 100.0),
-                            juce::dontSendNotification);
+            fader.setValue (juce::jlimit (0.0, 200.0, gain0to2 * 100.0), juce::dontSendNotification);
     }
 
     void setCameraJpeg (const std::vector<std::uint8_t>& jpeg)
@@ -299,17 +372,27 @@ public:
     const juce::String peerId;
 
 private:
+    static float dbToMeter (float db) { return juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f); }
+    static float levelToMeter (float linear)
+    {
+        return linear <= 0.000001f ? 0.0f : dbToMeter (juce::Decibels::gainToDecibels (linear, -100.0f));
+    }
+
     NativeRoomView& view;
     VideoTile cameraTile;
-    juce::ToggleButton muteButton;
-    juce::ToggleButton soloButton;
+    juce::TextButton muteButton { "M" };
+    juce::TextButton soloButton { "S" };
     juce::Slider fader;
     std::optional<double> pendingGain;
     juce::String displayName { "Peer" };
     juce::String instrument;
-    juce::String flag;
     bool host = false;
-    float level = 0.0f;
+    bool isSelf = false;
+    float targetLevel = 0.0f;
+    float displayLevel = 0.0f;
+    float peakHold = 0.0f;
+    int peakHoldFrames = 0;
+    juce::Rectangle<int> nameBounds, meterBounds, gainBounds;
 
     static juce::var makeObjectVar (std::initializer_list<std::pair<const char*, juce::var>> items)
     {
@@ -347,25 +430,32 @@ public:
         g.setColour (lineColour);
         g.strokePath (ring, juce::PathStrokeType (1.0f));
 
+        // Before the room's first interval begins, the ring counts down to
+        // the shared start instead of sitting frozen on beat one.
+        const auto countingIn = startsInSeconds > 0.0;
+        const auto arcFraction = countingIn
+            ? juce::jlimit (0.0, 1.0, 1.0 - startsInSeconds / juce::jmax (startsInSeconds, countInTotalSeconds))
+            : progress;
         juce::Path arc;
         arc.addArc (c.x - radius * 0.82f, c.y - radius * 0.82f,
                     radius * 1.64f, radius * 1.64f,
-                    juce::MathConstants<float>::halfPi,
-                    juce::MathConstants<float>::halfPi
-                        + static_cast<float> (juce::MathConstants<float>::twoPi * progress));
-        g.setColour (amberColour);
+                    0.0f, // 12 o'clock
+                    static_cast<float> (juce::MathConstants<float>::twoPi * arcFraction),
+                    true); // start a new sub-path, or JUCE joins it to (0, 0)
+        g.setColour (countingIn ? cyanColour : amberColour);
         g.strokePath (arc, juce::PathStrokeType (3.0f,
             juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         g.setColour (textColour);
         g.setFont (uiFont (10.0f, true));
-        g.drawFittedText (juce::String (currentInterval),
+        g.drawFittedText (countingIn ? juce::String (static_cast<int> (std::ceil (startsInSeconds)))
+                                     : juce::String (currentInterval),
                           juce::Rectangle<int> ((int) (c.x - radius), (int) (c.y - radius * 0.55f),
                                                 (int) (radius * 2), (int) (radius * 1.1f)),
                           juce::Justification::centred, 1);
         g.setFont (uiFont (7.5f));
         g.setColour (mutedColour);
-        g.drawFittedText ("LOOP", juce::Rectangle<int> ((int) c.x - 20, (int) (c.y + radius * 0.15f), 40, 12),
+        g.drawFittedText (countingIn ? "START" : "LOOP", juce::Rectangle<int> ((int) c.x - 20, (int) (c.y + radius * 0.15f), 40, 12),
                           juce::Justification::centred, 1);
 
         // beat lane: one cell per beat of the interval
@@ -379,6 +469,12 @@ public:
                                                 juce::jmax (1.0f, cellW - 2.0f),
                                                 lane.getHeight() - 2.0f);
             const float beatPos = static_cast<float> (i) / static_cast<float> (beats);
+            if (countingIn)
+            {
+                g.setColour (juce::Colour (0xff16202b));
+                g.fillRect (cell);
+                continue;
+            }
             g.setColour (i == currentBeat ? amberColour
                                           : (beatPos < progress ? limeColour.withAlpha (0.55f)
                                                                 : juce::Colour (0xff16202b)));
@@ -394,6 +490,14 @@ public:
                     juce::Justification::centredLeft, 1);
         g.setFont (uiFont (9.0f));
         g.setColour (mutedColour);
+        if (countingIn)
+        {
+            g.setColour (cyanColour);
+            g.drawText ("Starting in " + juce::String (static_cast<int> (std::ceil (startsInSeconds)))
+                            + juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xa6")),
+                        r.reduced (2, 0), juce::Justification::centredLeft, 1);
+            return;
+        }
         g.drawText ("Interval " + juce::String (currentInterval)
                         + (pendingBpm > 0.0 ? juce::String (juce::CharPointer_UTF8 ("   → next: ")) + juce::String (pendingBpm, 0)
                                               + " BPM / " + juce::String (pendingBpi) + " BPI"
@@ -403,8 +507,14 @@ public:
 
     void update (double bpmIn, int bpiIn, double intervalSecondsIn,
                  juce::int64 intervalId, double progressIn, int beatIn,
-                 double pendingBpmIn, int pendingBpiIn)
+                 double pendingBpmIn, int pendingBpiIn, double startsInSecondsIn)
     {
+        // Remember the longest lead seen so the count-in arc fills from the
+        // moment the deck first saw this start, whatever the server lead is.
+        if (startsInSecondsIn > 0.0)
+            countInTotalSeconds = startsInSeconds > 0.0 ? juce::jmax (countInTotalSeconds, startsInSecondsIn)
+                                                        : startsInSecondsIn;
+        startsInSeconds = juce::jmax (0.0, startsInSecondsIn);
         bpm = bpmIn; beatsPerInterval = bpiIn; intervalSeconds = intervalSecondsIn;
         currentInterval = intervalId; progress = juce::jlimit (0.0, 1.0, progressIn);
         currentBeat = beatIn;
@@ -421,6 +531,8 @@ private:
     int currentBeat = 0;
     double pendingBpm = 0.0;
     int pendingBpi = 0;
+    double startsInSeconds = 0.0;
+    double countInTotalSeconds = 0.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -450,6 +562,306 @@ juce::var makeVarObject (
 // ---------------------------------------------------------------------------
 // Public room list model
 // ---------------------------------------------------------------------------
+
+// Small gear-shaped toggle that opens the audio settings card.
+// ---------------------------------------------------------------------------
+// Look and feel: compact rounded controls on the dark room palette.
+// Buttons opt into the pill style with the "chip" property, and into the
+// primary/danger fills with "primary"/"danger".
+// ---------------------------------------------------------------------------
+
+class NativeRoomView::RoomLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    static constexpr float corner = 7.0f;
+    static constexpr float controlFont = 13.0f;
+
+    RoomLookAndFeel()
+    {
+        const juce::Colour fieldColour { 0xff0e161f };
+        setColour (juce::TextEditor::backgroundColourId, fieldColour);
+        setColour (juce::TextEditor::textColourId, textColour);
+        setColour (juce::TextEditor::highlightColourId, limeColour.withAlpha (0.25f));
+        setColour (juce::TextEditor::highlightedTextColourId, textColour);
+        setColour (juce::CaretComponent::caretColourId, limeColour);
+        setColour (juce::TextEditor::outlineColourId, lineColour);
+        setColour (juce::TextEditor::focusedOutlineColourId, limeColour.withAlpha (0.7f));
+        setColour (juce::ComboBox::backgroundColourId, fieldColour);
+        setColour (juce::ComboBox::textColourId, textColour);
+        setColour (juce::ComboBox::outlineColourId, lineColour);
+        setColour (juce::ComboBox::arrowColourId, mutedColour);
+        setColour (juce::ComboBox::focusedOutlineColourId, limeColour.withAlpha (0.7f));
+        setColour (juce::PopupMenu::backgroundColourId, panelColour);
+        setColour (juce::PopupMenu::textColourId, textColour);
+        setColour (juce::PopupMenu::highlightedBackgroundColourId, limeColour.withAlpha (0.16f));
+        setColour (juce::PopupMenu::highlightedTextColourId, limeColour);
+        setColour (juce::TextButton::buttonColourId, fieldColour);
+        setColour (juce::TextButton::textColourOffId, textColour);
+        setColour (juce::ToggleButton::textColourId, textColour);
+        setColour (juce::ToggleButton::tickColourId, limeColour);
+        setColour (juce::ToggleButton::tickDisabledColourId, mutedColour);
+        setColour (juce::TooltipWindow::backgroundColourId, panelColour);
+        setColour (juce::TooltipWindow::textColourId, textColour);
+        setColour (juce::TooltipWindow::outlineColourId, lineColour);
+    }
+
+    void fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor& editor) override
+    {
+        g.setColour (editor.findColour (juce::TextEditor::backgroundColourId));
+        g.fillRoundedRectangle (juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f), corner);
+    }
+
+    void drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor& editor) override
+    {
+        if (! editor.isEnabled() || editor.isReadOnly())
+            return;
+        const auto focused = editor.hasKeyboardFocus (true);
+        g.setColour (editor.findColour (focused ? juce::TextEditor::focusedOutlineColourId
+                                                : juce::TextEditor::outlineColourId));
+        g.drawRoundedRectangle (juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f),
+                                corner, focused ? 1.4f : 1.0f);
+    }
+
+    void drawComboBox (juce::Graphics& g, int width, int height, bool,
+                       int, int, int, int, juce::ComboBox& box) override
+    {
+        const auto bounds = juce::Rectangle<float> ((float) width, (float) height).reduced (0.5f);
+        g.setColour (box.findColour (juce::ComboBox::backgroundColourId));
+        g.fillRoundedRectangle (bounds, corner);
+        const auto hot = box.hasKeyboardFocus (true) || box.isPopupActive();
+        g.setColour (hot ? box.findColour (juce::ComboBox::focusedOutlineColourId)
+                         : box.isMouseOver (true) ? lineColour.brighter (0.35f)
+                                                  : box.findColour (juce::ComboBox::outlineColourId));
+        g.drawRoundedRectangle (bounds, corner, 1.0f);
+
+        // Small chevron, vertically centred.
+        const auto cx = (float) width - 14.0f;
+        const auto cy = (float) height * 0.5f;
+        juce::Path chevron;
+        chevron.startNewSubPath (cx - 4.0f, cy - 2.0f);
+        chevron.lineTo (cx, cy + 2.0f);
+        chevron.lineTo (cx + 4.0f, cy - 2.0f);
+        g.setColour (box.findColour (juce::ComboBox::arrowColourId));
+        g.strokePath (chevron, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+    }
+
+    juce::Font getComboBoxFont (juce::ComboBox&) override { return uiFont (controlFont); }
+    juce::Font getPopupMenuFont() override { return uiFont (controlFont); }
+
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        label.setBounds (4, 0, box.getWidth() - 28, box.getHeight());
+        label.setFont (getComboBoxFont (box));
+        label.setJustificationType (juce::Justification::centredLeft);
+    }
+
+    juce::Font getTextButtonFont (juce::TextButton&, int) override { return uiFont (controlFont, true); }
+
+    void drawButtonBackground (juce::Graphics& g, juce::Button& button, const juce::Colour&,
+                               bool over, bool down) override
+    {
+        const auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
+        const auto& props = button.getProperties();
+        if (props.getWithDefault ("primary", false))
+        {
+            auto fill = limeColour;
+            if (down)
+                fill = fill.darker (0.2f);
+            else if (over)
+                fill = fill.brighter (0.15f);
+            g.setColour (fill);
+            g.fillRoundedRectangle (bounds, corner);
+            return;
+        }
+
+        const auto danger = static_cast<bool> (props.getWithDefault ("danger", false));
+        const auto accent = danger ? coralColour : lineColour.brighter (0.35f);
+        g.setColour (danger ? coralColour.withAlpha (down ? 0.28f : over ? 0.2f : 0.12f)
+                            : juce::Colour { 0xff0e161f }.brighter (down ? 0.12f : over ? 0.07f : 0.0f));
+        g.fillRoundedRectangle (bounds, corner);
+        g.setColour (over || danger ? accent : lineColour);
+        g.drawRoundedRectangle (bounds, corner, 1.0f);
+    }
+
+    void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool) override
+    {
+        const auto& props = button.getProperties();
+        const auto colour = props.getWithDefault ("primary", false) ? bgColour
+                          : props.getWithDefault ("danger", false) ? coralColour
+                          : button.findColour (juce::TextButton::textColourOffId);
+        g.setColour (colour.withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f));
+        g.setFont (getTextButtonFont (button, button.getHeight()));
+        g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (6, 0),
+                          juce::Justification::centred, 1);
+    }
+
+    void drawToggleButton (juce::Graphics& g, juce::ToggleButton& button,
+                           bool over, bool down) override
+    {
+        if (! static_cast<bool> (button.getProperties().getWithDefault ("chip", false)))
+        {
+            juce::LookAndFeel_V4::drawToggleButton (g, button, over, down);
+            return;
+        }
+
+        const auto on = button.getToggleState();
+        const auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
+        const auto leftRound = ! button.isConnectedOnLeft();
+        const auto rightRound = ! button.isConnectedOnRight();
+        juce::Path shape;
+        shape.addRoundedRectangle (bounds.getX(), bounds.getY(), bounds.getWidth(), bounds.getHeight(),
+                                   corner, corner, leftRound, rightRound, leftRound, rightRound);
+
+        g.setColour (on ? limeColour.withAlpha (down ? 0.26f : 0.16f)
+                        : juce::Colour { 0xff0e161f }.brighter (over ? 0.07f : 0.0f));
+        g.fillPath (shape);
+        g.setColour (on ? limeColour.withAlpha (0.75f) : over ? lineColour.brighter (0.35f) : lineColour);
+        g.strokePath (shape, juce::PathStrokeType (1.0f));
+
+        g.setColour (on ? limeColour : (over ? textColour : mutedColour));
+        g.setFont (uiFont (12.5f, on));
+        g.drawFittedText (button.getButtonText(), button.getLocalBounds().reduced (6, 0),
+                          juce::Justification::centred, 1);
+    }
+};
+
+class NativeRoomView::CogButton final : public juce::Button
+{
+public:
+    CogButton() : juce::Button ("Audio settings")
+    {
+        setTooltip ("Audio settings");
+        setClickingTogglesState (false);
+    }
+
+    void paintButton (juce::Graphics& g, bool isOver, bool isDown) override
+    {
+        auto area = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (isDown ? panelColour.brighter (0.1f) : panelColour);
+        g.fillRoundedRectangle (area, 6.0f);
+        g.setColour (getToggleState() ? limeColour : lineColour);
+        g.drawRoundedRectangle (area.reduced (0.5f), 6.0f, 1.0f);
+
+        const auto centre = area.getCentre();
+        const auto outer = juce::jmin (area.getWidth(), area.getHeight()) * 0.32f;
+        const auto inner = outer * 0.72f;
+        constexpr int teeth = 8;
+        juce::Path gear;
+        for (int i = 0; i < teeth * 4; ++i)
+        {
+            // Each tooth is four points: two on the tip, two at the root.
+            const auto angle = juce::MathConstants<float>::twoPi * static_cast<float> (i)
+                             / static_cast<float> (teeth * 4);
+            const auto radius = (i % 4 == 1 || i % 4 == 2) ? outer : inner;
+            const auto point = centre + juce::Point<float> (std::sin (angle), -std::cos (angle)) * radius;
+            if (i == 0)
+                gear.startNewSubPath (point);
+            else
+                gear.lineTo (point);
+        }
+        gear.closeSubPath();
+        gear.addEllipse (juce::Rectangle<float> (outer * 0.7f, outer * 0.7f).withCentre (centre));
+        gear.setUsingNonZeroWinding (false);
+
+        const auto active = getToggleState() || isOver;
+        g.setColour (active ? limeColour : textColour.withAlpha (0.85f));
+        g.fillPath (gear);
+    }
+};
+
+// Floating card that hosts the audio driver/device/channel pickers. The
+// combo boxes stay members of NativeRoomView (their catalog and dispatch
+// logic lives there); this component only frames and lays them out.
+class NativeRoomView::AudioSettingsPanel final : public juce::Component
+{
+public:
+    explicit AudioSettingsPanel (NativeRoomView& ownerIn) : owner (ownerIn)
+    {
+        title.setText ("Audio settings", juce::dontSendNotification);
+        title.setFont (uiFont (15.0f, true));
+        title.setColour (juce::Label::textColourId, textColour);
+        addAndMakeVisible (title);
+
+        closeButton.onClick = [this] { owner.setAudioSettingsVisible (false); };
+        addAndMakeVisible (closeButton);
+
+        for (auto* label : { &driverLabel, &inputLabel, &outputLabel,
+                             &inputChannelsLabel, &outputChannelsLabel })
+        {
+            label->setFont (uiFont (11.0f, true));
+            label->setColour (juce::Label::textColourId, mutedColour);
+            addAndMakeVisible (*label);
+        }
+        driverLabel.setText ("DRIVER", juce::dontSendNotification);
+        outputLabel.setText ("OUTPUT DEVICE", juce::dontSendNotification);
+        inputChannelsLabel.setText ("INPUT CHANNELS", juce::dontSendNotification);
+        outputChannelsLabel.setText ("OUTPUT CHANNELS", juce::dontSendNotification);
+
+        for (auto* box : { &owner.audioTypeBox, &owner.audioInputBox, &owner.audioOutputBox,
+                           &owner.audioInputChannelsBox, &owner.audioOutputChannelsBox })
+            addAndMakeVisible (*box);
+    }
+
+    int preferredHeight() const
+    {
+        const auto rows = owner.audioTypeHasSeparateIO ? 5 : 4;
+        return 52 + rows * rowHeight + 12;
+    }
+
+    void refreshRows()
+    {
+        // ASIO and similar drivers expose one full-duplex device: show a
+        // single "Device" picker instead of mirrored input/output menus.
+        const auto separate = owner.audioTypeHasSeparateIO;
+        inputLabel.setText (separate ? "INPUT DEVICE" : "DEVICE", juce::dontSendNotification);
+        outputLabel.setVisible (separate);
+        owner.audioOutputBox.setVisible (separate);
+        resized();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto area = getLocalBounds().toFloat();
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        g.fillRoundedRectangle (area.translated (0.0f, 3.0f), 10.0f);
+        area = area.reduced (0.0f, 0.0f).withTrimmedBottom (3.0f);
+        g.setColour (panelColour);
+        g.fillRoundedRectangle (area, 10.0f);
+        g.setColour (lineColour);
+        g.drawRoundedRectangle (area.reduced (0.5f), 10.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().withTrimmedBottom (3).reduced (14, 10);
+        auto header = area.removeFromTop (30);
+        closeButton.setBounds (header.removeFromRight (56).reduced (0, 2));
+        title.setBounds (header);
+        area.removeFromTop (8);
+
+        const auto place = [&] (juce::Label& label, juce::ComboBox& box)
+        {
+            if (! box.isVisible())
+                return;
+            auto row = area.removeFromTop (rowHeight);
+            label.setBounds (row.removeFromTop (16));
+            box.setBounds (row.removeFromTop (28));
+        };
+        place (driverLabel, owner.audioTypeBox);
+        place (inputLabel, owner.audioInputBox);
+        place (outputLabel, owner.audioOutputBox);
+        place (inputChannelsLabel, owner.audioInputChannelsBox);
+        place (outputChannelsLabel, owner.audioOutputChannelsBox);
+    }
+
+private:
+    static constexpr int rowHeight = 52;
+    NativeRoomView& owner;
+    juce::Label title;
+    juce::TextButton closeButton { "Done" };
+    juce::Label driverLabel, inputLabel, outputLabel, inputChannelsLabel, outputChannelsLabel;
+};
 
 class NativeRoomView::RoomListModel final : public juce::ListBoxModel
 {
@@ -562,7 +974,22 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     profileOptions.storageFormat = juce::PropertiesFile::storeAsXML;
     profileSettings = std::make_unique<juce::PropertiesFile> (profileOptions);
 
+    lookAndFeel = std::make_unique<RoomLookAndFeel>();
+    setLookAndFeel (lookAndFeel.get());
+
     // --- top bar ---
+    for (auto* editor : { &profileName, &profileInstrument, &roomId, &chatInput })
+    {
+        editor->setFont (uiFont (RoomLookAndFeel::controlFont));
+        editor->setJustification (juce::Justification::centredLeft);
+        editor->setIndents (10, 0);
+    }
+    for (auto* chip : { &intervalModeButton, &realtimeModeButton, &hangoutButton, &listedButton })
+        chip->getProperties().set ("chip", true);
+    // Interval/Realtime read as one segmented control.
+    intervalModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    realtimeModeButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    joinButton.getProperties().set ("primary", true);
     profileName.setTextToShowWhenEmpty ("Display name", mutedColour);
     profileName.setText (profileSettings->getValue ("profile.name"));
     for (const auto* country : kCountries)
@@ -603,6 +1030,12 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     listedButton.setToggleState (true, juce::dontSendNotification);
     listedButton.setTooltip ("List this room in the public directory");
     joinButton.onClick = [this] { joinOrLeave(); };
+    settingsButton = std::make_unique<CogButton>();
+    settingsButton->onClick = [this]
+    {
+        setAudioSettingsVisible (audioSettingsPanel == nullptr || ! audioSettingsPanel->isVisible());
+    };
+    addAndMakeVisible (*settingsButton);
     statusLabel.setColour (juce::Label::textColourId, mutedColour);
     statusLabel.setFont (uiFont (11.0f));
     statusLabel.setJustificationType (juce::Justification::centredRight);
@@ -630,14 +1063,28 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     publicRoomList.setColour (juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
     publicRoomList.setColour (juce::ListBox::outlineColourId, lineColour);
     refreshRoomsButton.onClick = [this] { fetchPublicRooms(); };
-    audioTypeBox.onChange = [this] { repopulateAudioDevices(); };
+    audioInputChannelsBox.setTooltip ("Input channel layout (physical channels on the selected device)");
+    audioOutputChannelsBox.setTooltip ("Output channel layout (physical channels on the selected device)");
+    audioTypeBox.onChange = [this]
+    {
+        repopulateAudioDevices();
+        dispatchDeviceSelect ("driver");
+    };
     audioInputBox.onChange = [this]
     {
-        dispatchDeviceSelect();
+        dispatchDeviceSelect ("input");
     };
     audioOutputBox.onChange = [this]
     {
-        dispatchDeviceSelect();
+        dispatchDeviceSelect ("output");
+    };
+    audioInputChannelsBox.onChange = [this]
+    {
+        dispatchDeviceSelect ("inputChannels");
+    };
+    audioOutputChannelsBox.onChange = [this]
+    {
+        dispatchDeviceSelect ("outputChannels");
     };
     cameraToggleButton.onClick = [this]
     {
@@ -665,6 +1112,24 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         dispatchCommand ("metronome.set",
                          makeVarObject ({ { "enabled", metronomeButton.getToggleState() } }));
     };
+    // Metronome volume: the engine stores a 0..1 linear gain and persists it.
+    metronomeVolume.setRange (0.0, 100.0, 1.0);
+    metronomeVolume.setTextValueSuffix ("%");
+    metronomeVolume.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 20);
+    metronomeVolume.setTooltip ("Metronome volume");
+    metronomeVolume.setColour (juce::Slider::trackColourId, limeColour.withAlpha (0.7f));
+    metronomeVolume.setColour (juce::Slider::backgroundColourId, lineColour);
+    metronomeVolume.setColour (juce::Slider::thumbColourId, limeColour);
+    metronomeVolume.setColour (juce::Slider::textBoxTextColourId, textColour);
+    metronomeVolume.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    metronomeVolume.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
+    metronomeVolume.onValueChange = [this]
+    {
+        dispatchCommand ("metronome.set",
+                         makeVarObject ({ { "gain", metronomeVolume.getValue() / 100.0 } }));
+    };
+    addAndMakeVisible (metronomeVolume);
+
     monitorButton.setClickingTogglesState (true);
     monitorButton.onClick = [this]
     {
@@ -672,11 +1137,21 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                          makeVarObject ({ { "localMonitor", monitorButton.getToggleState() } }));
     };
 
+    roomsHeading.setText ("PUBLIC ROOMS", juce::dontSendNotification);
+    cameraHeading.setText ("CAMERA", juce::dontSendNotification);
+    sessionHeading.setText ("SESSION", juce::dontSendNotification);
+    for (auto* heading : { &roomsHeading, &cameraHeading, &sessionHeading })
+    {
+        heading->setFont (uiFont (11.0f, true));
+        heading->setColour (juce::Label::textColourId, mutedColour);
+        addAndMakeVisible (*heading);
+    }
+    refreshRoomsButton.setTooltip ("Refresh the public room directory");
+    metronomeButton.setTooltip ("Play the room click on your output");
+    monitorButton.setTooltip ("Hear your own input through your output");
+
     for (auto* c : { static_cast<juce::Component*> (&publicRoomList),
                      static_cast<juce::Component*> (&refreshRoomsButton),
-                     static_cast<juce::Component*> (&audioTypeBox),
-                     static_cast<juce::Component*> (&audioInputBox),
-                     static_cast<juce::Component*> (&audioOutputBox),
                      static_cast<juce::Component*> (&cameraBox),
                      static_cast<juce::Component*> (&cameraToggleButton),
                      static_cast<juce::Component*> (&metronomeButton),
@@ -685,7 +1160,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
 
     // --- centre: peer strips + stage ---
     peerViewport.setViewedComponent (&peerStripHost, false);
-    peerViewport.setScrollBarsShown (true, false);
+    peerViewport.setScrollBarsShown (false, true);
     peerViewport.setScrollBarThickness (8);
     addAndMakeVisible (peerViewport);
 
@@ -715,6 +1190,11 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     intervalDeck->setVisible (false);
     addChildComponent (*intervalDeck);
 
+    // Audio settings live behind the top-bar cog. Added last so the card
+    // floats above the rails and stage.
+    audioSettingsPanel = std::make_unique<AudioSettingsPanel> (*this);
+    addChildComponent (*audioSettingsPanel);
+
     startTimerHz (20);
     loadProfile();
     dispatchCommand ("hardware.refresh");
@@ -724,6 +1204,14 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
 NativeRoomView::~NativeRoomView()
 {
     stopTimer();
+    setLookAndFeel (nullptr);
+    if (audioSettingsPanel != nullptr)
+    {
+        // The card parents combo boxes owned by this view; detach them
+        // before either side is destroyed.
+        audioSettingsPanel->removeAllChildren();
+        removeChildComponent (audioSettingsPanel.get());
+    }
     peerViewport.setViewedComponent (nullptr, false);
     for (auto& strip : peerStrips)
         if (strip != nullptr)
@@ -997,21 +1485,57 @@ void NativeRoomView::repopulateAudioDevices()
             break;
         }
     }
+
+    updateAudioDeviceRows();
 }
 
-void NativeRoomView::dispatchDeviceSelect()
+void NativeRoomView::updateAudioDeviceRows()
+{
+    if (audioSettingsPanel == nullptr)
+        return;
+    audioSettingsPanel->refreshRows();
+    if (audioSettingsPanel->isVisible())
+        resized();
+}
+
+void NativeRoomView::setAudioSettingsVisible (const bool shouldBeVisible)
+{
+    if (audioSettingsPanel == nullptr)
+        return;
+    audioSettingsPanel->refreshRows();
+    audioSettingsPanel->setVisible (shouldBeVisible);
+    if (settingsButton != nullptr)
+        settingsButton->setToggleState (shouldBeVisible, juce::dontSendNotification);
+    resized();
+    if (shouldBeVisible)
+        audioSettingsPanel->toFront (false);
+}
+
+void NativeRoomView::dispatchDeviceSelect (const char* changedControl)
 {
     const auto type = audioTypeBox.getText();
-    auto input = audioInputBox.getText();
-    auto output = audioOutputBox.getText();
     if (type.isEmpty())
         return;
+
+    const auto changed = juce::String (changedControl);
+
+    // Mirror the web page's device.select payload: a driver change resets the
+    // endpoint names and both channel masks so the engine opens the new
+    // route's automatic layout; an input change likewise drops the input mask
+    // (and vice versa for output). Only a channel-menu pick carries masks.
+    auto input = juce::String {};
+    auto output = juce::String {};
+    if (changed != "driver")
+    {
+        input = audioInputBox.getText();
+        output = audioOutputBox.getText();
+    }
 
     // Drivers without separate input/output endpoints (e.g. ASIO) require
     // both names to identify the same device. Each combo fires its own
     // change event, so mirror whichever side the user just picked instead of
     // sending a mismatched pair the engine must reject.
-    if (! audioTypeHasSeparateIO)
+    if (! audioTypeHasSeparateIO && changed != "driver")
     {
         if (input.isNotEmpty())
             output = input;
@@ -1019,10 +1543,25 @@ void NativeRoomView::dispatchDeviceSelect()
             input = output;
     }
 
+    const auto selectedMask = [] (juce::ComboBox& box, const juce::StringArray& masks)
+    {
+        const auto id = box.getSelectedId();
+        return id > 0 && id <= masks.size() ? masks[id - 1] : juce::String {};
+    };
+
+    const auto inputChannels = (changed == "driver" || changed == "input")
+        ? juce::String {}
+        : selectedMask (audioInputChannelsBox, audioInputChannelMasks);
+    const auto outputChannels = (changed == "driver" || changed == "output")
+        ? juce::String {}
+        : selectedMask (audioOutputChannelsBox, audioOutputChannelMasks);
+
     dispatchCommand ("device.select",
                      makeVarObject ({ { "type", type },
                                       { "input", input },
-                                      { "output", output } }));
+                                      { "output", output },
+                                      { "inputChannels", inputChannels },
+                                      { "outputChannels", outputChannels } }));
 }
 
 void NativeRoomView::applyAudioCatalog (const juce::var& hardware)
@@ -1037,7 +1576,14 @@ void NativeRoomView::applyAudioCatalog (const juce::var& hardware)
         signature += propString (typeValue, "name") + "|";
     signature += propString (catalog, "selectedType") + ">"
                + propString (catalog, "selectedInput") + ">"
-               + propString (catalog, "selectedOutput");
+               + propString (catalog, "selectedOutput") + ">"
+               + propString (catalog, "selectedInputChannels") + ">"
+               + propString (catalog, "selectedOutputChannels") + ">"
+               + juce::String (propVar (catalog, "inputChannels").getArray() != nullptr
+                                   ? propVar (catalog, "inputChannels").getArray()->size() : 0)
+               + "/"
+               + juce::String (propVar (catalog, "outputChannels").getArray() != nullptr
+                                   ? propVar (catalog, "outputChannels").getArray()->size() : 0);
     if (signature == audioCatalogSignature)
         return;
     audioCatalogSignature = signature;
@@ -1063,6 +1609,41 @@ void NativeRoomView::applyAudioCatalog (const juce::var& hardware)
     for (int i = 1; i <= audioOutputBox.getNumItems(); ++i)
         if (audioOutputBox.getItemText (i) == selOutput)
             audioOutputBox.setSelectedId (i, juce::dontSendNotification);
+
+    // Channel-mask menus mirror the web page: each option carries the hex
+    // mask the engine expects in device.select, labelled with the physical
+    // channel names the driver reported.
+    const auto populateChannels = [] (juce::ComboBox& box,
+                                      juce::StringArray& masks,
+                                      const juce::var& options,
+                                      const juce::String& selectedMask)
+    {
+        box.clear (juce::dontSendNotification);
+        masks.clear();
+        if (const auto* array = options.getArray())
+        {
+            for (const auto& optionValue : *array)
+            {
+                const auto* option = optionValue.getDynamicObject();
+                if (option == nullptr)
+                    continue;
+                const auto mask = option->getProperty ("id").toString();
+                const auto label = option->getProperty ("name").toString();
+                masks.add (mask);
+                box.addItem (label.isNotEmpty() ? label : mask, box.getNumItems() + 1);
+            }
+        }
+        for (int i = 1; i <= box.getNumItems(); ++i)
+            if (masks[i - 1] == selectedMask)
+                box.setSelectedId (i, juce::dontSendNotification);
+    };
+
+    populateChannels (audioInputChannelsBox, audioInputChannelMasks,
+                      propVar (catalog, "inputChannels"),
+                      propString (catalog, "selectedInputChannels"));
+    populateChannels (audioOutputChannelsBox, audioOutputChannelMasks,
+                      propVar (catalog, "outputChannels"),
+                      propString (catalog, "selectedOutputChannels"));
 }
 
 void NativeRoomView::applyCameraCatalog (const juce::var& hardware)
@@ -1121,6 +1702,10 @@ void NativeRoomView::applyState (const juce::var& state)
     const auto metronome = propVar (state, "metronome");
     metronomeButton.setToggleState (propBool (metronome, "enabled"),
                                     juce::dontSendNotification);
+    // Mirror the stored gain, but never fight the user mid-drag.
+    if (! metronomeVolume.isMouseButtonDown() && ! propVar (metronome, "gain").isVoid())
+        metronomeVolume.setValue (std::round (static_cast<double> (propVar (metronome, "gain")) * 100.0),
+                                  juce::dontSendNotification);
 
     const auto transport = propVar (state, "transport");
     const auto room = propVar (state, "room");
@@ -1155,7 +1740,20 @@ void NativeRoomView::applyState (const juce::var& state)
 
     // Interval deck: visible only for joined interval rooms.
     const auto showDeck = joined && intervalMode && propString (room, "id").isNotEmpty();
-    intervalDeck->setVisible (showDeck);
+    if (joinButton.getButtonText() != (joined ? "Leave" : "Join"))
+    {
+        joinButton.setButtonText (joined ? "Leave" : "Join");
+        joinButton.getProperties().set ("primary", ! joined);
+        joinButton.getProperties().set ("danger", joined);
+        joinButton.repaint();
+    }
+    if (intervalDeck->isVisible() != showDeck)
+    {
+        // resized() only lays the deck out while it is visible; re-run it so
+        // the deck gets real bounds (and the stage gives them back on leave).
+        intervalDeck->setVisible (showDeck);
+        resized();
+    }
     if (showDeck)
     {
         const auto bpm = propNumber (room, "bpm", 0.0);
@@ -1174,10 +1772,14 @@ void NativeRoomView::applyState (const juce::var& state)
                           static_cast<int> (progress * bpi))
             : 0;
         const auto pending = propVar (room, "pendingTiming");
+        // A brand-new room's first interval starts a few seconds after
+        // creation; until then the current interval's start is in the future.
+        const auto startsInSeconds = startMicros > nowMicros ? (startMicros - nowMicros) / 1.0e6 : 0.0;
         intervalDeck->update (bpm, static_cast<int> (bpi), intervalSeconds,
                               currentInterval, progress, currentBeat,
                               propNumber (pending, "bpm", 0.0),
-                              static_cast<int> (propNumber (pending, "bpi", 0.0)));
+                              static_cast<int> (propNumber (pending, "bpi", 0.0)),
+                              startsInSeconds);
     }
 
     // Camera running state mirrors the video block.
@@ -1224,11 +1826,17 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
                 peerStrips.push_back (std::move (created));
             }
 
+            const auto isSelf = propBool (peerValue, "self");
             strip->setInfo (propString (peerValue, "displayName"),
                             propString (peerValue, "instrument"),
                             propString (peerValue, "country"),
-                            propBool (peerValue, "host"));
-            strip->setLevel (static_cast<float> (propNumber (peerValue, "intervalPeak", 0.0)));
+                            propBool (peerValue, "host"),
+                            isSelf);
+            // Remote strips meter what is audible now (post-fader playback);
+            // your own strip meters your live input.
+            strip->setLevel (static_cast<float> (isSelf
+                ? propNumber (propVar (lastState, "audio"), "inputPeak", 0.0)
+                : propNumber (peerValue, "level", 0.0)));
 
             if (const auto mix = peerMixState (peerId); mix.getDynamicObject() != nullptr)
             {
@@ -1258,8 +1866,8 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
     }
 
     // Lay strips out horizontally inside the host component.
-    constexpr int stripWidth = 190;
-    constexpr int stripHeight = 190;
+    constexpr int stripWidth = 150;
+    const int stripHeight = juce::jmax (220, peerViewport.getHeight() - 8 - peerViewport.getScrollBarThickness());
     const int count = static_cast<int> (peerStrips.size());
     peerStripHost.setSize (juce::jmax (1, count) * stripWidth + 8,
                            stripHeight + 8);
@@ -1384,27 +1992,42 @@ void NativeRoomView::resized()
 {
     auto bounds = getLocalBounds();
 
-    // Top bar (~38px).
-    auto top = bounds.removeFromTop (38);
+    // Top bar (~38px), inset from the window edge so controls don't touch
+    // the title bar.
+    bounds.removeFromTop (10);
+    auto top = bounds.removeFromTop (36);
     {
-        int x = top.getX() + 8;
-        auto place = [&] (juce::Component& c, int w)
+        // 30px controls centred in the 36px bar; small gaps inside a group,
+        // wider gaps between the profile, room, options and action groups.
+        constexpr int controlHeight = 30;
+        const auto y = top.getCentreY() - controlHeight / 2;
+        int x = top.getX() + 10;
+        auto place = [&] (juce::Component& c, int w, int gapAfter = 6)
         {
-            c.setBounds (x, top.getY(), w, top.getHeight());
-            x += w + 6;
+            c.setBounds (x, y, w, controlHeight);
+            x += w + gapAfter;
         };
-        place (profileName, 130);
-        place (profileCountry, 170);
-        place (profileInstrument, 120);
-        place (roomId, 110);
-        place (intervalModeButton, 74);
-        place (realtimeModeButton, 78);
+        place (profileName, 120);
+        place (profileCountry, 150);
+        place (profileInstrument, 110, 16);
+        place (roomId, 120, 16);
+        place (intervalModeButton, 70, -1);   // segmented pair shares an edge
+        place (realtimeModeButton, 74, 8);
         place (hangoutButton, 70);
-        place (listedButton, 62);
-        place (joinButton, 56);
+        place (listedButton, 60, 16);
+        place (joinButton, 64);
+        if (settingsButton != nullptr)
+            settingsButton->setBounds (top.getRight() - 8 - 34, y, 34, controlHeight);
         statusLabel.setBounds (x + 8, top.getY(),
-                               juce::jmax (40, top.getRight() - x - 16),
+                               juce::jmax (40, top.getRight() - x - 16 - 46),
                                top.getHeight());
+    }
+
+    if (audioSettingsPanel != nullptr && audioSettingsPanel->isVisible())
+    {
+        const auto width = juce::jmin (340, getWidth() - 16);
+        audioSettingsPanel->setBounds (getWidth() - 8 - width, top.getBottom() + 4,
+                                       width, audioSettingsPanel->preferredHeight());
     }
     bounds.removeFromTop (6);
 
@@ -1429,20 +2052,35 @@ void NativeRoomView::resized()
     // Left rail (~240px).
     auto left = bounds.removeFromLeft (juce::jmin (250, bounds.getWidth() / 5));
     {
-        int y = left.getY() + 4;
+        int y = left.getY() + 2;
         auto row = [&] (juce::Component& c, int h) { c.setBounds (left.getX() + 6, y, left.getWidth() - 12, h); y += h + 5; };
-        // Room list takes the flexible top portion.
-        const int listH = juce::jmax (120, left.getHeight() / 2 - 40);
+        auto heading = [&] (juce::Label& label)
+        {
+            y += 4;
+            label.setBounds (left.getX() + 2, y, left.getWidth() - 8, 18);
+            y += 20;
+        };
+
+        // Room directory takes the flexible top portion; the refresh
+        // control sits on the heading row instead of a full-width button.
+        heading (roomsHeading);
+        refreshRoomsButton.setBounds (left.getRight() - 6 - 64, roomsHeading.getY() - 2, 64, 22);
+        const int fixedBelow = 24 + 28 + 5 + 30 + 5 + 24 + 2 * 26 + 24 + 10 + 100;
+        const int listH = juce::jmax (100, left.getBottom() - y - fixedBelow);
         publicRoomList.setBounds (left.getX() + 6, y, left.getWidth() - 12, listH);
         y += listH + 5;
-        row (refreshRoomsButton, 26);
-        row (audioTypeBox, 26);
-        row (audioInputBox, 26);
-        row (audioOutputBox, 26);
-        row (cameraBox, 26);
-        row (cameraToggleButton, 28);
+
+        heading (cameraHeading);
+        row (cameraBox, 28);
+        row (cameraToggleButton, 30);
+
+        heading (sessionHeading);
         row (metronomeButton, 26);
+        y -= 3;
+        metronomeVolume.setBounds (left.getX() + 30, y, left.getWidth() - 36, 22);
+        y += 22 + 5;
         row (monitorButton, 26);
+        y += 4;
         if (localTile != nullptr)
             localTile->setBounds (left.getX() + 6, y, left.getWidth() - 12,
                                   juce::jmax (60, left.getBottom() - y - 4));
@@ -1450,7 +2088,7 @@ void NativeRoomView::resized()
     bounds.removeFromLeft (8);
 
     // Centre: peer strips top, stage below.
-    const int stripAreaH = juce::jmin (210, bounds.getHeight() / 2);
+    const int stripAreaH = juce::jmin (330, bounds.getHeight() / 2);
     peerViewport.setBounds (bounds.getX(), bounds.getY(), bounds.getWidth(), stripAreaH);
     auto stage = bounds.withY (bounds.getY() + stripAreaH + 6)
                      .withHeight (bounds.getHeight() - stripAreaH - 6);

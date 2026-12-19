@@ -4331,21 +4331,23 @@
 
         function readPersistedAudioSetupOpen() {
           try {
-            return window.localStorage.getItem(audioSetupStorageKey) === "true";
+            // Expanded by default; only an explicit collapse is remembered.
+            return window.localStorage.getItem(audioSetupStorageKey) !== "false";
           } catch (error) {
             // WebView profiles can be configured without persistent storage.
-            // The in-memory default remains collapsed in that case.
-            return false;
+            // The in-memory default remains expanded in that case.
+            return true;
           }
         }
 
         function readPersistedCameraSetupOpen() {
           try {
-            return window.localStorage.getItem(cameraSetupStorageKey) === "true";
+            // Expanded by default; only an explicit collapse is remembered.
+            return window.localStorage.getItem(cameraSetupStorageKey) !== "false";
           } catch (error) {
             // WebView profiles can be configured without persistent storage.
-            // The in-memory default remains collapsed in that case.
-            return false;
+            // The in-memory default remains expanded in that case.
+            return true;
           }
         }
 
