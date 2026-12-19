@@ -38,6 +38,9 @@ struct RealtimeMediaWorkerSettings
     // Optional per-peer linear gain lookup (mute/solo already resolved by the
     // owner). Missing peers mix at unity.
     std::function<std::unordered_map<std::string, float>()> peerMixGains;
+    // Optional per-peer pan (-1..+1, see ninjam::panToBalanceGains). Missing
+    // peers sit in the centre.
+    std::function<std::unordered_map<std::string, float>()> peerMixPans;
 
     [[nodiscard]] bool isValid() const noexcept;
 };

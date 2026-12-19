@@ -469,13 +469,18 @@ private:
     struct RemotePeerMix
     {
         float gain = 1.0f;
+        float pan = 0.0f;   // -1 left .. +1 right
         bool muted = false;
         bool solo = false;
     };
     mutable std::mutex peerMixMutex;
     std::unordered_map<std::string, RemotePeerMix> peerMix;
     [[nodiscard]] std::unordered_map<std::string, float> peerMixGains() const;
+    [[nodiscard]] std::unordered_map<std::string, float> peerMixPans() const;
     juce::var handlePeerMix (const juce::var& payload);
+    // Pushes the current peer mix straight into the NINJAM / Sonobus
+    // clients so a fader move is heard now, not at the next getState poll.
+    void pushRemoteClientMix();
     // Cached from the non-activating native device catalogue so a persisted
     // symbolic link can be restored only when it still exists.
     std::vector<video::MediaFoundationCameraDevice> cameraHardwareDevices;

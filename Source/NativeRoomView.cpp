@@ -204,18 +204,60 @@ public:
             }
         };
         addAndMakeVisible (fader);
+
+        panSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        panSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        panSlider.setRange (-100.0, 100.0, 1.0);
+        panSlider.setValue (0.0, juce::dontSendNotification);
+        panSlider.setDoubleClickReturnValue (true, 0.0);
+        panSlider.setTooltip ("Peer pan (double-click to centre)");
+        panSlider.setColour (juce::Slider::trackColourId, limeColour.withAlpha (0.0f));
+        panSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff06090d));
+        panSlider.setColour (juce::Slider::thumbColourId, textColour);
+        panSlider.onValueChange = [this]
+        {
+            const auto pan = panSlider.getValue() / 100.0;
+            view.recordPeerMix (peerId, makeObjectVar ({ { "pan", pan } }));
+            repaint (panLabelBounds);
+            if (panSlider.isMouseButtonDown())
+            {
+                pendingPan = pan;
+                return;
+            }
+            pendingPan.reset();
+            view.dispatchCommand ("room.peerMix",
+                                  makeObjectVar ({ { "peerId", peerId }, { "pan", pan } }));
+        };
+        panSlider.onDragEnd = [this]
+        {
+            if (pendingPan.has_value())
+            {
+                view.dispatchCommand ("room.peerMix",
+                                      makeObjectVar ({ { "peerId", peerId }, { "pan", *pendingPan } }));
+                pendingPan.reset();
+            }
+        };
+        addAndMakeVisible (panSlider);
     }
 
     ~PeerStrip() override { stopTimer(); }
 
     void timerCallback() override
     {
-        // Covers track clicks that never produce a drag end.
-        if (pendingGain.has_value() && ! fader.isMouseButtonDown())
+        // Mid-drag values go out at the strip's 30 Hz tick so the mix follows
+        // the mouse without flooding the engine; this also covers track
+        // clicks that never produce a drag end.
+        if (pendingGain.has_value())
         {
             view.dispatchCommand ("room.peerMix",
                                   makeObjectVar ({ { "peerId", peerId }, { "gain", *pendingGain } }));
             pendingGain.reset();
+        }
+        if (pendingPan.has_value())
+        {
+            view.dispatchCommand ("room.peerMix",
+                                  makeObjectVar ({ { "peerId", peerId }, { "pan", *pendingPan } }));
+            pendingPan.reset();
         }
 
         // Meter ballistics: instant attack, ~20 dB/s release, 1.5 s peak hold.
@@ -286,6 +328,17 @@ public:
         const auto zeroY = m.getBottom() - dbToMeter (0.0f) * m.getHeight();
         g.drawHorizontalLine (static_cast<int> (zeroY), m.getX() - 3.0f, m.getX());
 
+        // pan readout beside the pan slider
+        if (! isSelf)
+        {
+            const auto pan = juce::roundToInt (panSlider.getValue());
+            g.setColour (pan == 0 ? mutedColour : textColour);
+            g.setFont (uiFont (9.5f));
+            g.drawText (pan == 0 ? juce::String ("C")
+                                 : (pan < 0 ? "L" : "R") + juce::String (std::abs (pan)),
+                        panLabelBounds, juce::Justification::centredRight, false);
+        }
+
         // gain readout under the fader
         if (! isSelf)
         {
@@ -312,6 +365,13 @@ public:
         r.removeFromTop (4);
         nameBounds = r.removeFromTop (32);
         r.removeFromTop (4);
+        if (! isSelf)
+        {
+            auto panRow = r.removeFromTop (18);
+            panLabelBounds = panRow.removeFromRight (30);
+            panSlider.setBounds (panRow);
+            r.removeFromTop (4);
+        }
 
         gainBounds = r.removeFromBottom (16);
         auto channel = r;
@@ -347,6 +407,7 @@ public:
             muteButton.setVisible (! isSelf);
             soloButton.setVisible (! isSelf);
             fader.setVisible (! isSelf);
+            panSlider.setVisible (! isSelf);
             resized();
         }
         if (changed)
@@ -376,6 +437,12 @@ public:
             fader.setValue (juce::jlimit (0.0, 200.0, gain0to2 * 100.0), juce::dontSendNotification);
     }
 
+    void setPan (double panMinus1to1)
+    {
+        if (! panSlider.isMouseButtonDown())
+            panSlider.setValue (juce::jlimit (-100.0, 100.0, panMinus1to1 * 100.0), juce::dontSendNotification);
+    }
+
     void setCameraJpeg (const std::vector<std::uint8_t>& jpeg)
     {
         if (! jpeg.empty())
@@ -399,6 +466,9 @@ private:
     juce::TextButton soloButton { "S" };
     juce::Slider fader;
     std::optional<double> pendingGain;
+    juce::Slider panSlider;
+    std::optional<double> pendingPan;
+    juce::Rectangle<int> panLabelBounds;
     juce::String displayName { "Peer" };
     juce::String instrument;
     bool host = false;
@@ -2371,6 +2441,7 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
                 strip->setMix (propBool (mix, "muted", false),
                                propBool (mix, "solo", false));
                 strip->setGain (propNumber (mix, "gain", 1.0));
+                strip->setPan (propNumber (mix, "pan", 0.0));
             }
         }
     }

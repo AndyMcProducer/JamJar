@@ -408,6 +408,7 @@ void NinjamClient::leaveRoom()
         slot.meterPeak.store (0.0f);
         slot.meterMs.store (0);
         slot.gain.store (1.0f);
+        slot.pan.store (0.0f);
     }
     streamSlots.clear();
     slotInUse.fill (false);
@@ -1404,14 +1405,18 @@ int NinjamClient::acquireSlot (const std::string& streamKey, const juce::String&
     if (slot < 0)
         return -1;
 
-    float gain = 1.0f;
+    float gain = 1.0f, pan = 0.0f;
     {
         std::lock_guard<std::mutex> lock (userGainsMutex);
         const auto it = userGains.find (userName.toStdString());
         if (it != userGains.end())
             gain = it->second;
+        const auto pit = userPans.find (userName.toStdString());
+        if (pit != userPans.end())
+            pan = pit->second;
     }
     playoutSlots[static_cast<size_t> (slot)].gain.store (gain);
+    playoutSlots[static_cast<size_t> (slot)].pan.store (pan);
 
     if (! pushPlayoutCommand (PlayoutCommand::Kind::Activate, slot))
         return -1;
@@ -1469,19 +1474,24 @@ void NinjamClient::collectRetiredBuffers()
     }
 }
 
-void NinjamClient::setUserGains (const std::unordered_map<std::string, float>& gains)
+void NinjamClient::setUserMix (const std::unordered_map<std::string, float>& gains,
+                               const std::unordered_map<std::string, float>& pans)
 {
     {
         std::lock_guard<std::mutex> lock (userGainsMutex);
         userGains = gains;
+        userPans = pans;
     }
     std::lock_guard<std::mutex> lock (slotsMutex);
     for (size_t i = 0; i < playoutSlots.size(); ++i)
     {
         if (slotUserNames[i].isEmpty())
             continue;
-        const auto it = gains.find (slotUserNames[i].toStdString());
+        const auto name = slotUserNames[i].toStdString();
+        const auto it = gains.find (name);
         playoutSlots[i].gain.store (it != gains.end() ? it->second : 1.0f);
+        const auto pit = pans.find (name);
+        playoutSlots[i].pan.store (pit != pans.end() ? pit->second : 0.0f);
     }
 }
 
@@ -1604,14 +1614,18 @@ void NinjamClient::audioOutputRequested (float* left,
             // reference client's dump_samples re-alignment.
             const int written = buf->writtenFrames.load (std::memory_order_acquire);
             const float g = s.gain.load (std::memory_order_relaxed);
+            float panL = 1.0f, panR = 1.0f;
+            ninjam::panToBalanceGains (s.pan.load (std::memory_order_relaxed), panL, panR);
+            const float gl = g * panL;
+            const float gr = g * panR;
             float blockPeak = 0.0f;
             for (int i = 0; i < n; ++i)
             {
                 const int src = s.pos + i;
                 if (src >= written)
                     break;
-                const float l = buf->pcm[static_cast<size_t> (src) * 2] * g;
-                const float r = buf->pcm[static_cast<size_t> (src) * 2 + 1] * g;
+                const float l = buf->pcm[static_cast<size_t> (src) * 2] * gl;
+                const float r = buf->pcm[static_cast<size_t> (src) * 2 + 1] * gr;
                 if (left != nullptr)  left[from + i] += l;
                 if (right != nullptr) right[from + i] += r;
                 blockPeak = juce::jmax (blockPeak, std::abs (l), std::abs (r));

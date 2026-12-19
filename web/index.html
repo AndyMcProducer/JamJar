@@ -3789,6 +3789,29 @@
         padding-top: 8px;
         border-top: 1px solid var(--line);
       }
+      .peer-pan-row {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        margin-top: 6px;
+        color: var(--muted);
+        font-family: var(--mono);
+        font-size: 9px;
+        font-weight: 700;
+      }
+      .peer-pan {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 12px;
+        margin: 0;
+        accent-color: var(--cyan);
+        cursor: pointer;
+      }
+      .peer-pan-value {
+        min-width: 26px;
+        color: var(--lime);
+        text-align: right;
+      }
       .peer-mix-buttons {
         display: flex;
         flex-direction: column;
@@ -6390,18 +6413,19 @@
         }
 
         function sendPeerMix(peerId, patch) {
-          var mix = appState.peerMix[peerId] || { gain: 1, muted: false, solo: false };
+          var mix = appState.peerMix[peerId] || { gain: 1, pan: 0, muted: false, solo: false };
           var merged = {
             gain: patch && patch.gain !== undefined ? patch.gain : mix.gain,
+            pan: patch && patch.pan !== undefined ? patch.pan : (mix.pan || 0),
             muted: patch && patch.muted !== undefined ? patch.muted : mix.muted,
             solo: patch && patch.solo !== undefined ? patch.solo : mix.solo
           };
           appState.peerMix[peerId] = merged;
-          bridge.send("room.peerMix", { peerId: peerId, gain: merged.gain, muted: merged.muted, solo: merged.solo });
+          bridge.send("room.peerMix", { peerId: peerId, gain: merged.gain, pan: merged.pan, muted: merged.muted, solo: merged.solo });
         }
 
         function peerMixState(peerId) {
-          return appState.peerMix[peerId] || { gain: 1, muted: false, solo: false };
+          return appState.peerMix[peerId] || { gain: 1, pan: 0, muted: false, solo: false };
         }
 
         function renderAudioHardware() {
@@ -8092,11 +8116,35 @@
           mixer.appendChild(meter);
           mixer.appendChild(gainLabel);
 
+          var panRow = document.createElement("div");
+          panRow.className = "peer-pan-row";
+          var panLeft = document.createElement("span");
+          panLeft.textContent = "L";
+          var panSlider = document.createElement("input");
+          panSlider.type = "range";
+          panSlider.className = "peer-pan";
+          panSlider.min = "-100";
+          panSlider.max = "100";
+          panSlider.step = "1";
+          panSlider.value = "0";
+          panSlider.title = "Pan (double-click to centre)";
+          panSlider.setAttribute("aria-label", "Pan for " + displayName);
+          var panRight = document.createElement("span");
+          panRight.textContent = "R";
+          var panLabel = document.createElement("span");
+          panLabel.className = "peer-pan-value";
+          panLabel.textContent = "C";
+          panRow.appendChild(panLeft);
+          panRow.appendChild(panSlider);
+          panRow.appendChild(panRight);
+          panRow.appendChild(panLabel);
+
           card.appendChild(camera);
           card.appendChild(identity);
           card.appendChild(level);
           card.appendChild(channels);
           card.appendChild(mixer);
+          card.appendChild(panRow);
 
           card._refs = {
             camera: camera,
@@ -8112,7 +8160,9 @@
             muteButton: muteButton,
             soloButton: soloButton,
             fader: fader,
-            gainLabel: gainLabel
+            gainLabel: gainLabel,
+            panSlider: panSlider,
+            panLabel: panLabel
           };
 
           muteButton.addEventListener("click", function () {
@@ -8146,6 +8196,23 @@
             sendPeerMix(peerId, { gain: gain });
             syncPeerMixControls(card);
           });
+          card._panDragging = false;
+          panSlider.addEventListener("pointerdown", function () { card._panDragging = true; });
+          ["pointerup", "pointercancel"].forEach(function (evt) {
+            panSlider.addEventListener(evt, function () { card._panDragging = false; });
+            window.addEventListener(evt, function () { card._panDragging = false; });
+          });
+          panSlider.addEventListener("blur", function () { card._panDragging = false; });
+          panSlider.addEventListener("input", function () {
+            var pan = Math.max(-1, Math.min(1, Number(panSlider.value) / 100));
+            sendPeerMix(peerId, { pan: pan });
+            syncPeerMixControls(card);
+          });
+          panSlider.addEventListener("dblclick", function () {
+            panSlider.value = "0";
+            sendPeerMix(peerId, { pan: 0 });
+            syncPeerMixControls(card);
+          });
 
           return card;
         }
@@ -8161,6 +8228,14 @@
             refs.fader.value = String(Math.round(gain * 100));
           }
           refs.gainLabel.textContent = mix.muted ? "MUTE" : (mix.solo ? "SOLO" : String(Math.round(gain * 100)));
+          if (refs.panSlider) {
+            var pan = Math.max(-1, Math.min(1, Number(mix.pan) || 0));
+            var panPct = Math.round(pan * 100);
+            if (!card._panDragging && document.activeElement !== refs.panSlider) {
+              refs.panSlider.value = String(panPct);
+            }
+            refs.panLabel.textContent = panPct === 0 ? "C" : (panPct < 0 ? "L" : "R") + Math.abs(panPct);
+          }
         }
 
         function renderPeers(peers, selfPeerId) {

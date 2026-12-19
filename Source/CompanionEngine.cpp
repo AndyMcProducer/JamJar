@@ -899,14 +899,24 @@ juce::var CompanionEngine::getState()
         // stable peer id for the session.
         const auto sonobusPeers = sonobusClient->getPeers();
         peers.ensureStorageAllocated (static_cast<int> (sonobusPeers.size()));
+        // The id must pass isNetworkIdentifier or room.peerMix rejects every
+        // fader move: an "ip:port" address does not, so use the client's own
+        // per-peer id, stable for as long as that peer stays connected.
+        const auto sonobusGains = peerMixGains();
+        const auto sonobusPans = peerMixPans();
+        std::unordered_map<int, float> sonobusPeerGains;
+        std::unordered_map<int, float> sonobusPeerPans;
         int sonobusIndex = 0;
         for (const auto& info : sonobusPeers)
         {
+            const auto sonobusPeerId = juce::String ("sonobus-") + juce::String (info.id);
+            sonobusPeerGains[info.id] = ninjam::peerMixGainFor (sonobusGains, sonobusPeerId.toStdString());
+            if (const auto p = sonobusPans.find (sonobusPeerId.toStdString()); p != sonobusPans.end())
+                sonobusPeerPans[info.id] = p->second;
+
             auto peerState = makeObject();
             auto& peerObject = objectFor (peerState);
-            peerObject.setProperty ("id", info.address.isNotEmpty()
-                                             ? info.address
-                                             : juce::String ("sonobus-") + juce::String (sonobusIndex));
+            peerObject.setProperty ("id", sonobusPeerId);
             peerObject.setProperty ("displayName", info.userName);
             peerObject.setProperty ("country", juce::String());
             peerObject.setProperty ("instrument", info.groupName);
@@ -928,6 +938,7 @@ juce::var CompanionEngine::getState()
             peers.add (peerState);
             ++sonobusIndex;
         }
+        sonobusClient->setPeerMix (sonobusPeerGains, sonobusPeerPans);
         roomObject.setProperty ("peerCount", static_cast<juce::int64> (peers.size()));
     }
 #if NINJAM_HAS_NINJAM_PROTOCOL
@@ -940,7 +951,9 @@ juce::var CompanionEngine::getState()
         const auto ninjamPeers = ninjamClient->getPeers();
         peers.ensureStorageAllocated (static_cast<int> (ninjamPeers.size()));
         const auto mixGains = peerMixGains();
+        const auto mixPans = peerMixPans();
         std::unordered_map<std::string, float> userGains;
+        std::unordered_map<std::string, float> userPans;
         for (const auto& info : ninjamPeers)
         {
             const auto nameKey = info.userName.toStdString();
@@ -950,9 +963,10 @@ juce::var CompanionEngine::getState()
                 idIt->second = "ninjam-" + juce::String (++ninjamPeerIdCounter);
             const auto& peerIdForUser = idIt->second;
 
-            const auto gainIt = mixGains.find (peerIdForUser.toStdString());
             userGains.emplace (nameKey,
-                gainIt != mixGains.end() ? gainIt->second : 1.0f);
+                ninjam::peerMixGainFor (mixGains, peerIdForUser.toStdString()));
+            const auto panIt = mixPans.find (peerIdForUser.toStdString());
+            userPans.emplace (nameKey, panIt != mixPans.end() ? panIt->second : 0.0f);
 
             auto peerState = makeObject();
             auto& peerObject = objectFor (peerState);
@@ -970,7 +984,7 @@ juce::var CompanionEngine::getState()
             peerObject.setProperty ("lastReleasedInterval", 0);
             peers.add (peerState);
         }
-        ninjamClient->setUserGains (userGains);
+        ninjamClient->setUserMix (userGains, userPans);
         roomObject.setProperty ("peerCount", static_cast<juce::int64> (peers.size()));
     }
 #endif
@@ -2057,7 +2071,7 @@ void CompanionEngine::leaveNinjamRoom()
 
     audio.setRealtimeAudioEndpoint (nullptr);
     ninjamClient->leaveRoom();
-    ninjamClient->setUserGains ({});
+    ninjamClient->setUserMix ({}, {});
     ninjamPeerIds.clear();
     ninjamPeerIdCounter = 0;
     ninjamServer.clear();
@@ -2263,7 +2277,23 @@ std::unordered_map<std::string, float> CompanionEngine::peerMixGains() const
             gain = 0.0f;
         gains.emplace (id, gain);
     }
+    // While anything is soloed, every peer without an entry (never touched
+    // in the mixer) must fall silent too. "*" can never be a real peer id:
+    // isNetworkIdentifier only admits alphanumerics, '-' and '_'.
+    if (soloActive)
+        gains.emplace ("*", 0.0f);
     return gains;
+}
+
+std::unordered_map<std::string, float> CompanionEngine::peerMixPans() const
+{
+    const std::lock_guard lock { peerMixMutex };
+    std::unordered_map<std::string, float> pans;
+    pans.reserve (peerMix.size());
+    for (const auto& [id, mix] : peerMix)
+        if (mix.pan != 0.0f)
+            pans.emplace (id, juce::jlimit (-1.0f, 1.0f, mix.pan));
+    return pans;
 }
 
 #if NINJAM_HAS_OPUS_CODEC
@@ -2316,6 +2346,13 @@ juce::var CompanionEngine::handlePeerMix (const juce::var& payload)
             return makeResponse (false, "Peer gain must be a finite value between 0.0 and 2.0.");
         mix.gain = static_cast<float> (*gain);
     }
+    if (object->hasProperty ("pan"))
+    {
+        const auto pan = finiteNumberProperty (*object, "pan");
+        if (! pan.has_value() || *pan < -1.0 || *pan > 1.0)
+            return makeResponse (false, "Peer pan must be a finite value between -1.0 (left) and 1.0 (right).");
+        mix.pan = static_cast<float> (*pan);
+    }
     if (object->hasProperty ("muted"))
     {
         const auto muted = object->getProperty ("muted");
@@ -2335,7 +2372,48 @@ juce::var CompanionEngine::handlePeerMix (const juce::var& payload)
         const std::lock_guard lock { peerMixMutex };
         peerMix[peer.toStdString()] = mix;
     }
+    pushRemoteClientMix();
     return makeResponse (true);
+}
+
+void CompanionEngine::pushRemoteClientMix()
+{
+    const auto gains = peerMixGains();
+    const auto pans = peerMixPans();
+    const auto panFor = [&pans] (const std::string& id)
+    {
+        const auto it = pans.find (id);
+        return it != pans.end() ? it->second : 0.0f;
+    };
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    if (ninjamClient != nullptr && ninjamClient->isActive())
+    {
+        std::unordered_map<std::string, float> userGains;
+        std::unordered_map<std::string, float> userPans;
+        for (const auto& [userName, id] : ninjamPeerIds)
+        {
+            const auto key = id.toStdString();
+            userGains.emplace (userName, ninjam::peerMixGainFor (gains, key));
+            userPans.emplace (userName, panFor (key));
+        }
+        ninjamClient->setUserMix (userGains, userPans);
+    }
+#endif
+#if NINJAM_HAS_AOO
+    if (sonobusClient != nullptr && sonobusClient->isActive())
+    {
+        std::unordered_map<int, float> peerGains;
+        std::unordered_map<int, float> peerPans;
+        for (const auto& info : sonobusClient->getPeers())
+        {
+            const auto key = ("sonobus-" + juce::String (info.id)).toStdString();
+            peerGains[info.id] = ninjam::peerMixGainFor (gains, key);
+            peerPans[info.id] = panFor (key);
+        }
+        sonobusClient->setPeerMix (peerGains, peerPans);
+    }
+#endif
 }
 
 juce::var CompanionEngine::makeHardwareState() const
@@ -4007,6 +4085,7 @@ bool CompanionEngine::startRealtimeMediaWorker()
         return transport.sendRealtimeAudioToAll (packet, timestampMicros, reason) != 0;
     };
     settings.peerMixGains = [this] { return peerMixGains(); };
+    settings.peerMixPans = [this] { return peerMixPans(); };
 
     std::string reason;
     if (! worker->configure (std::move (settings), &reason) || ! worker->start (&reason))
@@ -4576,12 +4655,16 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
     std::vector<IntervalPeak> sourcePeaks;
     sourcePeaks.reserve (plan.sources.size());
     const auto mixGains = peerMixGains();
+    const auto mixPans = peerMixPans();
     const auto gain = 1.0f / static_cast<float> (plan.sources.size());
     for (const auto& source : plan.sources)
     {
-        const auto mixIterator = mixGains.find (source.peerId);
-        const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
+        const auto sourceGain = ninjam::peerMixGainFor (mixGains, source.peerId);
         const auto effectiveGain = gain * sourceGain;
+        const auto panIterator = mixPans.find (source.peerId);
+        float panLeft = 1.0f, panRight = 1.0f;
+        ninjam::panToBalanceGains (panIterator != mixPans.end() ? panIterator->second : 0.0f,
+                                   panLeft, panRight);
         auto peak = 0.0f;
         RemotePeerIntervalMeter::Envelope envelope;
         envelope.boundaryRoomMicros = plan.playoutBoundaryRoomMicros;
@@ -4596,8 +4679,8 @@ void CompanionEngine::queueRemoteAudioPlan (media::RemoteAudioPlayout&& plan)
                                                                                   : sourceOffset + 1];
             peak = juce::jmax (peak, std::abs (leftSample));
             peak = juce::jmax (peak, std::abs (rightSample));
-            left[frame] += leftSample * effectiveGain;
-            right[frame] += rightSample * effectiveGain;
+            left[frame] += leftSample * effectiveGain * panLeft;
+            right[frame] += rightSample * effectiveGain * panRight;
             auto& window = envelope.peaks[frame / kPeerMeterWindowFrames];
             window = juce::jmax (window, juce::jmax (std::abs (leftSample), std::abs (rightSample)) * sourceGain);
         }

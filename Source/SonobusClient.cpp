@@ -1217,14 +1217,21 @@ void SonobusClient::audioOutputRequested (float* left,
             peer->channelLevels[static_cast<size_t> (ch)].store (
                 0.0f, std::memory_order_relaxed);
 
+        // Local monitor mix: fader gain and balance-style pan.
+        const float mixGain = peer->gain.load (std::memory_order_relaxed);
+        float panLeft = 1.0f, panRight = 1.0f;
+        ninjam::panToBalanceGains (peer->pan.load (std::memory_order_relaxed), panLeft, panRight);
+        const float outLeft = mixGain * panLeft;
+        const float outRight = mixGain * panRight;
+
         if (nch == 1)
         {
             const auto* c0 = peer->scratch.data();
             for (int i = 0; i < numSamples; ++i)
             {
                 const float s = c0[static_cast<size_t> (i)];
-                left[i] += s;
-                right[i] += s;
+                left[i] += s * outLeft;
+                right[i] += s * outRight;
             }
         }
         else
@@ -1234,14 +1241,31 @@ void SonobusClient::audioOutputRequested (float* left,
                 const auto* buf = peer->scratch.data()
                                   + static_cast<size_t> (ch) * kMaxBlockSamples;
                 const bool toLeft = nch <= 2 ? (ch == 0) : (ch % 2 == 0);
-                const float gain = toLeft ? leftGain : rightGain;
+                const float gain = (toLeft ? leftGain : rightGain)
+                                 * (toLeft ? outLeft : outRight);
                 float* dst = toLeft ? left : right;
                 for (int i = 0; i < numSamples; ++i)
                     dst[i] += buf[static_cast<size_t> (i)] * gain;
             }
         }
 
-        peer->level.store (peak, std::memory_order_relaxed);
+        // Meter what is heard: post-fader.
+        peer->level.store (peak * mixGain, std::memory_order_relaxed);
+    }
+}
+
+void SonobusClient::setPeerMix (const std::unordered_map<int, float>& gains,
+                                const std::unordered_map<int, float>& pans)
+{
+    const std::lock_guard lock (peersMutex);
+    for (const auto& peer : peers)
+    {
+        const auto g = gains.find (peer->ourId);
+        peer->gain.store (g != gains.end() ? juce::jlimit (0.0f, 2.0f, g->second) : 1.0f,
+                          std::memory_order_relaxed);
+        const auto p = pans.find (peer->ourId);
+        peer->pan.store (p != pans.end() ? juce::jlimit (-1.0f, 1.0f, p->second) : 0.0f,
+                         std::memory_order_relaxed);
     }
 }
 
@@ -1257,6 +1281,7 @@ std::vector<SonobusClient::PeerInfo> SonobusClient::getPeers() const
     for (const auto& peer : peers)
     {
         PeerInfo info;
+        info.id = peer->ourId;
         info.userName = peer->userName.isNotEmpty() ? peer->userName
                                                   : juce::String ("Peer ") + juce::String (peer->ourId);
         info.groupName = peer->groupName;

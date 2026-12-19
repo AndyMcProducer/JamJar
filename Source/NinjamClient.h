@@ -96,7 +96,9 @@ public:
     // Per-user local monitor gains keyed by NINJAM username (1.0 = unity),
     // driven by the room.peerMix command. Applied at mix time on the net
     // thread; safe to call from any thread.
-    void setUserGains (const std::unordered_map<std::string, float>& gains);
+    // Pans are -1 (left) .. +1 (right), missing users centred.
+    void setUserMix (const std::unordered_map<std::string, float>& gains,
+                     const std::unordered_map<std::string, float>& pans);
 
     // Interval click. NINJAM only stays in time if you play to the same
     // sample clock your intervals are cut on, so the click is rendered here
@@ -263,6 +265,7 @@ private:
         int pos = 0;                     // frame offset into current
         bool live = false;
         std::atomic<float> gain { 1.0f };        // any thread writes
+        std::atomic<float> pan { 0.0f };         // any thread writes
         std::atomic<float> meterPeak { 0.0f };   // audio thread writes
         std::atomic<juce::uint32> meterMs { 0 };
     };
@@ -293,6 +296,7 @@ private:
     mutable std::mutex slotsMutex;
 
     std::unordered_map<std::string, float> userGains;        // userGainsMutex
+    std::unordered_map<std::string, float> userPans;         // userGainsMutex
     std::mutex userGainsMutex;
 
     struct RxInterval

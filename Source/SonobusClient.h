@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 // Minimal AOO/aoonet client that joins Sonobus rooms.
@@ -51,6 +52,7 @@ public:
 
     struct PeerInfo
     {
+        int          id { 0 };     // client-assigned, stable while connected
         juce::String userName;
         juce::String groupName;
         juce::String address;
@@ -90,6 +92,11 @@ public:
 
     // Returns the current peer list (thread-safe snapshot).
     std::vector<PeerInfo> getPeers() const;
+
+    // Local monitor mix per peer, keyed by PeerInfo::id: linear gain
+    // (missing = unity) and pan -1 (left) .. +1 (right) (missing = centre).
+    void setPeerMix (const std::unordered_map<int, float>& gains,
+                     const std::unordered_map<int, float>& pans);
 
     // Public Sonobus groups seen since browsing started (thread-safe).
     std::vector<PublicGroupInfo> getPublicGroups() const;
@@ -135,6 +142,8 @@ private:
         std::atomic<bool>       sendActive { false };
         std::atomic<bool>       audioActive { false };
         std::atomic<float>      level { 0.0f };
+        std::atomic<float>      gain { 1.0f };   // local monitor gain
+        std::atomic<float>      pan { 0.0f };    // -1 left .. +1 right
         // Channel count advertised by the remote stream's format message;
         // 0 until known. Capped at maxChannels.
         std::atomic<int>        channelCount { 0 };
