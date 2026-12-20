@@ -18,6 +18,18 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Set version
+        shell: bash
+        run: |
+          # Tags name the release (v0.2.0 -> 0.2.0); other builds use the
+          # CMake project version plus the run number.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(sed -n 's/^project(NINJAMCompanion VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "JAMJAR_VERSION=$V" >> "$GITHUB_ENV"
+
       - name: Install OpenSSL
         run: choco install openssl -y --no-progress
 
@@ -93,6 +105,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/JamJar-vst3" | Out-Null
           Copy-Item "build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3" "dist/JamJar-vst3" -Recurse -Force
 
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Q "/DAppVersion=$env:JAMJAR_VERSION" "/DAppDir=$pwd\dist\JamJar-portable" "/DVst3Dir=$pwd\dist\JamJar-vst3" "/DOutputDir=$pwd\dist" installer\windows\JamJar.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
       - name: Package release assets
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -105,7 +125,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/JamJar-*-windows-x64-*.zip
+          files: |
+            dist/JamJar-*-windows-x64-*.zip
+            dist/JamJar-*-windows-x64-setup.exe
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
 
@@ -116,12 +138,29 @@ jobs:
             dist/JamJar-portable/
             dist/JamJar-vst3/
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-windows-x64-installer
+          path: dist/JamJar-*-windows-x64-setup.exe
+
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Set version
+        shell: bash
+        run: |
+          # Tags name the release (v0.2.0 -> 0.2.0); other builds use the
+          # CMake project version plus the run number.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(sed -n 's/^project(NINJAMCompanion VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "JAMJAR_VERSION=$V" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
@@ -173,6 +212,9 @@ jobs:
       - name: Build
         run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
 
+      - name: Build installer
+        run: bash installer/macos/build-pkg.sh "$JAMJAR_VERSION" build dist
+
       - name: Package release assets
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -193,7 +235,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/JamJar-*-macos-*.zip
+          files: |
+            dist/JamJar-*-macos-*.zip
+            dist/JamJar-*-macos-installer.pkg
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
 
@@ -205,12 +249,29 @@ jobs:
             build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3
             build/JamJarPlugin_artefacts/Release/AU/JamJar.component
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-macos-arm64-installer
+          path: dist/JamJar-*-macos-installer.pkg
+
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Set version
+        shell: bash
+        run: |
+          # Tags name the release (v0.2.0 -> 0.2.0); other builds use the
+          # CMake project version plus the run number.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(sed -n 's/^project(NINJAMCompanion VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "JAMJAR_VERSION=$V" >> "$GITHUB_ENV"
 
       - name: Install dependencies
         run: |
@@ -269,6 +330,9 @@ jobs:
       - name: Build
         run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
 
+      - name: Build installer
+        run: bash installer/linux/build-deb.sh "$JAMJAR_VERSION" build dist "$GITHUB_WORKSPACE"
+
       - name: Stage portable bundle
         if: startsWith(github.ref, 'refs/tags/')
         run: |
@@ -284,7 +348,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/JamJar-*-linux-x64-*.tar.gz
+          files: |
+            dist/JamJar-*-linux-x64-*.tar.gz
+            dist/jamjar_*.deb
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
 
@@ -295,3 +361,8 @@ jobs:
             build/NINJAMCompanion_artefacts/Release/JamJar
             build/NINJAMCompanion_artefacts/Release/web/
             build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JamJar-linux-x64-installer
+          path: dist/jamjar_*.deb
