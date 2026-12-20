@@ -81,6 +81,14 @@ if (NINJAM_ENABLE_NATIVE_WEBRTC)
         set(NO_TESTS ON CACHE BOOL "Disable libdatachannel tests" FORCE)
         set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static third-party libraries" FORCE)
 
+        # Link OpenSSL statically on Windows. A DLL dependency would have to
+        # ship beside JamJar.exe, and the VST3 cannot carry one at all: the
+        # DAW only searches its own folder and System32, so the plugin would
+        # fail to load. The Win64 OpenSSL installers ship the *_static libs.
+        if (WIN32 AND NOT DEFINED OPENSSL_USE_STATIC_LIBS)
+            set(OPENSSL_USE_STATIC_LIBS TRUE)
+        endif()
+
         if (WIN32 AND NOT DEFINED OPENSSL_ROOT_DIR
             AND EXISTS "C:/Program Files/OpenSSL-Win64")
             set(OPENSSL_ROOT_DIR "C:/Program Files/OpenSSL-Win64" CACHE PATH
@@ -165,6 +173,12 @@ if (EXISTS "${NINJAM_AOO_DIR}/lib/src/client.cpp")
         PUBLIC USE_CODEC_OPUS=$<BOOL:${NINJAM_AOO_USES_OPUS}>
                AOO_STATIC
                AOO_TIMEFILTER_CHECK=0)
+    # AOO bundles its own md5.c with OpenSSL's MD5_* names; with OpenSSL
+    # linked statically the two collide. Rename AOO's copy (only AOO calls it).
+    target_compile_definitions(ninjam_aoo
+        PRIVATE MD5_Init=aoo_MD5_Init
+                MD5_Update=aoo_MD5_Update
+                MD5_Final=aoo_MD5_Final)
     if (NINJAM_AOO_USES_OPUS)
         target_link_libraries(ninjam_aoo PUBLIC Opus::opus)
 

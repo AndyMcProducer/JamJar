@@ -98,12 +98,44 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item "build/NINJAMCompanion_artefacts/Release/JamJar.exe" $out
           Copy-Item "build/NINJAMCompanion_artefacts/Release/web" $out -Recurse -Force
-          $sslBin = (Get-ChildItem "C:\Program Files","C:\ProgramData\chocolatey\lib" -Recurse -Filter "libcrypto-3-x64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1).DirectoryName
-          if (-not $sslBin) { throw "OpenSSL runtime DLLs not found" }
-          Copy-Item "$sslBin\libcrypto-3-x64.dll" $out
-          Copy-Item "$sslBin\libssl-3-x64.dll" $out
+          # OpenSSL is linked statically. Ship the MSVC C++ runtime beside the
+          # app (app-local deployment) so it starts on PCs without the
+          # Visual C++ Redistributable.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Recurse -Filter vcruntime140_1.dll |
+            Where-Object { $_.FullName -match '\\x64\\Microsoft\.VC\d+\.CRT\\' -and $_.FullName -notmatch 'onecore|debug' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw "MSVC runtime DLLs not found" }
+          Copy-Item "$($crt.DirectoryName)\*.dll" $out
           New-Item -ItemType Directory -Force -Path "dist/JamJar-vst3" | Out-Null
           Copy-Item "build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3" "dist/JamJar-vst3" -Recurse -Force
+
+      - name: Check DLL dependencies
+        shell: pwsh
+        run: |
+          # Fail if the app or plugin needs a DLL that is neither shipped
+          # beside it nor part of Windows (a DAW will not search elsewhere).
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1).FullName
+          $crtNames = 'msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','concrt140.dll'
+          function Test-Deps($binary, $shippedDir, $allowCrt) {
+            $missing = @()
+            foreach ($line in (& $dumpbin /nologo /dependents $binary)) {
+              if ($line -notmatch '^\s+(\S+\.dll)\s*$') { continue }
+              $dll = $Matches[1]
+              if ($dll -like 'api-ms-win-*') { continue }
+              if ($shippedDir -and (Test-Path (Join-Path $shippedDir $dll))) { continue }
+              if ($allowCrt -and ($crtNames -contains $dll.ToLower())) { continue }
+              # Windows' own DLLs; the runner's System32 also holds the VC
+              # runtime, which the app ships and the DAW host provides.
+              if (($crtNames -notcontains $dll.ToLower()) -and (Test-Path "$env:SystemRoot\System32\$dll")) { continue }
+              $missing += $dll
+            }
+            if ($missing) { throw "$binary needs DLLs that are not shipped: $($missing -join ', ')" }
+            "$binary OK"
+          }
+          Test-Deps "dist/JamJar-portable/JamJar.exe" "dist/JamJar-portable" $false
+          Test-Deps "dist/JamJar-vst3/JamJar.vst3/Contents/x86_64-win/JamJar.vst3" $null $true
 
       - name: Build installer
         shell: pwsh
