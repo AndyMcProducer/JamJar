@@ -300,7 +300,7 @@ class NinjamCompanionApplication final : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return "JamJar"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return JAMJAR_VERSION_STRING; }
     // A local P2P test needs two independent native peers. Each process owns
     // its own audio engine, signalling connection, and WebView2 profile, so
     // JUCE must not forward a second launch back into the first process.

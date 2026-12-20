@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(NINJAMCompanion VERSION 0.1.0 LANGUAGES C CXX)
+project(NINJAMCompanion VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -368,6 +368,7 @@ endif()
 
 target_compile_definitions(NINJAMCompanion
     PRIVATE
+        JAMJAR_VERSION_STRING="${PROJECT_VERSION}"
         JUCE_WEB_BROWSER=1
         JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
         JUCE_ASIO=1
