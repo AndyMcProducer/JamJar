@@ -225,6 +225,76 @@ juce::String endpointToString (const SonobusClient::PeerEndpoint& e)
     return juce::String (host) + ":" + port;
 }
 
+
+// ---------------------------------------------------------------------------
+// SonoBus chat: OSC "/sb/chat" s:group s:from s:targets s:tags s:message,
+// sent peer to peer over the audio socket (SonobusAudioProcessor::
+// sendChatEvent / handleOtherMessage upstream). targets is a "|"-joined list
+// of user names; empty means everyone.
+// ---------------------------------------------------------------------------
+
+constexpr const char* kSbChatAddress = "/sb/chat";
+
+void appendOscString (std::vector<char>& out, const juce::String& text)
+{
+    const auto* utf8 = text.toRawUTF8();
+    const auto len = std::strlen (utf8);
+    out.insert (out.end(), utf8, utf8 + len);
+    // NUL terminator, then pad to a multiple of 4 bytes.
+    const auto padded = (len / 4 + 1) * 4;
+    out.insert (out.end(), padded - len, '\0');
+}
+
+std::vector<char> buildSbChat (const juce::String& group, const juce::String& from,
+                               const juce::String& message)
+{
+    std::vector<char> out;
+    appendOscString (out, kSbChatAddress);
+    appendOscString (out, ",sssss");
+    appendOscString (out, group);
+    appendOscString (out, from);
+    appendOscString (out, {});   // targets: everyone
+    appendOscString (out, {});   // tags
+    appendOscString (out, message);
+    return out;
+}
+
+// Reads one padded OSC string at pos; false if it runs off the end.
+bool readOscString (const char* data, int32_t size, int32_t& pos, juce::String& out)
+{
+    if (pos >= size)
+        return false;
+    const auto* start = data + pos;
+    const auto* end = static_cast<const char*> (std::memchr (start, 0, static_cast<size_t> (size - pos)));
+    if (end == nullptr)
+        return false;
+    const auto len = static_cast<int32_t> (end - start);
+    out = juce::String::fromUTF8 (start, len);
+    pos += (len / 4 + 1) * 4;
+    return pos <= size;
+}
+
+bool isSbChat (const char* data, int32_t size)
+{
+    return size >= 12 && std::memcmp (data, "/sb/chat\0", 9) == 0;
+}
+
+// Parses "/sb/chat" into from + message; false if malformed.
+bool parseSbChat (const char* data, int32_t size, juce::String& from, juce::String& message)
+{
+    int32_t pos = 0;
+    juce::String address, tags, group, targets, chatTags;
+    if (! readOscString (data, size, pos, address) || address != kSbChatAddress)
+        return false;
+    if (! readOscString (data, size, pos, tags) || ! tags.startsWith (",sssss"))
+        return false;
+    return readOscString (data, size, pos, group)
+        && readOscString (data, size, pos, from)
+        && readOscString (data, size, pos, targets)
+        && readOscString (data, size, pos, chatTags)
+        && readOscString (data, size, pos, message);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -429,6 +499,16 @@ void SonobusClient::browsePublicGroups (JoinSettings newSettings)
                      + ":" + juce::String (serverPort) + "…");
 }
 
+void SonobusClient::sendChat (const juce::String& text)
+{
+    if (! active.load (std::memory_order_acquire) || udpSocket == kInvalidSocket)
+        return;
+    const auto packet = buildSbChat (groupName, settings.username, text);
+    const std::lock_guard lock (peersMutex);
+    for (const auto& peer : peers)
+        endpointReply (&peer->endpoint, packet.data(), static_cast<int32_t> (packet.size()));
+}
+
 void SonobusClient::leaveRoom()
 {
     quit.store (true, std::memory_order_release);
@@ -617,6 +697,24 @@ void SonobusClient::dispatchDatagram (const char* data, int32_t size,
                 if (id != AOO_ID_WILDCARD)
                     break;
             }
+        }
+        return;
+    }
+
+    // SonoBus's own peer messages ("/sb/..."): only chat is handled.
+    if (isSbChat (data, size))
+    {
+        juce::String sender, message;
+        if (parseSbChat (data, size, sender, message) && message.isNotEmpty() && onChat)
+        {
+            // Trust the known peer's name over the packet's "from" field.
+            if (const auto* peer = findPeerByEndpoint (from, fromLen))
+                if (peer->userName.isNotEmpty())
+                    sender = peer->userName;
+            ChatMessage m;
+            m.sender = sender;
+            m.text = message;
+            onChat (m);
         }
         return;
     }
@@ -864,6 +962,14 @@ int32_t SonobusClient::clientEventHandler (void* user,
                     self->peers.push_back (std::move (peer));
                 }
                 logSonobusEvent ("peer joined " + rawPeer->userName);
+                if (self->onChat)
+                {
+                    ChatMessage m;
+                    m.isEvent = true;
+                    m.sender = rawPeer->userName;
+                    m.text = rawPeer->userName + " joined";
+                    self->onChat (m);
+                }
                 self->setStatusDetail ("Peer '" + rawPeer->userName
                                        + "' connected — audio handshake next.");
 
@@ -883,11 +989,25 @@ int32_t SonobusClient::clientEventHandler (void* user,
                 const auto* addr = static_cast<const sockaddr*> (e->address);
                 const int addrLen = static_cast<int> (e->length);
 
-                const std::lock_guard lock (self->peersMutex);
-                const auto it = std::find_if (self->peers.begin(), self->peers.end(),
-                    [&](const auto& p) { return endpointEquals (p->endpoint, addr, addrLen); });
-                if (it != self->peers.end())
-                    self->peers.erase (it);
+                juce::String leftName;
+                {
+                    const std::lock_guard lock (self->peersMutex);
+                    const auto it = std::find_if (self->peers.begin(), self->peers.end(),
+                        [&](const auto& p) { return endpointEquals (p->endpoint, addr, addrLen); });
+                    if (it != self->peers.end())
+                    {
+                        leftName = (*it)->userName;
+                        self->peers.erase (it);
+                    }
+                }
+                if (leftName.isNotEmpty() && self->onChat)
+                {
+                    ChatMessage m;
+                    m.isEvent = true;
+                    m.sender = leftName;
+                    m.text = leftName + " left";
+                    self->onChat (m);
+                }
                 break;
             }
             default:

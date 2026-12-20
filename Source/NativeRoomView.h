@@ -47,6 +47,8 @@ private:
                          const juce::String& kind,
                          const juce::String& mode);
     void sendChat();
+    static const juce::Array<juce::var>* serverChatLog (const juce::var& state);
+    juce::String serverChatText;
     void dispatchDeviceSelect (const char* changedControl = "device");
     void setAudioSettingsVisible (bool shouldBeVisible);
     void updateAudioDeviceRows();

@@ -187,10 +187,12 @@ private:
     void handleAudioDatagram (const std::uint8_t* data, std::size_t len);
     void markJoined();
     void setStatusDetail (const juce::String& text);
+    void setBrowseStatus (const juce::String& text);
 
     // ---- session state -------------------------------------------------
     JoinSettings settings;
     DirectorySettings directorySettings;
+    DirectorySettings sessionDirectory;   // copied at joinRoom for the net thread
 
     std::unique_ptr<NetThread>    netThread;
     std::unique_ptr<CodecThread>  codecThread;
@@ -232,8 +234,10 @@ private:
     juce::int64   lastQueuePumpMs { 0 };
 
     // ---- incoming split-message reassembly (net thread only) ------------
-    // splitStorage layout: [totalLen bytes of payload][numParts bitmap bytes].
-    std::vector<std::uint8_t> splitStorage;
+    // One entry per part (upstream container: id, numParts, partIdx, data;
+    // no total length), joined in order once every part has arrived.
+    std::vector<std::vector<std::uint8_t>> splitParts;
+    std::vector<bool> splitSeen;
     int splitReceived { 0 };
     std::uint16_t splitId { 0 };
     int splitNumParts { 0 };
@@ -250,7 +254,8 @@ private:
     };
     mutable std::mutex peersMutex;
     std::unordered_map<int, PeerState> peers;   // channelId -> info
-    std::vector<float> channelLevels;           // indexed by channelId
+    std::vector<float> channelLevels;           // in channelOrder order
+    std::vector<int>   channelOrder;            // channel ids as the server listed them
 
     // Local mix sent to the server (channelId -> gain/pan).
     mutable std::mutex mixMutex;
@@ -383,6 +388,7 @@ private:
     std::vector<std::uint8_t> opusOut;
     std::vector<std::uint8_t> encodePacket;  // framesPerPacket datagrams
     std::uint8_t packetCounter { 0 };
+    int framesInPacket { 0 };               // frames already in encodePacket
     double resamplePhaseIn { 0.0 };
     double lastEncodeTime { 0.0 };
 
@@ -392,7 +398,7 @@ private:
     bool playCursorInit { false };
 
     int codedBytesPerFrame { 71 };           // stereo normal quality default
-    int framesPerPacket { 4 };
+    int framesPerPacket { 1 };
     int jitterDepthFrames { 12 };
 
     juce::int64 sessionStartMs { 0 };

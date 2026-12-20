@@ -994,9 +994,12 @@ void NinjamClient::handleChat (const std::uint8_t* payload, std::size_t len)
     else if (type == "TOPIC" || type == "JOIN" || type == "PART")
     {
         msg.sender = toJuce (chat.p1);
-        msg.text = type == "TOPIC"
-                 ? toJuce (chat.p2)
-                 : juce::String();
+        // JOIN / PART carry only the user name; give them readable text so
+        // the chat panel shows arrivals and departures like other clients.
+        const auto who = toJuce (chat.p1).upToFirstOccurrenceOf ("@", false, false);
+        msg.text = type == "TOPIC" ? toJuce (chat.p2)
+                 : type == "JOIN"  ? who + " joined"
+                                   : who + " left";
         msg.isEvent = true;
 
         // The server broadcasts PART when a user disconnects; userinfo

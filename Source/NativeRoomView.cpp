@@ -1809,6 +1809,21 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
     joinOrLeave();
 }
 
+const juce::Array<juce::var>* NativeRoomView::serverChatLog (const juce::var& state)
+{
+    const auto room = propVar (state, "room");
+    const auto mode = propString (room, "mode");
+    if (! (propBool (room, "connected") || propBool (room, "joinRequested")))
+        return nullptr;
+    if (mode == "jamulus")
+        return propArray (propVar (state, "jamulus"), "chat");
+    if (mode == "ninjam")
+        return propArray (propVar (state, "ninjam"), "chat");
+    if (mode == "sonobus")
+        return propArray (propVar (state, "sonobus"), "chat");
+    return nullptr;
+}
+
 void NativeRoomView::sendChat()
 {
     const auto text = chatInput.getText().trim();
@@ -1819,6 +1834,9 @@ void NativeRoomView::sendChat()
     if (propBool (response, "ok"))
     {
         chatInput.clear();
+        // Server rooms echo through the engine's chat log (see applyState).
+        if (serverChatLog (lastState) != nullptr)
+            return;
         const auto current = chatLog.getText();
         chatLog.setText ((current.isNotEmpty() ? current + "\n" : juce::String {})
                              + "You: " + text,
@@ -2089,7 +2107,7 @@ void NativeRoomView::fetchNinjamServers (const bool quiet)
             if (bpmPos > 0)
             {
                 bpm = tempo.substring (0, bpmPos).trim().getDoubleValue();
-                const auto slash = tempo.indexOfChar ('/', bpmPos);
+                const auto slash = tempo.indexOfChar (bpmPos, '/');
                 if (slash > bpmPos)
                     bpi = tempo.substring (slash + 1).trim().getDoubleValue();
             }
@@ -2385,7 +2403,11 @@ void NativeRoomView::timerCallback()
     }
     else if (jamulusButton.getToggleState())
     {
-        if (nowMs - lastJamulusFetchMs >= jamulusRefreshMs)
+        // No background re-browse while in a server: the list is only for
+        // picking one, and the pings would compete with the session.
+        const auto room = propVar (lastState, "room");
+        const auto inSession = propBool (room, "connected") || propBool (room, "joinRequested");
+        if (! inSession && nowMs - lastJamulusFetchMs >= jamulusRefreshMs)
         {
             lastJamulusFetchMs = nowMs;
             requestJamulusDirectory();
@@ -2499,6 +2521,42 @@ void NativeRoomView::applyState (const juce::var& state)
     cameraToggleButton.setButtonText (cameraRunning ? "Stop camera" : "Start camera");
     cameraToggleButton.setClickingTogglesState (false);
 
+    // NINJAM and Jamulus servers carry their own chat (welcome message,
+    // join/leave notices, other musicians). The engine keeps that log and
+    // already includes what we sent, so show it as-is while in such a room.
+    {
+        const auto serverChat = serverChatLog (state);
+        if (serverChat != nullptr)
+        {
+            juce::String text;
+            for (const auto& entry : *serverChat)
+            {
+                const auto body = propString (entry, "text");
+                if (body.isEmpty())
+                    continue;
+                if (text.isNotEmpty())
+                    text << "\n";
+                if (propBool (entry, "event"))
+                    text << juce::String (juce::CharPointer_UTF8 ("— ")) << body;
+                else if (propString (entry, "sender").isEmpty())
+                    text << body;   // server notice (e.g. a NINJAM MOTD line)
+                else
+                    text << propString (entry, "sender") << ": " << body;
+            }
+            if (text != serverChatText)
+            {
+                serverChatText = text;
+                chatLog.setText (text, juce::dontSendNotification);
+                chatLog.moveCaretToEnd();
+            }
+        }
+        else if (serverChatText.isNotEmpty())
+        {
+            serverChatText.clear();
+            chatLog.clear();
+        }
+    }
+
     // Chat echo of the last locally sent preview.
     const auto preview = propString (chat, "lastPreview");
     if (! preview.isEmpty() && preview != lastChatPreview)
@@ -2605,6 +2663,9 @@ void NativeRoomView::applyState (const juce::var& state)
         {
             roomListModel->rooms = jamulusRooms;
             publicRoomList.updateContent();
+            // updateContent() only redraws rows whose index or selection
+            // changed; pings and musician counts arrive in place.
+            publicRoomList.repaint();
         }
     }
 
@@ -2874,10 +2935,37 @@ void NativeRoomView::resized()
             c.setBounds (x, y, w, controlHeight);
             x += w + gapAfter;
         };
-        place (profileName, 120);
-        place (profileCountry, 150);
-        place (profileInstrument, 110, 16);
-        place (roomId, 120, 16);
+        // Right-anchored action group first, so Join can never end up
+        // under Video wall however narrow the window gets.
+        if (settingsButton != nullptr)
+            settingsButton->setBounds (top.getRight() - 8 - 34, y, 34, controlHeight);
+        videoWallButton.setBounds (top.getRight() - 8 - 34 - 8 - 92, y, 92, controlHeight);
+        joinButton.setBounds (videoWallButton.getX() - 8 - 64, y, 64, controlHeight);
+
+        // Left group: the mode chips keep their size; the four text fields
+        // share what is left, shrinking toward a minimum when space is tight.
+        struct Field { juce::Component* c; int preferred; int minimum; int gapAfter; };
+        const Field fields[] = { { &profileName, 120, 72, 6 },
+                                 { &profileCountry, 150, 90, 6 },
+                                 { &profileInstrument, 110, 72, 16 },
+                                 { &roomId, 120, 90, 16 } };
+        constexpr int chipsWidth = (70 - 1) + (74 + 8) + (70 + 6) + (70 + 6)
+                                 + (64 + 6) + (70 + 6) + (60 + 16);
+        int preferredTotal = 0, minimumTotal = 0, gapsTotal = 0;
+        for (const auto& f : fields)
+        {
+            preferredTotal += f.preferred;
+            minimumTotal += f.minimum;
+            gapsTotal += f.gapAfter;
+        }
+        const int available = joinButton.getX() - 8 - x - chipsWidth - gapsTotal;
+        const float shrink = preferredTotal > minimumTotal
+            ? juce::jlimit (0.0f, 1.0f, static_cast<float> (preferredTotal - available)
+                                            / static_cast<float> (preferredTotal - minimumTotal))
+            : 0.0f;
+        for (const auto& f : fields)
+            place (*f.c, juce::roundToInt (f.preferred - shrink * (f.preferred - f.minimum)), f.gapAfter);
+
         place (intervalModeButton, 70, -1);   // segmented pair shares an edge
         place (realtimeModeButton, 74, 8);
         place (hangoutButton, 70);
@@ -2885,13 +2973,11 @@ void NativeRoomView::resized()
         place (ninjamButton, 64);
         place (jamulusButton, 70);
         place (listedButton, 60, 16);
-        place (joinButton, 64);
-        if (settingsButton != nullptr)
-            settingsButton->setBounds (top.getRight() - 8 - 34, y, 34, controlHeight);
-        videoWallButton.setBounds (top.getRight() - 8 - 34 - 8 - 92, y, 92, controlHeight);
-        statusLabel.setBounds (x + 8, top.getY(),
-                               juce::jmax (40, videoWallButton.getX() - 8 - (x + 8)),
-                               top.getHeight());
+
+        // Status text takes whatever gap remains before Join, if any.
+        const int statusWidth = joinButton.getX() - 8 - x;
+        statusLabel.setVisible (statusWidth >= 40);
+        statusLabel.setBounds (x, top.getY(), juce::jmax (0, statusWidth), top.getHeight());
     }
 
     if (audioSettingsPanel != nullptr && audioSettingsPanel->isVisible())

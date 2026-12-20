@@ -391,6 +391,9 @@ private:
     juce::String sonobusGroup;
     juce::String sonobusServer;
     juce::String sonobusUsername;
+    mutable std::mutex sonobusChatMutex;
+    std::deque<SonobusClient::ChatMessage> sonobusChatLog;
+    void appendSonobusChat (const SonobusClient::ChatMessage& message);
 #endif
 
 #if NINJAM_HAS_NINJAM_PROTOCOL

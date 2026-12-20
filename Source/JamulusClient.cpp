@@ -84,14 +84,10 @@ constexpr std::uint16_t kClmReqServerFeatures        = 1020;
 constexpr std::uint16_t kClmWelcomeMessage           = 1021;
 constexpr std::uint16_t kClmReqWelcomeMessage        = 1022;
 
-// Opus byte/frame presets (iCeltNumCodedBytes equivalents) for stereo,
-// indexed [quality 0..2][frame factor 1..4]. CT_OPUS uses factor 2 (128
-// samples). Source: Jamulus OPUS_NUM_BYTES_* constants in protocol.h.
-constexpr int kCodedBytes[3][4] = {
-    { 24, 36, 55, 87 },    // low quality
-    { 43, 71, 107, 158 },  // normal quality
-    { 64, 119, 174, 236 }  // high quality
-};
+// Coded bytes per 128-sample stereo CT_OPUS frame, indexed by quality
+// (low, normal, high). Source: upstream src/client.h
+// OPUS_NUM_BYTES_STEREO_*_QUALITY_DBLE_FRAMESIZE.
+constexpr int kCodedBytesStereo128[3] = { 47, 71, 165 };
 
 constexpr const char* kInstrumentNames[] = {
     "", "Acoustic Guitar", "Electric Guitar", "Keyboard",
@@ -346,6 +342,13 @@ void JamulusClient::setStatusDetail (const juce::String& text)
     statusDetail = text;
 }
 
+void JamulusClient::setBrowseStatus (const juce::String& text)
+{
+    // A directory refresh during a session must not hide the session status.
+    if (! active.load (std::memory_order_acquire))
+        setStatusDetail (text);
+}
+
 juce::String JamulusClient::getStatusDetail() const
 {
     const std::lock_guard lock (statusMutex);
@@ -359,6 +362,9 @@ float JamulusClient::getPingMs() const noexcept
 
 void JamulusClient::joinRoom (JoinSettings newSettings)
 {
+    // NAT hole punching uses the directory the server list came from.
+    sessionDirectory = directorySettings;
+
     leaveRoom();
 
     settings = std::move (newSettings);
@@ -403,7 +409,14 @@ void JamulusClient::joinRoom (JoinSettings newSettings)
 
 void JamulusClient::browseDirectory (DirectorySettings newSettings)
 {
-    leaveRoom();
+    // Browsing runs on its own thread and socket and must never end a live
+    // session (the room list refreshes itself while you are in a server).
+    if (browseThread != nullptr)
+    {
+        browseThread->signalThreadShouldExit();
+        browseThread->stopThread (3000);
+        browseThread.reset();
+    }
 
     const auto previousHost = directorySettings.host;
     const auto previousPort = directorySettings.port;
@@ -422,9 +435,8 @@ void JamulusClient::browseDirectory (DirectorySettings newSettings)
         serverList.clear();
     }
 
-    quit.store (false, std::memory_order_release);
     browsing.store (true, std::memory_order_release);
-    setStatusDetail ("Fetching Jamulus server directory from "
+    setBrowseStatus ("Fetching Jamulus server directory from "
                      + directorySettings.host + "…");
 
     browseThread = std::make_unique<BrowseThread> (this);
@@ -482,8 +494,10 @@ bool JamulusClient::openTransport()
 
     // Frame-size / bitrate presets from the quality setting.
     const int quality = juce::jlimit (0, 2, settings.quality);
-    codedBytesPerFrame = kCodedBytes[quality][1]; // factor-2 (128-sample) column
-    framesPerPacket = 4;
+    codedBytesPerFrame = kCodedBytesStereo128[quality];
+    // One 128-sample frame per UDP packet: what upstream sends for CT_OPUS
+    // with its default 128-sample buffer (iSndCrdFrameSizeFactor 2 / 2).
+    framesPerPacket = 1;
     jitterDepthFrames = 12;
 
     auto pow2 = [] (int n) {
@@ -504,6 +518,7 @@ bool JamulusClient::openTransport()
     opusOut.assign (1275, 0);
     encodePacket.assign (framesPerPacket * (codedBytesPerFrame + 1), 0);
     packetCounter = 0;
+    framesInPacket = 0;
     lastEncodeTime = 0.0;
 
     rxSlots = {};
@@ -514,7 +529,8 @@ bool JamulusClient::openTransport()
 
     sendQueue.clear();
     messageCounter = 0;
-    splitStorage.clear();
+    splitParts.clear();
+    splitSeen.clear();
     splitReceived = 0;
     splitNumParts = 0;
     splitId = 0;
@@ -523,6 +539,7 @@ bool JamulusClient::openTransport()
         const std::lock_guard lock (peersMutex);
         peers.clear();
         channelLevels.clear();
+        channelOrder.clear();
     }
     {
         const std::lock_guard lock (mixMutex);
@@ -554,6 +571,14 @@ bool JamulusClient::openTransport()
 
 void JamulusClient::leaveRoom()
 {
+    // Like upstream's client, say goodbye so the server frees the channel
+    // now instead of after its ~30 s timeout. Sent twice: it is unreliable UDP.
+    if (active.load (std::memory_order_acquire) && udpSocket != -1)
+    {
+        sendConnectionless (kClmDisconnection, {});
+        sendConnectionless (kClmDisconnection, {});
+    }
+
     quit.store (true, std::memory_order_release);
     active.store (false, std::memory_order_release);
     browsing.store (false, std::memory_order_release);
@@ -589,6 +614,7 @@ void JamulusClient::leaveRoom()
         const std::lock_guard lock (peersMutex);
         peers.clear();
         channelLevels.clear();
+        channelOrder.clear();
     }
     {
         const std::lock_guard lock (mixMutex);
@@ -604,19 +630,21 @@ void JamulusClient::leaveRoom()
 
 void JamulusClient::shutdownSession (const juce::String& reason)
 {
-    if (! active.load (std::memory_order_acquire))
+    // Runs on the net thread. It must not call leaveRoom(): that stops and
+    // deletes netThread, i.e. the thread running this code. Signal the end
+    // of the session instead; every worker loop exits on quit, and the
+    // owner's leaveRoom() (or the next joinRoom()) joins the threads and
+    // closes the socket from the message thread.
+    if (! active.exchange (false, std::memory_order_acq_rel))
         return;
 
     setStatusDetail (reason);
     sendConnectionless (kClmDisconnection, {});
-    const auto deadline = juce::Time::getMillisecondCounter() + 120;
-    while (juce::Time::getMillisecondCounter() < deadline
-           && ! quit.load (std::memory_order_acquire))
-        juce::Thread::sleep (10);
+    socketReady.store (false, std::memory_order_release);
+    quit.store (true, std::memory_order_release);
 
     if (onConnectionLost)
         onConnectionLost();
-    leaveRoom();
 }
 
 // ---------------------------------------------------------------------------
@@ -757,8 +785,7 @@ void JamulusClient::queueMessage (std::uint16_t id, const std::vector<std::uint8
             part.reserve (8 + partLen);
             putVal (part, id, 2);
             putVal (part, numParts, 1);
-            putVal (part, i, 1);
-            putVal (part, static_cast<std::uint32_t> (body.size()), 4);
+            putVal (part, i, 1);   // upstream: 2 bytes ID | 1 byte parts | 1 byte split cnt | data
             part.insert (part.end(),
                          body.begin() + static_cast<std::ptrdiff_t> (offset),
                          body.begin() + static_cast<std::ptrdiff_t> (offset + partLen));
@@ -846,8 +873,10 @@ void JamulusClient::sendNetwTransportProps()
 {
     std::vector<std::uint8_t> body;
     const auto counter = useSequenceCounter.load() ? 1u : 0u;
+    // Upstream CChannel: iNetwFrameSize is ONE frame (coded bytes plus the
+    // 1-byte counter when used); the block factor is frames per packet.
     const std::uint32_t baseNetwSize = static_cast<std::uint32_t> (
-        framesPerPacket * (codedBytesPerFrame + counter));
+        codedBytesPerFrame + counter);
     putVal (body, baseNetwSize, 4);                          // iBaseNetworkPacketSize
     putVal (body, static_cast<std::uint32_t> (framesPerPacket), 2); // iNetwFrameSizeFact
     putVal (body, 2, 1);                                     // numChan (stereo)
@@ -878,22 +907,23 @@ void JamulusClient::sendGainPanForChannel (int channelId, float gain, float pan)
     if (channelId < 0 || channelId > 255)
         return;
 
-    float bitsF = juce::jlimit (0.0f, 2.0f, gain);
-    std::uint32_t bits = 0;
-    std::memcpy (&bits, &bitsF, sizeof (bits));
+    // Upstream CreateChanGainMes / CreateChanPanMes: 1 byte channel id +
+    // 2 bytes value * 2^15. Jamulus pan is 0..1 with 0.5 centre; JamJar's
+    // mixer pan is -1..1 with 0 centre.
+    const auto toWire = [] (float v)
+    {
+        return static_cast<std::uint32_t> (juce::jlimit (0, 65535, static_cast<int> (v * 32768.0f)));
+    };
     {
         std::vector<std::uint8_t> body;
         putVal (body, static_cast<std::uint32_t> (channelId), 1);
-        putVal (body, bits, 4);
+        putVal (body, toWire (juce::jlimit (0.0f, 1.99f, gain)), 2);
         queueMessage (kMessChannelGain, body);
     }
-
-    float bitsP = juce::jlimit (-1.0f, 1.0f, pan);
-    std::memcpy (&bits, &bitsP, sizeof (bits));
     {
         std::vector<std::uint8_t> body;
         putVal (body, static_cast<std::uint32_t> (channelId), 1);
-        putVal (body, bits, 4);
+        putVal (body, toWire ((juce::jlimit (-1.0f, 1.0f, pan) + 1.0f) * 0.5f), 2);
         queueMessage (kMessChannelPan, body);
     }
 }
@@ -988,52 +1018,46 @@ void JamulusClient::handleDatagram (const std::uint8_t* data, std::size_t len)
 
 void JamulusClient::handleSplitContainer (const std::uint8_t* body, std::size_t len)
 {
-    std::size_t pos = 0;
-    const auto origId = getVal (body, len, pos, 2);
-    const auto numParts = getVal (body, len, pos, 1);
-    const auto partIdx = getVal (body, len, pos, 1);
-    const auto totalLen = getVal (body, len, pos, 4);
-    if (numParts == 0 || partIdx >= numParts || totalLen == 0
-        || totalLen > (1u << 20) || numParts > 255)
+    // Upstream PROTMESSID_SPECIAL_SPLIT_MESSAGE:
+    // 2 bytes ID | 1 byte number of parts | 1 byte split cnt | n bytes data
+    if (len < 4)
         return;
-
-    const auto n = static_cast<std::size_t> (numParts);
-    const auto total = static_cast<std::size_t> (totalLen);
+    std::size_t pos = 0;
+    const auto origId = static_cast<std::uint16_t> (getVal (body, len, pos, 2));
+    const auto numParts = static_cast<int> (getVal (body, len, pos, 1));
+    const auto partIdx = static_cast<int> (getVal (body, len, pos, 1));
+    if (numParts == 0 || partIdx >= numParts)
+        return;
 
     // (Re)start when the transfer identity changes or this is part 0.
-    if (splitNumParts != static_cast<int> (numParts)
-        || splitId != static_cast<std::uint16_t> (origId)
-        || splitStorage.size() != total + n
-        || partIdx == 0)
+    if (splitNumParts != numParts || splitId != origId || partIdx == 0)
     {
-        splitStorage.assign (total + n, 0);
-        splitNumParts = static_cast<int> (numParts);
-        splitId = static_cast<std::uint16_t> (origId);
+        splitParts.assign (static_cast<std::size_t> (numParts), {});
+        splitSeen.assign (static_cast<std::size_t> (numParts), false);
+        splitNumParts = numParts;
+        splitId = origId;
         splitReceived = 0;
     }
-    if (splitStorage.size() != total + n)
-        return;
 
-    const auto bitmapOffset = total;
-    auto& seen = splitStorage[bitmapOffset + partIdx];
-    if (seen != 0)
-        return; // duplicate part
-    seen = 1;
-
-    const auto payloadLen = std::min<std::size_t> (kMaxSplitPartPayload, len - pos);
-    const auto dstOffset = static_cast<std::size_t> (partIdx) * kMaxSplitPartPayload;
-    if (dstOffset + payloadLen <= total)
-        std::memcpy (splitStorage.data() + dstOffset, body + pos, payloadLen);
-
+    const auto idx = static_cast<std::size_t> (partIdx);
+    if (splitSeen[idx])
+        return; // duplicate (retransmitted) part
+    splitSeen[idx] = true;
+    splitParts[idx].assign (body + pos, body + len);
     ++splitReceived;
 
     if (splitReceived >= splitNumParts)
     {
-        dispatchProtocolMessage (splitId, 0, splitStorage.data(), total);
-        splitStorage.clear();
+        std::vector<std::uint8_t> whole;
+        for (const auto& part : splitParts)
+            whole.insert (whole.end(), part.begin(), part.end());
+        const auto id = splitId;
+        splitParts.clear();
+        splitSeen.clear();
         splitNumParts = 0;
         splitReceived = 0;
         splitId = 0;
+        dispatchProtocolMessage (id, 0, whole.data(), whole.size());
     }
 }
 
@@ -1234,11 +1258,14 @@ void JamulusClient::markJoined()
 
 void JamulusClient::handleConnClientsList (const std::uint8_t* body, std::size_t len)
 {
+    // Upstream EvaluateConClientListMes: no count field — entries run back
+    // to back until the body ends, each at least 12 bytes, in ascending
+    // server channel id order (which the level list relies on).
     std::size_t pos = 0;
-    const auto numChannels = getVal (body, len, pos, 2);
     std::unordered_map<int, PeerState> updated;
+    std::vector<int> order;
 
-    for (std::uint32_t i = 0; i < numChannels && pos + 8 <= len; ++i)
+    while (len - pos >= 12)
     {
         PeerState p;
         const auto chanId = static_cast<int> (getVal (body, len, pos, 1));
@@ -1250,18 +1277,17 @@ void JamulusClient::handleConnClientsList (const std::uint8_t* body, std::size_t
         p.city = getString (body, len, pos, 2);
         p.instrument = instrumentNameForIndex (instr);
         updated[chanId] = p;
+        order.push_back (chanId);
     }
 
     {
         const std::lock_guard lock (peersMutex);
+        channelOrder = std::move (order);
         for (auto& [id, np] : updated)
         {
             auto it = peers.find (id);
             if (it != peers.end())
                 np.level = it->second.level;
-            if (! channelLevels.empty()
-                && id >= 0 && id < static_cast<int> (channelLevels.size()))
-                np.level = channelLevels[static_cast<std::size_t> (id)];
             peers[id] = np;
         }
         for (auto it = peers.begin(); it != peers.end();)
@@ -1308,7 +1334,7 @@ void JamulusClient::handleVersionAndOs (const std::uint8_t* body, std::size_t le
 
     // Version >= 3.6.0 enables the per-frame sequence counter.
     const auto dot1 = ver.indexOfChar ('.');
-    const auto dot2 = dot1 >= 0 ? ver.indexOfChar ('.', dot1 + 1) : -1;
+    const auto dot2 = dot1 >= 0 ? ver.indexOfChar (dot1 + 1, '.') : -1;
     if (dot1 <= 0 || dot2 <= dot1)
         return;
     const auto major = ver.substring (0, dot1).getIntValue();
@@ -1332,23 +1358,27 @@ void JamulusClient::handleVersionAndOs (const std::uint8_t* body, std::size_t le
 
 void JamulusClient::handleChannelLevelList (const std::uint8_t* body, std::size_t len)
 {
-    // body = u8 hasLevels + u8 count + packed nibbles (high nibble first).
-    if (len < 2 || body[0] == 0)
-        return;
-    const auto count = std::min<std::size_t> (body[1], (len - 2) * 2);
-    std::vector<float> levels (count, 0.0f);
-    for (std::size_t i = 0; i < count; ++i)
+    // Upstream CLM_CHANNEL_LEVEL_LIST: one 4-bit level per connected client,
+    // two per byte with the earlier client in the LOW nibble; an odd count
+    // pads the last high nibble with 0xF. Entry i belongs to the i-th client
+    // of the connected-clients list. Levels run 0..NUM_STEPS_LED_BAR (8).
+    std::vector<float> levels;
+    levels.reserve (len * 2);
+    for (std::size_t b = 0; b < len; ++b)
     {
-        const auto byte = body[2 + i / 2];
-        const auto nib = (i % 2 == 0) ? (byte >> 4) : (byte & 0x0F);
-        levels[i] = static_cast<float> (nib) / 15.0f;
+        const int lo = body[b] & 0x0F;
+        const int hi = body[b] >> 4;
+        levels.push_back (juce::jlimit (0.0f, 1.0f, static_cast<float> (lo) / 8.0f));
+        if (b + 1 == len && hi == 0x0F)
+            break;
+        levels.push_back (juce::jlimit (0.0f, 1.0f, static_cast<float> (hi) / 8.0f));
     }
     {
         const std::lock_guard lock (peersMutex);
         channelLevels = std::move (levels);
-        for (auto& [id, p] : peers)
-            if (id >= 0 && id < static_cast<int> (channelLevels.size()))
-                p.level = channelLevels[static_cast<std::size_t> (id)];
+        for (std::size_t k = 0; k < channelOrder.size() && k < channelLevels.size(); ++k)
+            if (auto it = peers.find (channelOrder[k]); it != peers.end())
+                it->second.level = channelLevels[k];
     }
 }
 
@@ -1380,7 +1410,7 @@ void JamulusClient::handleAudioDatagram (const std::uint8_t* data, std::size_t l
     if (len % static_cast<std::size_t> (stride) != 0)
         return;
     const auto numFrames = static_cast<int> (len / stride);
-    if (numFrames <= 0 || numFrames > framesPerPacket * 2)
+    if (numFrames <= 0 || numFrames > 8)
         return;
 
     auto* dec = static_cast<OpusCustomDecoder*> (
@@ -1480,9 +1510,32 @@ void JamulusClient::netThreadEntry()
         opusDecoder.store (dec, std::memory_order_release);
     }
 
-    // Announce presence and ask for the welcome message.
+    // Servers behind NAT only answer an address the directory has told them
+    // about: on CLM_REQ_SERVER_LIST the directory asks every listed server
+    // to send CLM_EMPTY_MESSAGE to the requester, which opens the server's
+    // NAT to this socket. Upstream gets this for free because one socket
+    // both lists and connects; JamJar connects on its own socket, so ask the
+    // directory again from here until the server answers.
+    sockaddr_storage dirAddr {};
+    int dirAddrLen = 0;
+    const bool haveDirectory = sessionDirectory.host.isNotEmpty()
+        && resolveIpv4 (sessionDirectory.host, sessionDirectory.port, &dirAddr, dirAddrLen);
+    juce::int64 lastPunchMs = 0;
+    auto punch = [&]
+    {
+        if (! haveDirectory)
+            return;
+        const auto frame = buildMessageFrame (kClmReqServerList, 0, {});
+        sendDatagramTo (sock, frame.data(), static_cast<int> (frame.size()),
+                        &dirAddr, dirAddrLen);
+        lastPunchMs = juce::Time::getMillisecondCounter();
+    };
+    punch();
+
+    // Announce presence. No CLM welcome request: the server already sends
+    // its welcome message as chat once the channel is up, so asking for it
+    // too showed it twice.
     sendConnectionlessVersion();
-    sendConnectionless (kClmReqWelcomeMessage, {});
     sendNetwTransportProps();
 
     juce::int64 lastActivityMs = juce::Time::getMillisecondCounter();
@@ -1501,13 +1554,15 @@ void JamulusClient::netThreadEntry()
                                          static_cast<int> (buf.size()), &from, &fromLen);
         if (n > 0)
         {
-            sawAnyPacket = true;
-            lastActivityMs = now;
             const auto* a = reinterpret_cast<const sockaddr_in*> (&from);
             const auto* b = reinterpret_cast<const sockaddr_in*> (serverAddr.data());
             if (a->sin_addr.s_addr == b->sin_addr.s_addr
                 && ntohs (a->sin_port) == ntohs (b->sin_port))
             {
+                // Only the server counts: the directory's reply to the NAT
+                // punch also lands on this socket.
+                sawAnyPacket = true;
+                lastActivityMs = now;
                 handleDatagram (buf.data(), static_cast<std::size_t> (n));
             }
         }
@@ -1521,12 +1576,21 @@ void JamulusClient::netThreadEntry()
 #endif
             if (! timeout)
             {
-                setStatusDetail ("Jamulus socket error " + juce::String (err) + ".");
+                shutdownSession ("Jamulus socket error " + juce::String (err) + ".");
                 break;
             }
         }
 
         pumpProtocolQueue();
+
+        // Until the server answers, keep the NAT path open and say hello
+        // again (the first packets may have hit a closed NAT and been lost).
+        if (! sawAnyPacket && now - lastPunchMs >= 1500)
+        {
+            punch();
+            sendConnectionlessVersion();
+            sendNetwTransportProps();
+        }
 
         if (joined.load (std::memory_order_acquire) && now - lastPingMs >= 2000)
         {
@@ -1538,13 +1602,13 @@ void JamulusClient::netThreadEntry()
 
         if (! sawAnyPacket && now - sessionStartMs > 15000)
         {
-            setStatusDetail ("No response from Jamulus server "
+            shutdownSession ("No response from Jamulus server "
                              + settings.serverHost + ":" + juce::String (settings.serverPort) + ".");
             break;
         }
         if (joined.load (std::memory_order_acquire) && now - lastActivityMs > 30000)
         {
-            setStatusDetail ("Jamulus server stopped responding.");
+            shutdownSession ("Jamulus server stopped responding.");
             break;
         }
     }
@@ -1580,13 +1644,13 @@ void JamulusClient::codecThreadEntry()
         : nullptr;
     if (enc != nullptr)
     {
+        // Constant bit rate, as upstream (OPUS_SET_VBR (0), complexity 1 for
+        // the double-size frame encoder). No OPUS_SET_BITRATE: with CBR and a
+        // bitrate set, Opus 1.5's standalone opus_custom_encode() calls
+        // ec_enc_shrink() on a null range coder and crashes. Passing the exact
+        // coded-byte count to opus_custom_encode() gives the same CBR frame.
         opus_custom_encoder_ctl (enc, OPUS_SET_VBR (0));
-        opus_custom_encoder_ctl (enc, OPUS_SET_BITRATE (
-            codedBytesPerFrame * 8 * kJamulusSampleRate / kFrameSizeSamples));
-        opus_custom_encoder_ctl (enc, OPUS_SET_PACKET_LOSS_PERC (20));
         opus_custom_encoder_ctl (enc, OPUS_SET_COMPLEXITY (1));
-        opus_custom_encoder_ctl (enc, OPUS_SET_SIGNAL (OPUS_SIGNAL_MUSIC));
-        opus_custom_encoder_ctl (enc, OPUS_SET_INBAND_FEC (0));
     }
     opusEncoder.store (enc, std::memory_order_release);
 
@@ -1669,20 +1733,27 @@ void JamulusClient::codecThreadEntry()
             {
                 const auto written = opus_custom_encode (
                     enc, framePcm.data(), kFrameSizeSamples,
-                    opusOut.data(), static_cast<int> (opusOut.size()));
-                const auto codedLen = written > 0 ? written : codedBytesPerFrame;
-                const auto slot = static_cast<std::size_t> (packetCounter % framesPerPacket);
-                auto* dst = encodePacket.data() + slot * (codedBytesPerFrame + 1);
-                std::memset (dst, 0, codedBytesPerFrame);
+                    opusOut.data(), codedBytesPerFrame);
+                const auto codedLen = written > 0 ? written : 0;
+                // Upstream CConvBuf layout: each frame is its coded bytes,
+                // then (only once the counter is negotiated) one sequence byte.
+                const auto counter = useSequenceCounter.load (std::memory_order_acquire) ? 1 : 0;
+                const auto stride = static_cast<std::size_t> (codedBytesPerFrame + counter);
+                const auto slot = static_cast<std::size_t> (framesInPacket);
+                auto* dst = encodePacket.data() + slot * stride;
+                std::memset (dst, 0, static_cast<std::size_t> (codedBytesPerFrame));
                 std::memcpy (dst, opusOut.data(),
-                             std::min<int> (codedLen, codedBytesPerFrame));
-                dst[codedBytesPerFrame] = packetCounter;
+                             static_cast<std::size_t> (std::min<int> (codedLen, codedBytesPerFrame)));
+                if (counter != 0)
+                    dst[codedBytesPerFrame] = packetCounter;
                 ++packetCounter;
+                ++framesInPacket;
 
-                if ((packetCounter % framesPerPacket) == 0)
+                if (framesInPacket >= framesPerPacket)
                 {
+                    framesInPacket = 0;
                     sendDatagramTo (sock, encodePacket.data(),
-                                    static_cast<int> (encodePacket.size()),
+                                    static_cast<int> (stride * static_cast<std::size_t> (framesPerPacket)),
                                     serverAddr.data(), serverAddrLen);
                     lastEncodeTime = nowT;
                 }
@@ -1721,7 +1792,7 @@ void JamulusClient::browseThreadEntry()
     if (! resolveIpv4 (directorySettings.host, directorySettings.port,
                        &dirAddr, dirAddrLen))
     {
-        setStatusDetail ("Could not resolve Jamulus directory "
+        setBrowseStatus ("Could not resolve Jamulus directory "
                          + directorySettings.host + ".");
         browsing.store (false, std::memory_order_release);
         return;
@@ -1730,7 +1801,7 @@ void JamulusClient::browseThreadEntry()
     SocketType sock = INVALID_SOCKET;
     if (! openUdpSocket (sock))
     {
-        setStatusDetail ("Could not create the directory UDP socket.");
+        setBrowseStatus ("Could not create the directory UDP socket.");
         browsing.store (false, std::memory_order_release);
         return;
     }
@@ -1770,15 +1841,67 @@ void JamulusClient::browseThreadEntry()
         sendDatagramTo (s, frame.data(), static_cast<int> (frame.size()), addr, addrLen);
     };
 
+    // Like the official connect dialog: show servers the moment the
+    // directory's list arrives, ping each one as soon as it is known, and
+    // fill in pings as they come back.
     const auto t0 = juce::Time::getMillisecondCounter();
-    const auto phase1End = t0 + 6000;
-    const auto phase2Duration = 3500;
-    juce::int64 phase2End = 0;
+    juce::int64 firstListMs = 0;
     int reqCount = 0;
     juce::int64 lastReq = 0;
-    bool phase2 = false;
     bool resent = false;
     bool pinged = false;
+    bool dirty = false;
+    juce::int64 lastPublishMs = 0;
+
+    auto pingEntry = [&] (const RawEntry& e)
+    {
+        sockaddr_storage sa {};
+        int saLen = 0;
+        if (! resolveIpv4 (e.host, e.port, &sa, saLen))
+            return;
+        std::vector<std::uint8_t> body;
+        putVal (body, static_cast<std::uint32_t> (juce::Time::getMillisecondCounter() - browseStartMs), 4);
+        putVal (body, 0, 1); // 1-byte client count (CLM_PING_MS_WITHNUMCLIENTS)
+        sendClmFrame (sock, &sa, saLen, kClmPingMsWithNumClients, body);
+        pinged = true;
+    };
+
+    auto publish = [&]
+    {
+        std::vector<ServerInfo> out;
+        out.reserve (entries.size());
+        for (const auto& [key, e] : entries)
+        {
+            ServerInfo si;
+            si.host = e.host;
+            si.port = e.port;
+            si.name = e.name;
+            si.city = e.city;
+            si.maxClients = e.maxClients;
+            si.userCount = e.userCount;
+            si.pingMs = e.pingMs;
+            si.permanent = e.permanent;
+            out.push_back (si);
+        }
+        // Lowest ping first, like the official client's default; servers that
+        // have not answered a ping follow, then those registered without a name.
+        std::sort (out.begin(), out.end(), [] (const ServerInfo& a, const ServerInfo& b) {
+            const bool aPinged = a.pingMs >= 0.0f, bPinged = b.pingMs >= 0.0f;
+            if (aPinged != bPinged)
+                return aPinged;
+            if (a.name.isEmpty() != b.name.isEmpty())
+                return b.name.isEmpty();
+            if (aPinged && a.pingMs != b.pingMs)
+                return a.pingMs < b.pingMs;
+            return a.name.compareIgnoreCase (b.name) < 0;
+        });
+        {
+            const std::lock_guard lock (serversMutex);
+            serverList = std::move (out);
+        }
+        dirty = false;
+        lastPublishMs = juce::Time::getMillisecondCounter();
+    };
 
     // Full CLM_SERVER_LIST datagrams routinely exceed 4 KB; on Windows a
     // short buffer makes recvfrom fail with WSAEMSGSIZE and drop the list.
@@ -1786,62 +1909,28 @@ void JamulusClient::browseThreadEntry()
     sockaddr_storage from {};
     int fromLen = 0;
 
-    while (! quit.load (std::memory_order_acquire))
+    while (! juce::Thread::currentThreadShouldExit())
     {
         const auto now = juce::Time::getMillisecondCounter();
-        // Only the ping phase ends the loop; the end of phase 1 must fall
-        // through to the branch below, which sends the pings and starts it.
-        if (phase2 && now >= phase2End)
+        if (firstListMs != 0 ? now - firstListMs >= 3500 : now - t0 >= 6000)
             break;
 
-        if (! phase2)
+        if (dirty && now - lastPublishMs >= 100)
+            publish();
+
+        if (firstListMs == 0 && now - lastReq >= 900 && reqCount < 5)
         {
-            if (now - lastReq >= 900 && reqCount < 5)
-            {
-                lastReq = now;
-                ++reqCount;
-                sendClmFrame (sock, &dirAddr, dirAddrLen, kClmReqServerList, {});
-            }
-            // Lists usually arrive well under a second after the request;
-            // allow a short grace for the full list, then start pinging.
-            if (now >= phase1End || (! entries.empty() && now - t0 >= 1500))
-            {
-                phase2 = true;
-                phase2End = now + phase2Duration;
-                // Ping each discovered server once for occupancy/RTT.
-                int i = 0;
-                for (const auto& [key, e] : entries)
-                {
-                    if (++i > 80)
-                        break;
-                    sockaddr_storage sa {};
-                    int saLen = 0;
-                    if (resolveIpv4 (e.host, e.port, &sa, saLen))
-                    {
-                        std::vector<std::uint8_t> body;
-                        putVal (body, static_cast<std::uint32_t> (now - browseStartMs), 4);
-                        putVal (body, 0, 1); // 1-byte client count (CLM_PING_MS_WITHNUMCLIENTS)
-                        sendClmFrame (sock, &sa, saLen, kClmPingMsWithNumClients, body);
-                        pinged = true;
-                    }
-                }
-            }
+            lastReq = now;
+            ++reqCount;
+            sendClmFrame (sock, &dirAddr, dirAddrLen, kClmReqServerList, {});
         }
-        else if (! resent && now > phase2End - 2500)
+
+        // One more ping round for servers whose first reply was lost.
+        if (firstListMs != 0 && ! resent && now - firstListMs >= 1200)
         {
             resent = true;
             for (const auto& [key, e] : entries)
-            {
-                sockaddr_storage sa {};
-                int saLen = 0;
-                if (resolveIpv4 (e.host, e.port, &sa, saLen))
-                {
-                    std::vector<std::uint8_t> body;
-                    putVal (body, static_cast<std::uint32_t> (now - browseStartMs), 4);
-                    putVal (body, 0, 1); // 1-byte client count (CLM_PING_MS_WITHNUMCLIENTS)
-                    sendClmFrame (sock, &sa, saLen, kClmPingMsWithNumClients, body);
-                }
-            }
+                pingEntry (e);
         }
 
         fromLen = 0;
@@ -1898,6 +1987,7 @@ void JamulusClient::browseThreadEntry()
                 if (it == entries.end())
                 {
                     entries[key] = e;
+                    pingEntry (e);
                 }
                 else
                 {
@@ -1911,6 +2001,9 @@ void JamulusClient::browseThreadEntry()
                     }
                 }
             }
+            if (firstListMs == 0)
+                firstListMs = juce::Time::getMillisecondCounter();
+            dirty = true;
         }
         else if (id == kClmPingMsWithNumClients)
         {
@@ -1937,46 +2030,15 @@ void JamulusClient::browseThreadEntry()
                 if (it->second.pingMs < 0.0f || rtt < it->second.pingMs)
                     it->second.pingMs = rtt;
                 it->second.userCount = numClients;
+                dirty = true;
             }
         }
     }
 
     closeSocketFd (sock);
-
-    std::vector<ServerInfo> out;
-    out.reserve (entries.size());
-    for (const auto& [key, e] : entries)
-    {
-        ServerInfo s;
-        s.host = e.host;
-        s.port = e.port;
-        s.name = e.name;
-        s.city = e.city;
-        s.maxClients = e.maxClients;
-        s.userCount = e.userCount;
-        s.pingMs = e.pingMs;
-        s.permanent = e.permanent;
-        out.push_back (s);
-    }
-    // Lowest ping first, like the official client's default; servers that
-    // never answered a ping follow, then those registered without a name.
-    std::sort (out.begin(), out.end(), [] (const ServerInfo& a, const ServerInfo& b) {
-        const bool aPinged = a.pingMs >= 0.0f, bPinged = b.pingMs >= 0.0f;
-        if (aPinged != bPinged)
-            return aPinged;
-        if (a.name.isEmpty() != b.name.isEmpty())
-            return b.name.isEmpty();
-        if (aPinged && a.pingMs != b.pingMs)
-            return a.pingMs < b.pingMs;
-        return a.name.compareIgnoreCase (b.name) < 0;
-    });
-
-    {
-        const std::lock_guard lock (serversMutex);
-        serverList = std::move (out);
-    }
+    publish();
     browsing.store (false, std::memory_order_release);
-    setStatusDetail ("Jamulus directory: " + juce::String (serverList.size())
+    setBrowseStatus ("Jamulus directory: " + juce::String (serverList.size())
                      + " servers" + (pinged ? " (pinged)" : "") + ".");
 }
 

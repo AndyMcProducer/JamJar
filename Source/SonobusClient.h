@@ -65,6 +65,14 @@ public:
         std::vector<float> channelLevels;
     };
 
+    // One line of SonoBus group chat, or a join/leave notice.
+    struct ChatMessage
+    {
+        juce::String sender;
+        juce::String text;
+        bool         isEvent { false };
+    };
+
     struct PublicGroupInfo
     {
         juce::String name;
@@ -106,6 +114,14 @@ public:
     // join. Not fired for user-initiated leaveRoom(). The owner must marshal
     // to the message thread before touching engine state.
     std::function<void()> onConnectionLost;
+
+    // Fired (on a client thread) for incoming SonoBus chat and for peers
+    // joining or leaving. The owner must marshal before touching its state.
+    std::function<void (const ChatMessage&)> onChat;
+
+    // Sends a chat line to every peer in the group, the way SonoBus does:
+    // an OSC "/sb/chat" message straight to each peer's endpoint.
+    void sendChat (const juce::String& text);
 
     // --- ninjam::RealtimeAudioEndpoint -------------------------------------
     // Called on the audio device thread. Must not allocate or block.

@@ -1194,6 +1194,22 @@ juce::var CompanionEngine::getState()
         }
     }
     sonobusObject.setProperty ("peers", juce::var { sonobusPeers });
+
+    juce::Array<juce::var> sonobusChat;
+    {
+        std::lock_guard<std::mutex> lock (sonobusChatMutex);
+        sonobusChat.ensureStorageAllocated (static_cast<int> (sonobusChatLog.size()));
+        for (const auto& message : sonobusChatLog)
+        {
+            auto chatState = makeObject();
+            auto& chatObject = objectFor (chatState);
+            chatObject.setProperty ("sender", message.sender);
+            chatObject.setProperty ("text", message.text);
+            chatObject.setProperty ("event", message.isEvent);
+            sonobusChat.add (chatState);
+        }
+    }
+    sonobusObject.setProperty ("chat", juce::var { sonobusChat });
     sonobusObject.setProperty ("peerCount",
                                static_cast<juce::int64> (sonobusPeers.size()));
     rootObject.setProperty ("sonobus", sonobusState);
@@ -1961,6 +1977,14 @@ juce::var CompanionEngine::handleSonobusJoin (const juce::var& payload)
 
     if (sonobusClient == nullptr)
         sonobusClient = std::make_unique<SonobusClient>();
+    {
+        std::lock_guard<std::mutex> lock (sonobusChatMutex);
+        sonobusChatLog.clear();
+    }
+    // Client threads call this; the log has its own lock.
+    sonobusClient->onChat = [this] (const SonobusClient::ChatMessage& message) {
+        appendSonobusChat (message);
+    };
     sonobusClient->onConnectionLost = [this]
     {
         // Runs on the client's net thread — hop to the message thread before
@@ -2070,6 +2094,14 @@ juce::var CompanionEngine::handleSonobusPublic (const juce::var& payload)
 #endif
 }
 
+void CompanionEngine::appendSonobusChat (const SonobusClient::ChatMessage& message)
+{
+    std::lock_guard<std::mutex> lock (sonobusChatMutex);
+    sonobusChatLog.push_back (message);
+    while (sonobusChatLog.size() > 200)
+        sonobusChatLog.pop_front();
+}
+
 void CompanionEngine::leaveSonobusRoom()
 {
     if (sonobusClient == nullptr)
@@ -2126,13 +2158,28 @@ juce::var CompanionEngine::handleNinjamJoin (const juce::var& payload)
         && portValue != static_cast<double> (port))
         port = static_cast<int> (portValue);
 
-    // NINJAM user names are server credentials, not display names: public
-    // servers like ninbot only accept "anonymous:" logins or registered
-    // accounts, so the JamJar display name must not leak in here. Leave
-    // empty for the client's anonymous:xxxx fallback.
+    // NINJAM user names are server credentials: public servers like ninbot
+    // only accept "anonymous:" logins or registered accounts. Without an
+    // account, log in the way the standard client does, "anonymous:<name>",
+    // so others see the profile name (the server shows it as name@ip).
     auto username = stringProperty (payload, "ninjamUsername").trim();
     if (username.length() > 64)
         return makeResponse (false, "NINJAM user names are limited to 64 characters.");
+    juce::String chatName = username;
+    if (username.isEmpty())
+    {
+        // Keep to characters NINJAM servers accept in a user name.
+        juce::String safe;
+        for (auto c : stringProperty (payload, "displayName").trim())
+            if (juce::CharacterFunctions::isLetterOrDigit (c) || c == '_' || c == '-')
+                safe += juce::String::charToString (c);
+        safe = safe.substring (0, 32);
+        if (safe.isNotEmpty() && safe != "JamJarmusician")
+        {
+            username = "anonymous:" + safe;
+            chatName = safe;
+        }
+    }
 
     const auto password = stringProperty (payload, "ninjamPassword");
     auto channelName = stringProperty (payload, "ninjamChannel").trim();
@@ -2177,9 +2224,9 @@ juce::var CompanionEngine::handleNinjamJoin (const juce::var& payload)
     audio.setRealtimeAudioEndpoint (ninjamClient.get());
 
     ninjamServer = server + ":" + juce::String (port);
-    ninjamUsername = username.isEmpty()
+    ninjamUsername = chatName.isEmpty()
         ? juce::String ("anonymous")
-        : username;
+        : chatName;
     roomId = server;
     roomJoinRequested = true;
     roomPeers.clear();
@@ -2321,11 +2368,16 @@ juce::var CompanionEngine::handleJamulusJoin (const juce::var& payload)
     };
     jamulusClient->onConnectionLost = [this]
     {
+        // The client only signals from its net thread; joining its threads
+        // and closing the socket happens here, on the message thread. Skip
+        // it if a newer session became active before this ran.
         juce::MessageManager::callAsync ([this]
         {
+            if (jamulusClient == nullptr || jamulusClient->isActive())
+                return;
             roomJoinRequested = false;
-            if (jamulusClient != nullptr)
-                lastNetworkDetail = jamulusClient->getStatusDetail();
+            lastNetworkDetail = jamulusClient->getStatusDetail();
+            leaveJamulusRoom();
         });
     };
 
@@ -2360,9 +2412,8 @@ juce::var CompanionEngine::handleJamulusJoin (const juce::var& payload)
 
 juce::var CompanionEngine::handleJamulusDirectory (const juce::var& payload)
 {
-    // Browsing the directory is connectionless: it replaces any current
-    // Jamulus session but leaves JamJar rooms untouched.
-    leaveJamulusRoom();
+    // Browsing the directory is connectionless and runs beside any live
+    // Jamulus session (the list refreshes itself while you are in a server).
 
     auto directory = stringProperty (payload, "jamulusDirectory").trim();
     if (directory.isEmpty())
@@ -2407,10 +2458,12 @@ juce::var CompanionEngine::handleJamulusDirectory (const juce::var& payload)
     jamulusClient->browseDirectory (directorySettings);
 
     jamulusDirectory = directory + ":" + juce::String (port);
-    jamulusUsername = username;
-    roomJoinRequested = false;
-    lastNetworkError.clear();
-    lastNetworkDetail = "Fetching the Jamulus server directory from " + jamulusDirectory + ".";
+    if (! jamulusClient->isActive())
+    {
+        jamulusUsername = username;
+        lastNetworkError.clear();
+        lastNetworkDetail = "Fetching the Jamulus server directory from " + jamulusDirectory + ".";
+    }
 
     auto payloadState = makeObject();
     objectFor (payloadState).setProperty ("accepted", true);
@@ -3152,6 +3205,24 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
     if (message.length() > 512)
         return makeResponse (false, "Chat messages are limited to 512 characters.");
 
+#if NINJAM_HAS_AOO
+    if (sonobusClient != nullptr && sonobusClient->isActive())
+    {
+        // SonoBus peers don't echo chat back, so log our own line here.
+        sonobusClient->sendChat (message);
+        SonobusClient::ChatMessage echo;
+        echo.sender = sonobusUsername.isEmpty() ? juce::String ("you") : sonobusUsername;
+        echo.text = message;
+        appendSonobusChat (echo);
+
+        auto result = makeObject();
+        objectFor (result).setProperty ("queued", true);
+        objectFor (result).setProperty ("transported", true);
+        objectFor (result).setProperty ("detail", "Sent to the Sonobus group.");
+        return makeResponse (true, {}, result);
+    }
+#endif
+
 #if NINJAM_HAS_NINJAM_PROTOCOL
     if (ninjamClient != nullptr && ninjamClient->isActive())
     {
@@ -3172,11 +3243,9 @@ juce::var CompanionEngine::handleChatSend (const juce::var& payload)
 #if NINJAM_HAS_JAMULUS
     if (jamulusClient != nullptr && jamulusClient->isActive())
     {
+        // No local echo: the Jamulus server sends every chat line back to
+        // all clients, the sender included (with its timestamp).
         jamulusClient->sendChat (message);
-        JamulusClient::ChatMessage echo;
-        echo.sender = jamulusUsername.isEmpty() ? juce::String ("you") : jamulusUsername;
-        echo.text = message;
-        appendJamulusChat (echo);
 
         auto result = makeObject();
         objectFor (result).setProperty ("queued", true);
