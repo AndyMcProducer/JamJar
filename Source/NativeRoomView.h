@@ -42,7 +42,7 @@ private:
 
     juce::var dispatchCommand (const char* method, const juce::var& payload = {});
     juce::var peerMixState (const juce::String& peerId) const;
-    void joinOrLeave();
+    void joinOrLeave (bool joinOnly = false);
     void joinListedRoom (const juce::String& roomIdText,
                          const juce::String& kind,
                          const juce::String& mode);

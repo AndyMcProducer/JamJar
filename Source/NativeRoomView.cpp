@@ -1412,12 +1412,23 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     publicRoomList.setColour (juce::ListBox::outlineColourId, lineColour);
     refreshRoomsButton.onClick = [this]
     {
+        // Refresh the list the selected room type shows. None of these may
+        // touch a session you are in (the engine keeps a Sonobus group live).
         if (sonobusButton.getToggleState())
         {
             dispatchCommand ("sonobus.public", makeVarObject (
                 { { "displayName", profileName.getText().trim().isNotEmpty()
                                     ? profileName.getText().trim()
                                     : juce::String ("JamJar musician") } }));
+        }
+        else if (jamulusButton.getToggleState())
+        {
+            lastJamulusFetchMs = juce::Time::getMillisecondCounter();
+            requestJamulusDirectory();
+        }
+        else if (ninjamButton.getToggleState())
+        {
+            fetchNinjamServers (false);
         }
         else
         {
@@ -1690,12 +1701,16 @@ void NativeRoomView::persistProfileFields()
 // Join / leave
 // ---------------------------------------------------------------------------
 
-void NativeRoomView::joinOrLeave()
+void NativeRoomView::joinOrLeave (bool joinOnly)
 {
     const auto room = propVar (lastState, "room");
-    if (propBool (room, "connected") || propBool (room, "joinRequested"))
+    if (! joinOnly && (propBool (room, "connected") || propBool (room, "joinRequested")))
     {
         dispatchCommand ("room.leave");
+        // Leaving a Sonobus group closes its connection, and with it the
+        // live group list; start browsing again so the list stays up.
+        if (sonobusButton.getToggleState())
+            refreshRoomsButton.onClick();
         return;
     }
 
@@ -1779,6 +1794,25 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
                                      const juce::String& kind,
                                      const juce::String& mode)
 {
+    // Picking from the list while in a session: the room you are already in
+    // is a no-op; any other room switches to it. Never treat it as "Leave".
+    bool switching = false;
+    {
+        const auto room = propVar (lastState, "room");
+        if (propBool (room, "connected") || propBool (room, "joinRequested"))
+        {
+            const auto currentId = propString (room, "id");
+            const auto currentMode = propString (room, "mode");
+            const bool sameMode = currentMode == mode
+                                  || (mode.isEmpty() && currentMode == "interval");
+            if (sameMode && currentId.isNotEmpty()
+                && (id == currentId || id.startsWith (currentId + ":")))
+                return;
+            dispatchCommand ("room.leave");
+            switching = true;
+        }
+    }
+
     roomId.setText (id, juce::dontSendNotification);
 
     // Mirror the directory entry's signal path so the join payload matches
@@ -1806,7 +1840,9 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
         intervalModeButton.setToggleState (! wantRealtime, juce::dontSendNotification);
     }
 
-    joinOrLeave();
+    // After the leave above, lastState still says "connected" until the next
+    // poll, so force the join path.
+    joinOrLeave (switching);
 }
 
 const juce::Array<juce::var>* NativeRoomView::serverChatLog (const juce::var& state)
@@ -2571,7 +2607,8 @@ void NativeRoomView::applyState (const juce::var& state)
     const auto sonobusBrowsing = propBool (sonobus, "browsing");
     juce::Array<juce::var> sonobusRooms;
     juce::String sonobusSignature;
-    if (sonobusBrowsing)
+    // The client keeps watching public groups while in one, so list them
+    // whether browsing or joined.
     {
         if (const auto* groups = propArray (sonobus, "publicGroups"))
         {
@@ -2598,7 +2635,8 @@ void NativeRoomView::applyState (const juce::var& state)
         lastSonobusGroupSignature = sonobusSignature;
         // Sonobus groups own the list only while the Sonobus type is
         // selected; otherwise the JamJar directory stays on screen.
-        sonobusListShown = sonobusBrowsing && sonobusButton.getToggleState();
+        sonobusListShown = (sonobusBrowsing || ! sonobusRooms.isEmpty())
+                           && sonobusButton.getToggleState();
         if (sonobusButton.getToggleState())
         {
             roomListModel->rooms = sonobusRooms;

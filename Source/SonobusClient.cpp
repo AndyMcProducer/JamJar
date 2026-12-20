@@ -449,7 +449,20 @@ bool SonobusClient::openTransport()
 
 void SonobusClient::joinRoom (JoinSettings newSettings)
 {
+    // Keep the group list on screen across the join (leaveRoom clears it);
+    // the watch below keeps it current while in the group.
+    std::map<juce::String, int> keptGroups;
+    {
+        const std::lock_guard lock (publicGroupsMutex);
+        keptGroups = publicGroups;
+    }
+
     leaveRoom();
+
+    {
+        const std::lock_guard lock (publicGroupsMutex);
+        publicGroups = std::move (keptGroups);
+    }
 
     settings = std::move (newSettings);
     normaliseSettings();
@@ -466,8 +479,10 @@ void SonobusClient::joinRoom (JoinSettings newSettings)
         return;
 
     // The server only accepts group operations after login completes, so the
-    // join is deferred to the CONNECT_EVENT in clientEventHandler.
+    // join is deferred to the CONNECT_EVENT in clientEventHandler. Watch the
+    // public groups too, like SonoBus does while connected.
     pendingJoin.store (true, std::memory_order_release);
+    pendingWatch.store (true, std::memory_order_release);
 
     active.store (true, std::memory_order_release);
     setStatusDetail ("Connecting to " + serverHost + ":" + juce::String (serverPort)

@@ -975,6 +975,25 @@ juce::var CompanionEngine::getState()
         std::unordered_map<int, float> sonobusPeerGains;
         std::unordered_map<int, float> sonobusPeerPans;
         int sonobusIndex = 0;
+        {
+            // Your own strip first, like a JamJar room: SonoBus peer lists
+            // never include yourself. It meters the live input.
+            auto selfState = makeObject();
+            auto& selfObject = objectFor (selfState);
+            selfObject.setProperty ("id", "sonobus-self");
+            selfObject.setProperty ("displayName", sonobusUsername);
+            selfObject.setProperty ("country", juce::String());
+            selfObject.setProperty ("instrument", sonobusGroup);
+            selfObject.setProperty ("self", true);
+            selfObject.setProperty ("host", false);
+            selfObject.setProperty ("intervalPeak", 0.0f);
+            selfObject.setProperty ("level", 0.0f);
+            selfObject.setProperty ("channels", 2);
+            selfObject.setProperty ("channelLevels", juce::var {});
+            selfObject.setProperty ("releasedAudioIntervals", 0);
+            selfObject.setProperty ("lastReleasedInterval", 0);
+            peers.add (selfState);
+        }
         for (const auto& info : sonobusPeers)
         {
             const auto sonobusPeerId = juce::String ("sonobus-") + juce::String (info.id);
@@ -1022,6 +1041,24 @@ juce::var CompanionEngine::getState()
         const auto mixPans = peerMixPans();
         std::unordered_map<std::string, float> userGains;
         std::unordered_map<std::string, float> userPans;
+        {
+            // NINJAM's user list never includes yourself; add your own strip.
+            auto selfState = makeObject();
+            auto& selfObject = objectFor (selfState);
+            selfObject.setProperty ("id", "ninjam-self");
+            selfObject.setProperty ("displayName", ninjamUsername);
+            selfObject.setProperty ("country", juce::String());
+            selfObject.setProperty ("instrument", juce::String ("ninjam"));
+            selfObject.setProperty ("self", true);
+            selfObject.setProperty ("host", false);
+            selfObject.setProperty ("intervalPeak", 0.0f);
+            selfObject.setProperty ("level", 0.0f);
+            selfObject.setProperty ("channels", 2);
+            selfObject.setProperty ("channelLevels", juce::var {});
+            selfObject.setProperty ("releasedAudioIntervals", 0);
+            selfObject.setProperty ("lastReleasedInterval", 0);
+            peers.add (selfState);
+        }
         for (const auto& info : ninjamPeers)
         {
             const auto nameKey = info.userName.toStdString();
@@ -2027,8 +2064,19 @@ juce::var CompanionEngine::handleSonobusJoin (const juce::var& payload)
 juce::var CompanionEngine::handleSonobusPublic (const juce::var& payload)
 {
 #if NINJAM_HAS_AOO
-    // Browsing replaces any current Sonobus session but leaves JamJar rooms
-    // untouched — the picked group only joins once the user selects it.
+    // While in a group the client already watches the public group list, so
+    // a refresh has nothing to do — and leaving would drop the session.
+    if (sonobusClient != nullptr && sonobusClient->isActive() && ! sonobusClient->isBrowsing())
+    {
+        auto payloadState = makeObject();
+        objectFor (payloadState).setProperty ("accepted", true);
+        objectFor (payloadState).setProperty ("browsing", false);
+        objectFor (payloadState).setProperty ("detail", "The group list updates live while you are in a group.");
+        return makeResponse (true, {}, payloadState);
+    }
+
+    // Browsing replaces a browse-only Sonobus connection but leaves JamJar
+    // rooms untouched — the picked group only joins once the user selects it.
     leaveSonobusRoom();
 
     auto server = stringProperty (payload, "sonobusServer").trim();
