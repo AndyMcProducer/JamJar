@@ -349,7 +349,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/JamJar-*-linux-x64-*.tar.gz
+            dist/JamJar-*-linux-x64*.tar.gz
             dist/jamjar_*.deb
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: false
