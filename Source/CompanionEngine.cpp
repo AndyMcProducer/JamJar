@@ -268,19 +268,25 @@ CompanionEngine::CompanionEngine (bool pluginHost)
 
     if (! pluginHost)
     {
-        if (const auto result = audio.start(); result.failed())
+        // Open the musician's saved route (an explicit, previously successful
+        // choice) directly, so startup opens one device instead of the OS
+        // default followed by a driver switch. A renamed or removed endpoint
+        // falls back to the default and says so.
+        const auto savedRoute = loadAudioDevicePreference();
+        if (const auto result = audio.start (savedRoute.has_value() ? &*savedRoute : nullptr);
+            result.failed())
+        {
             startupError = result.getErrorMessage();
+        }
+        else if (savedRoute.has_value() && ! audio.isUsingRoute (*savedRoute))
+        {
+            audioHardwareError = "Saved audio setup is unavailable; using the default device instead.";
+        }
     }
 
     // Populate native-owned snapshots before the first WebView navigation.
     // The page receives these over the ordinary state channel, so a one-shot
     // native-function completion cannot leave every hardware control disabled.
-    refreshAudioHardwareCatalog();
-    // Restore only an explicit, previously successful user route. The same
-    // AudioEngine validation path used by device.select is retained here so a
-    // renamed or removed endpoint can never be blindly reopened.
-    if (! pluginHost)
-        restoreAudioDevicePreference();
     refreshAudioHardwareCatalog();
 #if NINJAM_HAS_OPUS_CODEC
     refreshCameraHardwareCatalog();
@@ -2915,37 +2921,26 @@ juce::PropertiesFile* CompanionEngine::getUserPreferences()
     return preferences.getUserSettings();
 }
 
-void CompanionEngine::restoreAudioDevicePreference()
+std::optional<AudioEngine::DeviceRoute> CompanionEngine::loadAudioDevicePreference()
 {
     auto* settings = getUserPreferences();
     if (settings == nullptr || ! settings->getBoolValue (audioPreferencePresentKey, false))
-        return;
+        return std::nullopt;
 
-    const auto type = settings->getValue (audioPreferenceTypeKey).trim();
-    const auto input = settings->getValue (audioPreferenceInputKey);
-    const auto output = settings->getValue (audioPreferenceOutputKey);
-    const auto inputChannels = settings->getValue (audioPreferenceInputChannelsKey);
-    const auto outputChannels = settings->getValue (audioPreferenceOutputChannelsKey);
+    AudioEngine::DeviceRoute route;
+    route.type = settings->getValue (audioPreferenceTypeKey).trim();
+    route.input = settings->getValue (audioPreferenceInputKey);
+    route.output = settings->getValue (audioPreferenceOutputKey);
+    route.inputChannels = settings->getValue (audioPreferenceInputChannelsKey);
+    route.outputChannels = settings->getValue (audioPreferenceOutputChannelsKey);
 
     // A valid user selection always names its driver. Ignore a partial or
     // hand-edited settings file instead of turning an OS default into an
     // implicit saved route.
-    if (type.isEmpty())
-        return;
+    if (route.type.isEmpty())
+        return std::nullopt;
 
-    if (const auto result = audio.selectDevice (type,
-                                                input,
-                                                output,
-                                                inputChannels,
-                                                outputChannels);
-        result.failed())
-    {
-        audioHardwareError = "Saved audio setup is unavailable: " + result.getErrorMessage();
-        return;
-    }
-
-    startupError.clear();
-    audioHardwareError.clear();
+    return route;
 }
 
 void CompanionEngine::saveAudioDevicePreference (const juce::String& type,

@@ -133,8 +133,20 @@ public:
     AudioEngine(const AudioEngine&) = delete;
     AudioEngine& operator= (const AudioEngine&) = delete;
 
-    juce::Result start();
+    // A musician's saved device route: driver type, endpoint names and
+    // hex channel masks, as device.select takes them.
+    struct DeviceRoute
+    {
+        juce::String type, input, output, inputChannels, outputChannels;
+    };
+
+    // Opens savedRoute directly when given (one device open), falling back to
+    // the OS default if it is unavailable. Opening the default first and then
+    // switching driver costs a second open plus JUCE's 1.5 s settle delay.
+    juce::Result start (const DeviceRoute* savedRoute = nullptr);
     void stop();
+    // True when the open device is the route's driver and endpoints.
+    bool isUsingRoute (const DeviceRoute& route);
 
     AudioDeviceStatus getStatus() const;
     juce::var listDevices();

@@ -223,7 +223,7 @@ private:
                             const juce::var& payload = {});
     [[nodiscard]] juce::var makeHardwareState() const;
     void refreshAudioHardwareCatalog();
-    void restoreAudioDevicePreference();
+    std::optional<AudioEngine::DeviceRoute> loadAudioDevicePreference();
     void saveAudioDevicePreference (const juce::String& type,
                                     const juce::String& input,
                                     const juce::String& output,

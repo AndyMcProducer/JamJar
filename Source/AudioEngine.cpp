@@ -665,7 +665,7 @@ AudioEngine::~AudioEngine()
     stop();
 }
 
-juce::Result AudioEngine::start()
+juce::Result AudioEngine::start (const DeviceRoute* savedRoute)
 {
     if (pluginHostMode.load (std::memory_order_acquire))
         return juce::Result::fail ("JamJar audio is driven by the host inside a plugin.");
@@ -673,9 +673,35 @@ juce::Result AudioEngine::start()
     if (running.load (std::memory_order_acquire))
         return juce::Result::ok();
 
-    // Request input and output. JUCE will select the best available defaults,
-    // and the user can later choose an ASIO device through device.select.
-    const auto error = deviceManager.initialise (2, 2, nullptr, true);
+    // Request input and output. Without a saved route JUCE selects the best
+    // available defaults, and the user can later choose an ASIO device
+    // through device.select.
+    auto routeHasOutputMask = false;
+    juce::String error;
+
+    if (savedRoute != nullptr && savedRoute->type.isNotEmpty())
+    {
+        juce::XmlElement route ("DEVICESETUP");
+        route.setAttribute ("deviceType", savedRoute->type);
+        route.setAttribute ("audioInputDeviceName", savedRoute->input);
+        route.setAttribute ("audioOutputDeviceName", savedRoute->output);
+        route.setAttribute ("audioDeviceRate", targetSampleRate);
+
+        juce::BigInteger mask;
+        if (parseChannelMask (savedRoute->inputChannels, mask))
+            route.setAttribute ("audioDeviceInChans", mask.toString (2));
+        if (parseChannelMask (savedRoute->outputChannels, mask))
+        {
+            route.setAttribute ("audioDeviceOutChans", mask.toString (2));
+            routeHasOutputMask = true;
+        }
+
+        error = deviceManager.initialise (2, 2, &route, true);
+    }
+    else
+    {
+        error = deviceManager.initialise (2, 2, nullptr, true);
+    }
 
     if (error.isNotEmpty())
         return juce::Result::fail (error);
@@ -695,11 +721,23 @@ juce::Result AudioEngine::start()
     // Some Windows endpoint defaults expose only channel 1 despite a stereo
     // endpoint being available. Automatic routes should begin with a real
     // CH 1 + CH 2 pair; an explicit channel choice remains untouched.
-    ensureAutomaticStereoOutputPair();
+    if (! routeHasOutputMask || ! isUsingRoute (*savedRoute))
+        ensureAutomaticStereoOutputPair();
 
     deviceManager.addAudioCallback (this);
     running.store (true, std::memory_order_release);
     return juce::Result::ok();
+}
+
+bool AudioEngine::isUsingRoute (const DeviceRoute& route)
+{
+    if (deviceManager.getCurrentAudioDevice() == nullptr
+        || deviceManager.getCurrentAudioDeviceType() != route.type)
+        return false;
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    return (route.input.isEmpty() || setup.inputDeviceName == route.input)
+        && (route.output.isEmpty() || setup.outputDeviceName == route.output);
 }
 
 void AudioEngine::stop()
