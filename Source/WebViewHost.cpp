@@ -704,6 +704,9 @@ void WebViewHost::publishState()
         object.setProperty ("hostPeerId", room->getProperty ("hostPeerId"));
         object.setProperty ("peerCount", room->getProperty ("peerCount"));
         object.setProperty ("peers", room->getProperty ("peers"));
+        object.setProperty ("sonobus", root->getProperty ("sonobus"));
+        object.setProperty ("ninjam", root->getProperty ("ninjam"));
+        object.setProperty ("jamulus", root->getProperty ("jamulus"));
         object.setProperty ("peerConnectionCount", nativeTransport != nullptr
                                                     ? nativeTransport->getProperty ("peerConnectionCount")
                                                     : juce::var { 0 });
@@ -724,7 +727,10 @@ void WebViewHost::publishState()
         // clock. It must never be presented as a live room clock in the UI.
         const auto roomConnected = static_cast<bool> (room->getProperty ("connected"));
         const auto roomMode = room->getProperty ("mode").toString();
-        if (roomConnected && roomMode == "interval")
+        // NINJAM rooms expose the same clock fields through their own
+        // server-authoritative tempo, so they reuse the interval timing
+        // events for the deck UI.
+        if (roomConnected && (roomMode == "interval" || roomMode == "ninjam"))
         {
             auto timingPayload = makeObject();
             auto& timing = objectFor (timingPayload);

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- productbuild distribution for the JamJar installer: three optional
+     choices (app, VST3, AU), all selected by default. @VERSION@ is filled in
+     by build-pkg.sh. -->
+<installer-gui-script minSpecVersion="2">
+    <title>JamJar @VERSION@</title>
+    <options customize="always" require-scripts="false" hostArchitectures="arm64"/>
+    <!-- CI builds Apple Silicon only; add x86_64 once it builds universal. -->
+    <domains enable_localSystem="true"/>
+
+    <choices-outline>
+        <line choice="app"/>
+        <line choice="vst3"/>
+        <line choice="au"/>
+    </choices-outline>
+
+    <choice id="app" title="JamJar app"
+            description="The standalone JamJar app, installed in Applications.">
+        <pkg-ref id="com.jamjar.app"/>
+    </choice>
+    <choice id="vst3" title="VST3 plugin"
+            description="Installed in /Library/Audio/Plug-Ins/VST3 for any VST3 host.">
+        <pkg-ref id="com.jamjar.vst3"/>
+    </choice>
+    <choice id="au" title="Audio Unit plugin"
+            description="Installed in /Library/Audio/Plug-Ins/Components for Logic, GarageBand and other AU hosts.">
+        <pkg-ref id="com.jamjar.au"/>
+    </choice>
+
+    <pkg-ref id="com.jamjar.app" version="@VERSION@">JamJar-app.pkg</pkg-ref>
+    <pkg-ref id="com.jamjar.vst3" version="@VERSION@">JamJar-vst3.pkg</pkg-ref>
+    <pkg-ref id="com.jamjar.au" version="@VERSION@">JamJar-au.pkg</pkg-ref>
+</installer-gui-script>

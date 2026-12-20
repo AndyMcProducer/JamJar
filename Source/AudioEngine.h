@@ -6,6 +6,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ninjam
@@ -70,6 +72,52 @@ struct RemotePlayoutWriteResult
     std::uint64_t totalDroppedSamples = 0;
     std::uint64_t totalDiscontinuities = 0;
     bool clearPending = false;
+};
+
+// Implemented by transports that need direct real-time audio access, e.g.
+// the Sonobus/AOO peer which streams mic audio and mixes received peers into
+// the output. AudioEngine invokes these methods on the device callback
+// thread; implementations must not allocate, lock, or block.
+// Per-peer pan as a stereo balance: -1 = hard left, 0 = centre, +1 = hard
+// right. Centre leaves both sides at unity, so a stereo source keeps its
+// width and level until it is panned; panning attenuates the far side
+// linearly.
+inline void panToBalanceGains (float pan, float& leftGain, float& rightGain) noexcept
+{
+    const float p = pan < -1.0f ? -1.0f : (pan > 1.0f ? 1.0f : pan);
+    leftGain = p > 0.0f ? 1.0f - p : 1.0f;
+    rightGain = p < 0.0f ? 1.0f + p : 1.0f;
+}
+
+// Per-peer gain lookup for maps from CompanionEngine::peerMixGains(). A peer
+// with no entry plays at the map's "*" default when present -- that is how
+// solo silences peers whose mix was never touched -- and at unity otherwise.
+inline float peerMixGainFor (const std::unordered_map<std::string, float>& gains,
+                             const std::string& peerId)
+{
+    if (const auto it = gains.find (peerId); it != gains.end())
+        return it->second;
+    if (const auto it = gains.find ("*"); it != gains.end())
+        return it->second;
+    return 1.0f;
+}
+
+class RealtimeAudioEndpoint
+{
+public:
+    virtual ~RealtimeAudioEndpoint() = default;
+    // `left`/`right` are the engine's selected capture lanes (post any
+    // dev-tone substitution) and may be nullptr when no input is routed.
+    virtual void audioInputAvailable (const float* left,
+                                      const float* right,
+                                      int numSamples) noexcept = 0;
+    // `left`/`right` are the selected output channel buffers after local
+    // monitoring and queued remote playout have been mixed in; they may be
+    // nullptr when no output pair is selected. Implementations should add
+    // their audio into these buffers.
+    virtual void audioOutputRequested (float* left,
+                                       float* right,
+                                       int numSamples) noexcept = 0;
 };
 
 // Owns the native audio device. The callback only copies audio into a
@@ -170,6 +218,11 @@ public:
     // attempt; the flag is also honoured by listDevices consumers.
     void setPluginHostMode (bool enabled) noexcept;
     [[nodiscard]] bool isPluginHostMode() const noexcept;
+
+    // Registers at most one realtime endpoint. The pointer is stored
+    // atomically and read once per audio block; callers must clear it before
+    // destroying the endpoint. Passing nullptr disables the hook.
+    void setRealtimeAudioEndpoint (RealtimeAudioEndpoint* endpoint) noexcept;
 
 private:
     class CaptureRing final
@@ -385,6 +438,7 @@ private:
     std::atomic<int> captureInputChannel1 { -1 };
     std::atomic<int> playoutOutputChannel0 { -1 };
     std::atomic<int> playoutOutputChannel1 { -1 };
+    std::atomic<RealtimeAudioEndpoint*> realtimeAudioEndpoint { nullptr };
 };
 
 } // namespace ninjam

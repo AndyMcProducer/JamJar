@@ -206,8 +206,13 @@ void RealtimeMediaWorker::drainLocalCapture()
     std::array<float*, 2> planar { capturePlanar[0].data(), capturePlanar[1].data() };
     for (int index = 0; index < maximumCaptureDrainsPerIteration; ++index)
     {
+        // Only drain what still fits in the current 20 ms frame. Draining a
+        // whole frame on top of a partly filled one overran captureInterleaved
+        // (debug: "array subscript out of range"; release: memory corruption).
+        const auto frameSize = static_cast<std::size_t> (opusSamplesPerFrame);
+        const auto room = frameSize - std::min (capturedFrames, frameSize);
         const auto drained = settings.audioEngine->drainCapturedAudio (
-            planar.data(), settings.captureChannels, static_cast<int> (opusSamplesPerFrame));
+            planar.data(), settings.captureChannels, static_cast<int> (room));
         if (drained.samplesRead <= 0)
             break;
 
@@ -374,6 +379,8 @@ void RealtimeMediaWorker::mixOneOutputFrame()
     const auto nowMicros = monotonicNowMicros();
     const auto mixGains = settings.peerMixGains ? settings.peerMixGains()
                                               : std::unordered_map<std::string, float> {};
+    const auto mixPans = settings.peerMixPans ? settings.peerMixPans()
+                                            : std::unordered_map<std::string, float> {};
 
     int contributors = 0;
     for (auto& [peerId, queue] : peerAudio)
@@ -396,14 +403,17 @@ void RealtimeMediaWorker::mixOneOutputFrame()
         if (source == nullptr)
             continue;
 
-        const auto mixIterator = mixGains.find (peerId);
-        const auto sourceGain = mixIterator != mixGains.end() ? mixIterator->second : 1.0f;
+        const auto sourceGain = ninjam::peerMixGainFor (mixGains, peerId);
         const auto effectiveGain = std::clamp (sourceGain, 0.0f, 2.0f);
+        const auto panIterator = mixPans.find (peerId);
+        float panLeft = 1.0f, panRight = 1.0f;
+        ninjam::panToBalanceGains (panIterator != mixPans.end() ? panIterator->second : 0.0f,
+                                   panLeft, panRight);
         ++contributors;
         for (std::size_t frame = 0; frame < opusSamplesPerFrame; ++frame)
         {
-            left[frame] += (*source)[frame * 2] * effectiveGain;
-            right[frame] += (*source)[frame * 2 + 1] * effectiveGain;
+            left[frame] += (*source)[frame * 2] * effectiveGain * panLeft;
+            right[frame] += (*source)[frame * 2 + 1] * effectiveGain * panRight;
         }
     }
 

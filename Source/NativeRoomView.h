@@ -34,17 +34,21 @@ private:
     class CogButton;
     class AudioSettingsPanel;
     class RoomLookAndFeel;
+    class VideoWallWindow;
+    class RailDivider;
 
     void timerCallback() override;
     void applyState (const juce::var& state);
 
     juce::var dispatchCommand (const char* method, const juce::var& payload = {});
     juce::var peerMixState (const juce::String& peerId) const;
-    void joinOrLeave();
+    void joinOrLeave (bool joinOnly = false);
     void joinListedRoom (const juce::String& roomIdText,
                          const juce::String& kind,
                          const juce::String& mode);
     void sendChat();
+    static const juce::Array<juce::var>* serverChatLog (const juce::var& state);
+    juce::String serverChatText;
     void dispatchDeviceSelect (const char* changedControl = "device");
     void setAudioSettingsVisible (bool shouldBeVisible);
     void updateAudioDeviceRows();
@@ -53,7 +57,16 @@ private:
     void saveProfile();
     void persistProfileFields();
 
-    void fetchPublicRooms();
+    // quiet: background auto-refresh; no button text change or error banner.
+    void fetchPublicRooms (bool quiet = false);
+    // Fetches the live NINJAM public server list (autosong.ninjam.com).
+    void fetchNinjamServers (bool quiet = false);
+    void requestJamulusDirectory();
+    juce::String selectedJamulusDirectory() const;
+    // Show the directory rooms matching the selected room type.
+    void applyRoomListFilter();
+    // A room type was picked: reload Sonobus groups or the JamJar directory.
+    void refreshRoomListForMode();
     void repopulateAudioDevices();
     void applyAudioCatalog (const juce::var& hardware);
     void applyCameraCatalog (const juce::var& hardware);
@@ -61,6 +74,8 @@ private:
     void updateStageTile (const juce::var& video);
     VideoTile* localPreviewTile();
     void recordPeerMix (const juce::String& peerId, const juce::var& patch);
+    void setVideoWallVisible (bool shouldBeVisible);
+    void layoutPeerStrips();
 
     // Declared first so it is destroyed after every child that draws with it.
     std::unique_ptr<RoomLookAndFeel> lookAndFeel;
@@ -73,6 +88,9 @@ private:
     juce::ToggleButton intervalModeButton { "Interval" };
     juce::ToggleButton realtimeModeButton { "Realtime" };
     juce::ToggleButton hangoutButton { "Hangout" };
+    juce::ToggleButton sonobusButton { "Sonobus" };
+    juce::ToggleButton ninjamButton { "Ninjam" };
+    juce::ToggleButton jamulusButton { "Jamulus" };
     juce::ToggleButton listedButton { "Public" };
     juce::TextButton joinButton { "Join" };
     juce::Label statusLabel;
@@ -89,6 +107,7 @@ private:
     juce::ComboBox audioOutputChannelsBox;
     std::unique_ptr<AudioSettingsPanel> audioSettingsPanel;
     juce::Label roomsHeading;
+    juce::ComboBox jamulusDirectoryBox;   // Jamulus genre directories
     juce::Label cameraHeading;
     juce::Label sessionHeading;
     juce::ComboBox cameraBox;
@@ -101,10 +120,19 @@ private:
     juce::Viewport peerViewport;
     juce::Component peerStripHost;
     std::vector<std::unique_ptr<PeerStrip>> peerStrips;
+    // The tiles are owned here; the stage tile is shown in the pop-out video
+    // wall window (declared after it, so the window is destroyed first).
+    std::unique_ptr<VideoTile> ownedStageTile;
+    std::unique_ptr<VideoTile> ownedLocalTile;
     VideoTile* stageTile = nullptr;
     VideoTile* localTile = nullptr;
+    std::unique_ptr<VideoWallWindow> videoWallWindow;
+    juce::TextButton videoWallButton { "Video wall" };
 
     // --- right rail: chat ---
+    std::unique_ptr<RailDivider> chatDivider;
+    int chatRailWidth = 300;
+    juce::Rectangle<int> chatPanelBounds;
     juce::TextEditor chatInput;
     juce::TextButton chatSendButton { "Send" };
     juce::TextEditor chatLog;
@@ -128,6 +156,13 @@ private:
     bool cameraRunning = false;
     bool audioTypeHasSeparateIO = true;
     int frameTick = 0;
+    bool directoryFetchInFlight = false;
+    juce::uint32 lastDirectoryFetchMs = 0;
+    juce::String lastDirectoryBody;
+    juce::Array<juce::var> directoryRooms;
+    bool ninjamFetchInFlight = false;
+    juce::uint32 lastNinjamFetchMs = 0;
+    juce::String lastNinjamListBody;
     std::uint64_t localPreviewGeneration = 0;
 
     struct RemoteVideoEntry
@@ -142,6 +177,12 @@ private:
     std::uint64_t stageGeneration = 0;
     std::uint32_t stageFrameIndex = 0;
     bool stageIsIntervalTake = false;
+    juce::String lastSonobusGroupSignature;
+    bool lastSonobusBrowsing = false;
+    bool sonobusListShown = false;
+    bool lastJamulusBrowsing = false;
+    juce::String lastJamulusSignature;
+    juce::uint32 lastJamulusFetchMs = 0;
 };
 
 } // namespace ninjam

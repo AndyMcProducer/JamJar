@@ -4,6 +4,16 @@
 #include "IntervalProtocol.h"
 #include "MediaFoundationVideo.h"
 #include "NativeSignalingTransport.h"
+#if NINJAM_HAS_AOO
+#include "SonobusClient.h"
+#endif
+// NinjamClient.h is self-contained (chalkwalk types are forward-declared),
+// so it can be included even in builds without the protocol library; only
+// its .cpp is conditional.
+#include "NinjamClient.h"
+// JamulusClient.h is likewise self-contained; its .cpp needs the Opus
+// custom-mode API and is only compiled when NINJAM_HAS_JAMULUS is set.
+#include "JamulusClient.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 
@@ -175,6 +185,22 @@ public:
 private:
     juce::var handleRoomJoin (const juce::var& payload);
     juce::var handleRoomLeave();
+#if NINJAM_HAS_AOO
+    juce::var handleSonobusJoin (const juce::var& payload);
+    juce::var handleSonobusPublic (const juce::var& payload);
+    void leaveSonobusRoom();
+#endif
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    juce::var handleNinjamJoin (const juce::var& payload);
+    void leaveNinjamRoom();
+    void appendNinjamChat (const NinjamClient::ChatMessage& message);
+#endif
+#if NINJAM_HAS_JAMULUS
+    juce::var handleJamulusJoin (const juce::var& payload);
+    juce::var handleJamulusDirectory (const juce::var& payload);
+    void leaveJamulusRoom();
+    void appendJamulusChat (const JamulusClient::ChatMessage& message);
+#endif
     juce::var handleRoomScheduleTempo (const juce::var& payload);
     juce::var handleHangoutSettings (const juce::var& payload);
     juce::var handlePlaybackUpdate (const juce::var& payload);
@@ -276,6 +302,28 @@ private:
     void announceRealtimeVideoFormat (const media::H264CaptureAccessUnit& accessUnit);
 #endif
 
+#if NINJAM_HAS_AOO
+    // Sonobus (AOO/aoonet) room state. The client owns its own UDP socket and
+    // per-peer Opus streams; it taps AudioEngine through the realtime audio
+    // endpoint hook instead of the signalling/WebRTC transport. Declared
+    // BEFORE `audio` so the device (and its callback) is stopped before the
+    // client is destroyed — member teardown runs in reverse order.
+    std::unique_ptr<SonobusClient> sonobusClient;
+#endif
+
+    // NINJAM protocol client (TCP control + interval Ogg Vorbis). Same
+    // realtime-endpoint integration as SonobusClient; declared before `audio`
+    // for the same teardown-order reason. Harmless when the protocol library
+    // is absent — it simply never gets joined.
+    std::unique_ptr<NinjamClient> ninjamClient;
+
+#if NINJAM_HAS_JAMULUS
+    // Jamulus protocol client (UDP + Opus). Same realtime-endpoint
+    // integration; declared before `audio` for the same teardown-order
+    // reason.
+    std::unique_ptr<JamulusClient> jamulusClient;
+#endif
+
     AudioEngine audio;
     // Native, per-user device preferences survive WebView profile rotation and
     // are intentionally limited to hardware choices and click gain.
@@ -328,9 +376,45 @@ private:
         RoomIntervalClock clock;
     };
     std::optional<AppliedMetronomeClock> appliedMetronomeClock;
+    // NINJAM has no RoomIntervalClock; the metronome epoch is synthesized
+    // from the interval clock's beat position and re-derived on tempo
+    // changes or grid drift. See syncNinjamMetronomeClock().
+    std::int64_t ninjamMetronomeEpochMicros = 0;
+    int ninjamMetronomeBpm = 0;
+    int ninjamMetronomeBpi = 0;
+    void syncNinjamMetronomeClock();
     std::atomic<std::int64_t> serverClockOffsetMicros { 0 };
     std::atomic<bool> hasServerClockOffset { false };
     bool roomJoinRequested = false;
+
+#if NINJAM_HAS_AOO
+    juce::String sonobusGroup;
+    juce::String sonobusServer;
+    juce::String sonobusUsername;
+    mutable std::mutex sonobusChatMutex;
+    std::deque<SonobusClient::ChatMessage> sonobusChatLog;
+    void appendSonobusChat (const SonobusClient::ChatMessage& message);
+#endif
+
+#if NINJAM_HAS_NINJAM_PROTOCOL
+    juce::String ninjamServer;
+    juce::String ninjamUsername;
+    mutable std::mutex ninjamChatMutex;
+    std::deque<NinjamClient::ChatMessage> ninjamChatLog;
+    // Stable peer ids for room.peerMix: "ninjam-N" assigned per username on
+    // first sight so a volume/mute adjustment survives roster churn (the
+    // sorted peer index would re-key the mix on every join/part).
+    std::unordered_map<std::string, juce::String> ninjamPeerIds;
+    int ninjamPeerIdCounter = 0;
+#endif
+
+#if NINJAM_HAS_JAMULUS
+    juce::String jamulusServer;
+    juce::String jamulusUsername;
+    juce::String jamulusDirectory;
+    mutable std::mutex jamulusChatMutex;
+    std::deque<JamulusClient::ChatMessage> jamulusChatLog;
+#endif
 
     // A single owned snapshot prevents the native renderer from retaining a
     // Media Foundation buffer, queuing camera work, or synchronizing with the
@@ -412,13 +496,18 @@ private:
     struct RemotePeerMix
     {
         float gain = 1.0f;
+        float pan = 0.0f;   // -1 left .. +1 right
         bool muted = false;
         bool solo = false;
     };
     mutable std::mutex peerMixMutex;
     std::unordered_map<std::string, RemotePeerMix> peerMix;
     [[nodiscard]] std::unordered_map<std::string, float> peerMixGains() const;
+    [[nodiscard]] std::unordered_map<std::string, float> peerMixPans() const;
     juce::var handlePeerMix (const juce::var& payload);
+    // Pushes the current peer mix straight into the NINJAM / Sonobus
+    // clients so a fader move is heard now, not at the next getState poll.
+    void pushRemoteClientMix();
     // Cached from the non-activating native device catalogue so a persisted
     // symbolic link can be restored only when it still exists.
     std::vector<video::MediaFoundationCameraDevice> cameraHardwareDevices;
