@@ -946,7 +946,7 @@ juce::var CompanionEngine::getState()
             auto& peerObject = objectFor (peerState);
             peerObject.setProperty ("id", "jamulus-" + juce::String (info.channelId));
             peerObject.setProperty ("displayName", info.userName);
-            peerObject.setProperty ("country", juce::String());
+            peerObject.setProperty ("country", info.country);
             peerObject.setProperty ("instrument", info.instrument.isNotEmpty()
                                                        ? info.instrument
                                                        : juce::String ("jamulus"));
@@ -1756,6 +1756,8 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
 #if NINJAM_HAS_JAMULUS
     if (stringProperty (payload, "mode").trim().toLowerCase() == "jamulus")
         return handleJamulusJoin (payload);
+
+    leaveJamulusRoom();
 #endif
 
     leaveNinjamRoom();

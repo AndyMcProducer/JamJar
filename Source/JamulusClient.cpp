@@ -105,6 +105,27 @@ juce::String instrumentNameForIndex (int index)
     return {};
 }
 
+// Jamulus sends countries as Qt 5 QLocale::Country values. Only the countries
+// JamJar has flags for are mapped.
+juce::String countryForWireCode (int code)
+{
+    struct Entry { int code; const char* iso; };
+    static constexpr Entry entries[] = {
+        { 10, "AR" }, { 13, "AU" }, { 14, "AT" }, { 21, "BE" }, { 30, "BR" }, { 38, "CA" },
+        { 43, "CL" }, { 44, "CN" }, { 47, "CO" }, { 57, "CZ" }, { 58, "DK" }, { 64, "EG" },
+        { 73, "FI" }, { 74, "FR" }, { 82, "DE" }, { 85, "GR" }, { 97, "HK" }, { 99, "IS" },
+        { 100, "IN" }, { 101, "ID" }, { 104, "IE" }, { 105, "IL" }, { 106, "IT" }, { 108, "JP" },
+        { 114, "KR" }, { 130, "MY" }, { 139, "MX" }, { 151, "NL" }, { 154, "NZ" }, { 157, "NG" },
+        { 161, "NO" }, { 169, "PE" }, { 170, "PH" }, { 172, "PL" }, { 173, "PT" }, { 178, "RU" },
+        { 190, "SG" }, { 195, "ZA" }, { 197, "ES" }, { 205, "SE" }, { 206, "CH" }, { 208, "TW" },
+        { 211, "TH" }, { 217, "TR" }, { 222, "UA" }, { 224, "GB" }, { 225, "US" }, { 232, "VN" }
+    };
+    for (const auto& entry : entries)
+        if (entry.code == code)
+            return entry.iso;
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // Socket helpers (same pattern as SonobusClient.cpp)
 // ---------------------------------------------------------------------------
@@ -2059,6 +2080,7 @@ std::vector<JamulusClient::PeerInfo> JamulusClient::getPeers() const
         pi.userName = p.userName;
         pi.city = p.city;
         pi.instrument = p.instrument;
+        pi.country = countryForWireCode (p.country);
         pi.skillLevel = p.skillLevel;
         pi.level = p.level;
         pi.self = (id == myId);

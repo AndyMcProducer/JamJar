@@ -1,4 +1,5 @@
 #include "NativeRoomView.h"
+#include "CountryFlags.h"
 
 #include <juce_graphics/juce_graphics.h>
 #include <juce_data_structures/juce_data_structures.h>
@@ -69,13 +70,6 @@ const juce::Array<juce::var>* propArray (const juce::var& object, const char* na
     return dyn != nullptr ? dyn->getProperty (name).getArray() : nullptr;
 }
 
-juce::String flagEmoji (const juce::String& country)
-{
-    // Regional-indicator pairs need surrogate handling in JUCE strings; the
-    // strip only uses this as a small badge, so the plain code is enough.
-    return country.toUpperCase();
-}
-
 } // namespace
 
 // Displays one bounded JPEG snapshot letterboxed inside its bounds. The
@@ -99,7 +93,28 @@ public:
         }
     }
 
-    void clear() { image = {}; repaint(); }
+    void clear()
+    {
+        if (image.isValid())
+        {
+            image = {};
+            repaint();
+        }
+    }
+
+    // The flag shown, dimmed, while there is no picture.
+    void setCountry (const juce::String& code)
+    {
+        const auto wanted = code.trim().toUpperCase();
+        if (wanted == country)
+            return;
+        country = wanted;
+        flag.reset();
+        if (const auto svg = countryFlagSvg (country.toStdString()); ! svg.empty())
+            if (const auto xml = juce::parseXML (juce::String (svg)))
+                flag = juce::Drawable::createFromSVG (*xml);
+        repaint();
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -116,7 +131,18 @@ public:
         }
         else
         {
-            g.setColour (mutedColour);
+            if (flag != nullptr)
+            {
+                // Cover the tile; the flag artwork is a 60 x 40 canvas.
+                juce::Graphics::ScopedSaveState state (g);
+                const auto area = getLocalBounds().toFloat();
+                const auto scale = juce::jmax (area.getWidth() / 60.0f, area.getHeight() / 40.0f);
+                g.reduceClipRegion (getLocalBounds());
+                flag->draw (g, 0.4f, juce::AffineTransform::scale (scale)
+                                         .translated (area.getCentreX() - 30.0f * scale,
+                                                      area.getCentreY() - 20.0f * scale));
+            }
+            g.setColour (flag != nullptr ? textColour : mutedColour);
             g.setFont (uiFont (11.0f));
             g.drawFittedText ("NO VIDEO", getLocalBounds(),
                               juce::Justification::centred, 1);
@@ -125,6 +151,8 @@ public:
 
 private:
     juce::Image image;
+    juce::String country;
+    std::unique_ptr<juce::Drawable> flag;
 };
 
 // ---------------------------------------------------------------------------
@@ -395,7 +423,7 @@ public:
     void setInfo (const juce::String& name, const juce::String& instrumentText,
                   const juce::String& country, bool isHost, bool self)
     {
-        juce::ignoreUnused (country);
+        cameraTile.setCountry (country);
         const auto changed = name != displayName || instrumentText != instrument
                           || isHost != host || self != isSelf;
         displayName = name.isNotEmpty() ? name : "Peer";
@@ -1170,15 +1198,25 @@ const char* const kCountries[] = {
     "RU — Russia", "UA — Ukraine", "IS — Iceland", "GR — Greece"
 };
 
+// Labels read "GR - Greece" (with a long dash): the code is everything before
+// the first space.
 juce::String countryCodeFromLabel (const juce::String& label)
 {
-    const auto open = label.lastIndexOfChar ('(');
-    const auto close = label.lastIndexOfChar (')');
-    if (open >= 0 && close > open)
-        return label.substring (open + 1, close).toUpperCase();
-    if (label.length() == 2)
-        return label.toUpperCase();
-    return {};
+    const auto code = label.upToFirstOccurrenceOf (" ", false, false).toUpperCase();
+    return code.length() == 2 ? code : juce::String();
+}
+
+// The first entry clears the choice.
+const char* const kNoInstrument = "No instrument";
+const char* const kInstruments[] = {
+    "Vocals", "Guitar", "Bass", "Keys", "Piano", "Synth", "Organ", "Drums", "Percussion",
+    "Violin", "Viola", "Cello", "Flute", "Clarinet", "Saxophone", "Trumpet", "Trombone",
+    "Harp", "Harmonica", "Banjo", "Mandolin", "Ukulele", "Accordion", "Theremin", "Turntables"
+};
+
+juce::String instrumentFromBox (const juce::ComboBox& box)
+{
+    return box.getSelectedId() <= 1 ? juce::String() : box.getText().trim();
 }
 
 // Well-known public NINJAM servers, shown instantly while the live list
@@ -1237,19 +1275,16 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
 {
     setOpaque (true);
 
-    juce::PropertiesFile::Options profileOptions;
-    profileOptions.applicationName = "JamJar";
-    profileOptions.filenameSuffix = ".settings";
-    profileOptions.folderName = "JamJar";
-    profileOptions.osxLibrarySubFolder = "Application Support";
-    profileOptions.storageFormat = juce::PropertiesFile::storeAsXML;
-    profileSettings = std::make_unique<juce::PropertiesFile> (profileOptions);
+    // Share the engine's settings store. A second PropertiesFile on the same
+    // path would overwrite the engine's values, and the engine would undo ours.
+    profileSettings = engine.getUserPreferences();
+    jassert (profileSettings != nullptr);
 
     lookAndFeel = std::make_unique<RoomLookAndFeel>();
     setLookAndFeel (lookAndFeel.get());
 
     // --- top bar ---
-    for (auto* editor : { &profileName, &profileInstrument, &roomId, &chatInput })
+    for (auto* editor : { &profileName, &roomId, &chatInput })
     {
         editor->setFont (uiFont (RoomLookAndFeel::controlFont));
         editor->setJustification (juce::Justification::centredLeft);
@@ -1263,14 +1298,31 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     joinButton.getProperties().set ("primary", true);
     profileName.setTextToShowWhenEmpty ("Display name", mutedColour);
     profileName.setText (profileSettings->getValue ("profile.name"));
+    profileCountry.setTextWhenNothingSelected ("Country");
     for (const auto* country : kCountries)
         profileCountry.addItem (juce::CharPointer_UTF8 (country), profileCountry.getNumItems() + 1);
     const auto savedCountry = profileSettings->getValue ("profile.country");
     for (int i = 1; i <= profileCountry.getNumItems(); ++i)
-        if (countryCodeFromLabel (profileCountry.getItemText (i)) == savedCountry)
+        if (countryCodeFromLabel (profileCountry.getItemText (i - 1)) == savedCountry)
             profileCountry.setSelectedId (i, juce::dontSendNotification);
-    profileInstrument.setTextToShowWhenEmpty ("Instrument", mutedColour);
-    profileInstrument.setText (profileSettings->getValue ("profile.instrument"));
+    profileInstrument.setTextWhenNothingSelected ("Instrument");
+    profileInstrument.addItem (kNoInstrument, 1);
+    for (const auto* instrument : kInstruments)
+        profileInstrument.addItem (instrument, profileInstrument.getNumItems() + 1);
+    if (const auto saved = profileSettings->getValue ("profile.instrument").trim(); saved.isNotEmpty())
+    {
+        int savedId = 0;
+        for (int i = 2; i <= profileInstrument.getNumItems(); ++i)
+            if (profileInstrument.getItemText (i - 1).equalsIgnoreCase (saved))
+                savedId = i;
+        if (savedId == 0)
+        {
+            // Typed in before this was a list: keep it as a choice.
+            savedId = profileInstrument.getNumItems() + 1;
+            profileInstrument.addItem (saved, savedId);
+        }
+        profileInstrument.setSelectedId (savedId, juce::dontSendNotification);
+    }
     roomId.setTextToShowWhenEmpty ("room-id", mutedColour);
     roomId.setInputRestrictions (64, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
     intervalModeButton.setClickingTogglesState (true);
@@ -1344,6 +1396,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
             realtimeModeButton.setToggleState (false, juce::dontSendNotification);
             hangoutButton.setToggleState (false, juce::dontSendNotification);
             sonobusButton.setToggleState (false, juce::dontSendNotification);
+            jamulusButton.setToggleState (false, juce::dontSendNotification);
             roomsHeading.setText ("NINJAM SERVERS", juce::dontSendNotification);
         }
         else
@@ -1402,7 +1455,7 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
 
     profileName.onTextChange = [this] { persistProfileFields(); };
     profileCountry.onChange = [this] { persistProfileFields(); };
-    profileInstrument.onTextChange = [this] { persistProfileFields(); };
+    profileInstrument.onChange = [this] { persistProfileFields(); };
 
     // --- left rail ---
     roomListModel = std::make_unique<RoomListModel> (*this);
@@ -1693,7 +1746,7 @@ void NativeRoomView::persistProfileFields()
         return;
     profileSettings->setValue ("profile.name", profileName.getText());
     profileSettings->setValue ("profile.country", countryCodeFromLabel (profileCountry.getText()));
-    profileSettings->setValue ("profile.instrument", profileInstrument.getText());
+    profileSettings->setValue ("profile.instrument", instrumentFromBox (profileInstrument));
     profileSettings->saveIfNeeded();
 }
 
@@ -1766,9 +1819,8 @@ void NativeRoomView::joinOrLeave (bool joinOnly)
     const auto country = countryCodeFromLabel (profileCountry.getText());
     if (country.isNotEmpty())
         payload.getDynamicObject()->setProperty ("country", country);
-    if (profileInstrument.getText().trim().isNotEmpty())
-        payload.getDynamicObject()->setProperty ("instrument",
-                                                  profileInstrument.getText().trim());
+    if (const auto instrument = instrumentFromBox (profileInstrument); instrument.isNotEmpty())
+        payload.getDynamicObject()->setProperty ("instrument", instrument);
 
     dispatchCommand ("room.join", payload);
 }
@@ -1828,7 +1880,7 @@ void NativeRoomView::joinListedRoom (const juce::String& id,
                           : mode == "jamulus" ? "JAMULUS SERVERS"
                                              : "PUBLIC ROOMS",
                           juce::dontSendNotification);
-    if (isSonobus || mode == "jamulus")
+    if (isSonobus || mode == "ninjam" || mode == "jamulus")
     {
         intervalModeButton.setToggleState (false, juce::dontSendNotification);
         realtimeModeButton.setToggleState (false, juce::dontSendNotification);
@@ -2739,9 +2791,13 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
             }
 
             const auto isSelf = propBool (peerValue, "self");
+            // Sonobus, NINJAM and Jamulus don't report your own country.
+            auto country = propString (peerValue, "country");
+            if (isSelf && country.isEmpty())
+                country = countryCodeFromLabel (profileCountry.getText());
             strip->setInfo (propString (peerValue, "displayName"),
                             propString (peerValue, "instrument"),
-                            propString (peerValue, "country"),
+                            country,
                             propBool (peerValue, "host"),
                             isSelf);
             // Remote strips meter what is audible now (post-fader playback);
@@ -2899,7 +2955,17 @@ void NativeRoomView::updateStageTile (const juce::var& video)
             localTile->setJpeg (frame->jpeg);
     }
     if (localTile != nullptr)
-        localTile->setVisible (localGen != 0);
+    {
+        // With the camera off, the preview shows your flag instead.
+        const auto country = countryCodeFromLabel (profileCountry.getText());
+        localTile->setCountry (country);
+        if (localGen == 0)
+        {
+            localPreviewGeneration = 0;
+            localTile->clear();
+        }
+        localTile->setVisible (localGen != 0 || country.isNotEmpty());
+    }
 
     if (stagePeer.isEmpty())
     {
@@ -2985,10 +3051,10 @@ void NativeRoomView::resized()
         struct Field { juce::Component* c; int preferred; int minimum; int gapAfter; };
         const Field fields[] = { { &profileName, 120, 72, 6 },
                                  { &profileCountry, 150, 90, 6 },
-                                 { &profileInstrument, 110, 72, 16 },
-                                 { &roomId, 120, 90, 16 } };
-        constexpr int chipsWidth = (70 - 1) + (74 + 8) + (70 + 6) + (70 + 6)
-                                 + (64 + 6) + (70 + 6) + (60 + 16);
+                                 { &profileInstrument, 130, 90, 16 },
+                                 { &roomId, 120, 90, 6 } };
+        constexpr int chipsWidth = (60 + 16) + (70 - 1) + (74 + 8) + (70 + 6) + (70 + 6)
+                                 + (64 + 6) + (70 + 16);
         int preferredTotal = 0, minimumTotal = 0, gapsTotal = 0;
         for (const auto& f : fields)
         {
@@ -3004,13 +3070,13 @@ void NativeRoomView::resized()
         for (const auto& f : fields)
             place (*f.c, juce::roundToInt (f.preferred - shrink * (f.preferred - f.minimum)), f.gapAfter);
 
+        place (listedButton, 60, 16);         // belongs to the room id
         place (intervalModeButton, 70, -1);   // segmented pair shares an edge
         place (realtimeModeButton, 74, 8);
         place (hangoutButton, 70);
         place (sonobusButton, 70);
         place (ninjamButton, 64);
-        place (jamulusButton, 70);
-        place (listedButton, 60, 16);
+        place (jamulusButton, 70, 16);
 
         // Status text takes whatever gap remains before Join, if any.
         const int statusWidth = joinButton.getX() - 8 - x;

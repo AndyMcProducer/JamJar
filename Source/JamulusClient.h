@@ -55,6 +55,7 @@ public:
         juce::String userName;
         juce::String city;
         juce::String instrument;
+        juce::String country;           // ISO 3166-1 alpha-2, empty when unknown
         int          skillLevel { 0 };
         float        level { 0.0f };    // 0..1 from CLM_CHANNEL_LEVEL_LIST
         bool         self { false };

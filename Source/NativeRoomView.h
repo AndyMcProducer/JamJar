@@ -83,7 +83,7 @@ private:
     // --- top bar ---
     juce::TextEditor profileName;
     juce::ComboBox profileCountry;
-    juce::TextEditor profileInstrument;
+    juce::ComboBox profileInstrument;
     juce::TextEditor roomId;
     juce::ToggleButton intervalModeButton { "Interval" };
     juce::ToggleButton realtimeModeButton { "Realtime" };
@@ -142,7 +142,7 @@ private:
 
     // --- state mirrors ---
     CompanionEngine& engine;
-    std::unique_ptr<juce::PropertiesFile> profileSettings;
+    juce::PropertiesFile* profileSettings = nullptr;   // owned by the engine
     juce::var lastState;
     juce::String lastPeerSignature;
     juce::String lastChatPreview;

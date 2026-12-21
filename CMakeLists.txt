@@ -321,7 +321,9 @@ set(NINJAM_SHARED_SOURCES
     Source/NativeSignalingTransport.h
     Source/NativeSignalingTransport.cpp
     Source/NativeRoomView.h
-    Source/NativeRoomView.cpp)
+    Source/NativeRoomView.cpp
+    Source/CountryFlags.h
+    Source/CountryFlags.cpp)
 
 set(NINJAM_SHARED_OPUS_SOURCES
     Source/OpusIntervalCodec.h

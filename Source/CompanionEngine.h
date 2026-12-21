@@ -59,6 +59,10 @@ struct NativeGpuPreviewOverlayBounds
 class CompanionEngine final
 {
 public:
+    // The single settings store. Anything that saves must use this one: a second
+    // PropertiesFile on the same path would overwrite these values.
+    [[nodiscard]] juce::PropertiesFile* getUserPreferences();
+
     // These are deliberately narrow handoffs used by WebViewHost's one
     // custom-resource route. The page receives neither a camera object nor
     // H.264 packets: only bounded JPEG frames and timing metadata owned by
@@ -231,7 +235,6 @@ private:
                                     const juce::String& outputChannels);
     void restoreMetronomeGainPreference();
     void saveMetronomeGainPreference();
-    [[nodiscard]] juce::PropertiesFile* getUserPreferences();
 #if NINJAM_HAS_OPUS_CODEC
     void refreshCameraHardwareCatalog();
     void restoreCameraPreference();
