@@ -281,11 +281,25 @@ elseif (NINJAM_FFMPEG_DIR)
 endif()
 
 # Pick the video backend translation unit. FFmpeg wins wherever it is
-# provisioned; MediaFoundationVideo.cpp remains the Windows-only fallback.
+# provisioned. Without it, macOS uses its own AVFoundation camera and
+# VideoToolbox H.264 (AppleVideo.mm), and MediaFoundationVideo.cpp covers
+# Windows.
 set(NINJAM_VIDEO_BACKEND_SOURCE Source/MediaFoundationVideo.cpp)
 if (NINJAM_HAS_FFMPEG)
     set(NINJAM_VIDEO_BACKEND_SOURCE Source/FfmpegVideo.cpp)
+elseif (APPLE)
+    set(NINJAM_VIDEO_BACKEND_SOURCE Source/AppleVideo.mm)
 endif()
+
+# System frameworks behind the macOS camera, H.264 and JPEG code.
+set(NINJAM_APPLE_VIDEO_FRAMEWORKS
+    "-framework AVFoundation"
+    "-framework CoreMedia"
+    "-framework CoreVideo"
+    "-framework VideoToolbox"
+    "-framework ImageIO"
+    "-framework CoreGraphics"
+    "-framework CoreFoundation")
 
 juce_add_gui_app(NINJAMCompanion
     COMPANY_NAME "JamJar"
@@ -348,6 +362,13 @@ set(NINJAM_SHARED_OPUS_SOURCES
     Source/RemoteVideoPresenter.cpp
     Source/Vp8IntervalCodec.h
     Source/Vp8IntervalCodec.cpp)
+
+if (APPLE)
+    # ImageIO JPEG encoding for the camera preview and remote video.
+    list(APPEND NINJAM_SHARED_SOURCES
+        Source/AppleJpeg.h
+        Source/AppleJpeg.mm)
+endif()
 
 if (NINJAM_HAS_AOO)
     list(APPEND NINJAM_SHARED_SOURCES
@@ -471,6 +492,10 @@ if (WIN32)
         d3d11 dxgi d3dcompiler)
 endif()
 
+if (APPLE)
+    target_link_libraries(NINJAMCompanion PRIVATE ${NINJAM_APPLE_VIDEO_FRAMEWORKS})
+endif()
+
 # --- VST3 / AU plugin -------------------------------------------------------
 # Shares the engine and native room UI with the standalone app. The host's
 # processBlock drives AudioEngine::processAudioBlock, so no private audio
@@ -565,6 +590,10 @@ if (WIN32)
     target_link_libraries(JamJarPlugin PRIVATE
         mf mfplat mfreadwrite mfuuid ole32 windowscodecs
         d3d11 dxgi d3dcompiler)
+endif()
+
+if (APPLE)
+    target_link_libraries(JamJarPlugin PRIVATE ${NINJAM_APPLE_VIDEO_FRAMEWORKS})
 endif()
 
 # --- Headless VST3 host smoke test ------------------------------------------

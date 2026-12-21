@@ -18,6 +18,8 @@
  #include <windows.h>
  #include <wincodec.h>
  #include <wrl/client.h>
+#elif defined(__APPLE__)
+ #include "AppleJpeg.h"
 #endif
 
 namespace ninjam::video
@@ -522,6 +524,54 @@ using Microsoft::WRL::ComPtr;
         throw;
     }
     GlobalUnlock (memory);
+    return true;
+}
+
+#elif defined(__APPLE__)
+
+// macOS has no WIC; ImageIO does the same job. The name is kept so both
+// callers stay platform-neutral.
+[[nodiscard]] bool encodeBgrJpegWithWic (const std::vector<std::uint8_t>& bgr,
+                                          const std::uint32_t width,
+                                          const std::uint32_t height,
+                                          const RemoteVideoPresenterSettings& settings,
+                                          std::vector<std::uint8_t>& jpeg,
+                                          RemoteVideoPresenterError& error,
+                                          std::string& detail)
+{
+    error = RemoteVideoPresenterError::none;
+    detail.clear();
+    jpeg.clear();
+
+    std::size_t expectedBytes = 0;
+    if (width == 0 || height == 0
+        || ! checkedMultiply (static_cast<std::size_t> (width), height, expectedBytes)
+        || ! checkedMultiply (expectedBytes, std::size_t { 3 }, expectedBytes)
+        || expectedBytes != bgr.size())
+    {
+        error = RemoteVideoPresenterError::decodedFrameInvalid;
+        detail = "The converted BGR frame has an invalid size.";
+        return false;
+    }
+
+    if (! encodeJpegWithImageIO (bgr.data(), width, height, static_cast<std::size_t> (width) * 3u,
+                                 true, settings.jpegQuality, jpeg)
+        || jpeg.empty())
+    {
+        jpeg.clear();
+        error = RemoteVideoPresenterError::jpegEncodingFailed;
+        detail = "macOS could not encode the video frame as JPEG.";
+        return false;
+    }
+
+    if (jpeg.size() > settings.maxSnapshotBytes)
+    {
+        jpeg.clear();
+        error = RemoteVideoPresenterError::snapshotTooLarge;
+        detail = "The JPEG video frame is larger than its configured bound.";
+        return false;
+    }
+
     return true;
 }
 
