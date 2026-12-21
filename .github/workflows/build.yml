@@ -153,15 +153,16 @@ jobs:
           Compress-Archive -Path "dist/JamJar-portable/*" -DestinationPath "dist/JamJar-$tag-windows-x64-portable.zip"
           Compress-Archive -Path "dist/JamJar-vst3/*" -DestinationPath "dist/JamJar-$tag-windows-x64-vst3.zip"
 
-      - name: Publish to GitHub release
+      # The release job publishes everything at once (see below).
+      - name: Hand release files to the release job
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-windows
+          if-no-files-found: error
+          path: |
             dist/JamJar-*-windows-x64-*.zip
             dist/JamJar-*-windows-x64-setup.exe
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          fail_on_unmatched_files: false
 
       - uses: actions/upload-artifact@v4
         with:
@@ -284,15 +285,16 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent dist/au/JamJar.component \
             "dist/JamJar-$TAG-macos-au.zip"
 
-      - name: Publish to GitHub release
+      # The release job publishes everything at once (see below).
+      - name: Hand release files to the release job
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-macos
+          if-no-files-found: error
+          path: |
             dist/JamJar-*-macos-*.zip
             dist/JamJar-*-macos-installer.pkg
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          fail_on_unmatched_files: false
 
       - uses: actions/upload-artifact@v4
         with:
@@ -397,15 +399,16 @@ jobs:
           tar -czf "dist/JamJar-$TAG-linux-x64.tar.gz" -C dist JamJar-portable
           tar -czf "dist/JamJar-$TAG-linux-x64-vst3.tar.gz" -C dist JamJar-vst3
 
-      - name: Publish to GitHub release
+      # The release job publishes everything at once (see below).
+      - name: Hand release files to the release job
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: release-linux
+          if-no-files-found: error
+          path: |
             dist/JamJar-*-linux-x64*.tar.gz
             dist/jamjar_*.deb
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          fail_on_unmatched_files: false
 
       - uses: actions/upload-artifact@v4
         with:
@@ -419,3 +422,31 @@ jobs:
         with:
           name: JamJar-linux-x64-installer
           path: dist/jamjar_*.deb
+
+  # Releases on this repository are immutable: once published, files can no
+  # longer be added. So one job gathers every platform's files, creates the
+  # release as a draft, uploads them all, and only then publishes it.
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          PRE=""
+          [[ "$TAG" == *-* ]] && PRE="--prerelease"
+          gh release create "$TAG" dist/* --draft $PRE --verify-tag \
+            --title "$TAG" --generate-notes
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG" --json assets -q '.assets[].name'
