@@ -5,12 +5,12 @@
 ; Each part is an optional component on the "Select Components" page.
 ;
 ; Build it from the repository root after staging the files:
-;   ISCC.exe /DAppVersion=0.1.2 /DAppDir=<dir> /DVst3Dir=<dir> installer\windows\JamJar.iss
+;   ISCC.exe /DAppVersion=0.1.3 /DAppDir=<dir> /DVst3Dir=<dir> installer\windows\JamJar.iss
 ; AppDir is the portable app folder (JamJar.exe, web\, OpenSSL DLLs);
 ; Vst3Dir holds the JamJar.vst3 bundle. Relative paths resolve from this file.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.2"
+  #define AppVersion "0.1.3"
 #endif
 #ifndef AppDir
   #define AppDir "..\..\dist\JamJar-portable"

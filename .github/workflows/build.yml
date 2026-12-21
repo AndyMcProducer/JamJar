@@ -244,6 +244,27 @@ jobs:
       - name: Build
         run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
 
+      # The linker's ad-hoc signature does not cover the resources added to the
+      # bundles afterwards, so a downloaded copy fails its signature check and
+      # Gatekeeper calls it "damaged". Re-sign each whole bundle ad hoc: a
+      # download then gets the ordinary "unidentified developer" prompt, which
+      # System Settings > Privacy & Security > Open Anyway clears. Developer ID
+      # signing and notarization would remove the prompt entirely.
+      - name: Sign bundles (ad hoc)
+        run: |
+          for b in build/NINJAMCompanion_artefacts/Release/JamJar.app \
+                   build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 \
+                   build/JamJarPlugin_artefacts/Release/AU/JamJar.component; do
+            echo "::group::$b"
+            codesign --verify --deep --strict "$b" && echo "signature was valid" \
+              || echo "signature was invalid before re-signing"
+            codesign --force --deep --sign - --timestamp=none \
+              --preserve-metadata=entitlements "$b"
+            codesign --verify --deep --strict --verbose=2 "$b"
+            codesign -dv "$b" 2>&1 | grep -E 'Identifier|Signature|Format'
+            echo "::endgroup::"
+          done
+
       - name: Build installer
         run: bash installer/macos/build-pkg.sh "$JAMJAR_VERSION" build dist
 
