@@ -55,7 +55,7 @@ Priority: optional
 Architecture: $ARCH
 Installed-Size: $INSTALLED_KB
 Maintainer: JamJar <noreply@users.noreply.github.com>
-Depends: libasound2t64 | libasound2, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libcurl4t64 | libcurl4, libssl3t64 | libssl3, libfreetype6, libfontconfig1
+Depends: libc6 (>= 2.35), libstdc++6 (>= 12), libasound2t64 | libasound2, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libcurl4t64 | libcurl4, libssl3t64 | libssl3, libfreetype6, libfontconfig1
 Description: Online jamming app with VST3 plugin
  JamJar joins NINJAM, Jamulus, SonoBus and JamJar rooms from one app.
  This package installs the standalone app and the JamJar VST3 plugin.

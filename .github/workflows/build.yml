@@ -336,7 +336,12 @@ jobs:
           path: dist/JamJar-*-macos-installer.pkg
 
   linux:
-    runs-on: ubuntu-latest
+    # The files need at least the glibc and libstdc++ of the system that builds
+    # them, so build on the oldest Ubuntu JamJar supports, not the latest.
+    runs-on: ubuntu-22.04
+    env:
+      CC: gcc-12
+      CXX: g++-12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -361,7 +366,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/*microsoft*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config \
+            build-essential gcc-12 g++-12 cmake ninja-build pkg-config \
             libasound2-dev libfreetype6-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxrandr-dev libxrender-dev libxkbcommon-dev \
@@ -380,8 +385,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/vcpkg/installed
-          key: vcpkg-libvpx-${{ runner.os }}-x64-linux-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: vcpkg-libvpx-${{ runner.os }}-x64-linux-
+          key: vcpkg-libvpx-ubuntu-22.04-x64-linux-${{ hashFiles('.github/workflows/build.yml') }}
+          restore-keys: vcpkg-libvpx-ubuntu-22.04-x64-linux-
 
       - name: Provision libvpx (vcpkg)
         run: |
@@ -413,6 +418,25 @@ jobs:
 
       - name: Build
         run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
+
+      # Ubuntu 22.04 provides glibc 2.35 and libstdc++ up to GLIBCXX_3.4.30.
+      - name: Check library dependencies
+        run: |
+          fail=0
+          for bin in build/NINJAMCompanion_artefacts/Release/JamJar \
+                     build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3/Contents/x86_64-linux/JamJar.so; do
+            echo "$bin"
+            objdump -p "$bin" | grep NEEDED
+            for want in GLIBC_2.35 GLIBCXX_3.4.30; do
+              kind="${want%%_*}"
+              need="$(objdump -T "$bin" | grep -oE "\b${kind}_[0-9.]+" | sort -uV | tail -1)"
+              echo "  needs $need (limit $want)"
+              if [ "$(printf '%s\n' "$need" "$want" | sort -V | tail -1)" != "$want" ]; then
+                echo "::error::$bin needs $need, newer than Ubuntu 22.04 has"; fail=1
+              fi
+            done
+          done
+          exit $fail
 
       - name: Build installer
         run: bash installer/linux/build-deb.sh "$JAMJAR_VERSION" build dist "$GITHUB_WORKSPACE"
