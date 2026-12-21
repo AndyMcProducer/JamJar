@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(NINJAMCompanion VERSION 0.1.3 LANGUAGES C CXX)
+project(NINJAMCompanion VERSION 0.1.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -81,11 +81,13 @@ if (NINJAM_ENABLE_NATIVE_WEBRTC)
         set(NO_TESTS ON CACHE BOOL "Disable libdatachannel tests" FORCE)
         set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static third-party libraries" FORCE)
 
-        # Link OpenSSL statically on Windows. A DLL dependency would have to
-        # ship beside JamJar.exe, and the VST3 cannot carry one at all: the
-        # DAW only searches its own folder and System32, so the plugin would
-        # fail to load. The Win64 OpenSSL installers ship the *_static libs.
-        if (WIN32 AND NOT DEFINED OPENSSL_USE_STATIC_LIBS)
+        # Link OpenSSL statically on Windows and macOS. A DLL dependency would
+        # have to ship beside JamJar.exe, and the VST3 cannot carry one at all:
+        # the DAW only searches its own folder and System32, so the plugin
+        # would fail to load. The Win64 OpenSSL installers ship the *_static
+        # libs. On macOS a dylib would be referenced by its path on the build
+        # machine (e.g. Homebrew's), which other Macs do not have.
+        if ((WIN32 OR APPLE) AND NOT DEFINED OPENSSL_USE_STATIC_LIBS)
             set(OPENSSL_USE_STATIC_LIBS TRUE)
         endif()
 

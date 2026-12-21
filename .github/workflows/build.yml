@@ -178,6 +178,10 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    env:
+      # Oldest macOS the build runs on. Without it the runner's own version
+      # is used. Keep installer/macos/triplets in step.
+      MACOS_MIN: '12.0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -197,7 +201,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install openssl@3 ninja pkg-config
+          brew install ninja pkg-config
 
       - name: Provision JUCE
         run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git "$RUNNER_TEMP/JUCE"
@@ -211,10 +215,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/vcpkg/installed
-          key: vcpkg-libvpx-${{ runner.os }}-arm64-osx-${{ hashFiles('.github/workflows/build.yml') }}
-          restore-keys: vcpkg-libvpx-${{ runner.os }}-arm64-osx-
+          key: vcpkg-${{ runner.os }}-arm64-osx-jamjar-${{ hashFiles('.github/workflows/build.yml', 'installer/macos/triplets/*') }}
 
-      - name: Provision libvpx (vcpkg)
+      - name: Provision libvpx and OpenSSL (vcpkg)
         run: |
           if [ ! -x "$HOME/vcpkg/vcpkg" ]; then
             # The cache restores installed/ into ~/vcpkg, so the directory can
@@ -231,19 +234,43 @@ jobs:
               mv "$RUNNER_TEMP/vcpkg-installed" "$HOME/vcpkg/installed"
             fi
           fi
-          "$HOME/vcpkg/vcpkg" install libvpx:arm64-osx
-          echo "NINJAM_VPX_DIR=$HOME/vcpkg/installed/arm64-osx" >> "$GITHUB_ENV"
+          "$HOME/vcpkg/vcpkg" install --overlay-triplets=installer/macos/triplets \
+            libvpx:arm64-osx-jamjar openssl:arm64-osx-jamjar
+          echo "MAC_DEPS=$HOME/vcpkg/installed/arm64-osx-jamjar" >> "$GITHUB_ENV"
 
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DNINJAM_JUCE_DIR="$RUNNER_TEMP/JUCE"
           -DNINJAM_OPUS_DIR="$RUNNER_TEMP/opus-1.5.2"
-          -DNINJAM_VPX_DIR="$NINJAM_VPX_DIR"
-          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN"
+          -DNINJAM_VPX_DIR="$MAC_DEPS"
+          -DOPENSSL_ROOT_DIR="$MAC_DEPS"
 
       - name: Build
         run: cmake --build build --target NINJAMCompanion JamJarPlugin_All
+
+      # A library outside the system folders exists only on this machine, so
+      # the app would crash at launch everywhere else.
+      - name: Check library dependencies
+        run: |
+          fail=0
+          for b in build/NINJAMCompanion_artefacts/Release/JamJar.app \
+                   build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 \
+                   build/JamJarPlugin_artefacts/Release/AU/JamJar.component; do
+            bin="$b/Contents/MacOS/JamJar"
+            libs="$(otool -L "$bin" | awk '/^\t/ {print $1}')"
+            min="$(vtool -show-build "$bin" | awk '/minos/ {print $2; exit}')"
+            printf '%s (needs macOS %s)\n%s\n' "$bin" "$min" "$libs"
+            bad="$(grep -vE '^(/System/|/usr/lib/)' <<< "$libs" || true)"
+            if [ -n "$bad" ]; then
+              echo "::error::$b needs libraries other Macs do not have: $bad"; fail=1
+            fi
+            if [ "$min" != "$MACOS_MIN" ]; then
+              echo "::error::$b needs macOS $min, expected $MACOS_MIN"; fail=1
+            fi
+          done
+          exit $fail
 
       # The linker's ad-hoc signature does not cover the resources added to the
       # bundles afterwards, so a downloaded copy fails its signature check and
