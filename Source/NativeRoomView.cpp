@@ -2394,10 +2394,10 @@ void NativeRoomView::applyAudioCatalog (const juce::var& hardware)
     const auto selInput = propString (catalog, "selectedInput");
     const auto selOutput = propString (catalog, "selectedOutput");
     for (int i = 1; i <= audioInputBox.getNumItems(); ++i)
-        if (audioInputBox.getItemText (i) == selInput)
+        if (audioInputBox.getItemText (i - 1) == selInput)
             audioInputBox.setSelectedId (i, juce::dontSendNotification);
     for (int i = 1; i <= audioOutputBox.getNumItems(); ++i)
-        if (audioOutputBox.getItemText (i) == selOutput)
+        if (audioOutputBox.getItemText (i - 1) == selOutput)
             audioOutputBox.setSelectedId (i, juce::dontSendNotification);
 
     // Channel-mask menus mirror the web page: each option carries the hex

@@ -295,7 +295,13 @@ juce_add_gui_app(NINJAMCompanion
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-64.png"
     NEEDS_WEBVIEW2 TRUE
     NEEDS_WEB_BROWSER TRUE
-    NEEDS_CURL TRUE)
+    NEEDS_CURL TRUE
+    # macOS refuses microphone and camera access to an app whose Info.plist
+    # does not say why it wants them.
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "JamJar sends your instrument and voice to the other musicians in your room."
+    CAMERA_PERMISSION_ENABLED TRUE
+    CAMERA_PERMISSION_TEXT "JamJar shows your camera to the other musicians in your room.")
 
 # Sources shared by the standalone app and the VST3/AU plugin. The app adds
 # Main.cpp/WebViewHost/NativeGpuCameraPreview on top; the plugin adds its own
