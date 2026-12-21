@@ -149,9 +149,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          Compress-Archive -Path "dist/JamJar-portable/*" -DestinationPath "dist/JamJar-$tag-windows-x64-portable.zip"
-          Compress-Archive -Path "dist/JamJar-vst3/*" -DestinationPath "dist/JamJar-$tag-windows-x64-vst3.zip"
+          $version = $env:JAMJAR_VERSION
+          Compress-Archive -Path "dist/JamJar-portable/*" -DestinationPath "dist/JamJar-$version-windows-x64-portable.zip"
+          Compress-Archive -Path "dist/JamJar-vst3/*" -DestinationPath "dist/JamJar-$version-windows-x64-vst3.zip"
 
       # The release job publishes everything at once (see below).
       - name: Hand release files to the release job
@@ -272,18 +272,17 @@ jobs:
       - name: Package release assets
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          TAG="${{ github.ref_name }}"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent \
             build/NINJAMCompanion_artefacts/Release/JamJar.app \
-            "dist/JamJar-$TAG-macos-arm64.zip"
+            "dist/JamJar-$JAMJAR_VERSION-macos-arm64.zip"
           mkdir -p dist/vst3 dist/au
           cp -R build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 dist/vst3/
           cp -R build/JamJarPlugin_artefacts/Release/AU/JamJar.component dist/au/
           ditto -c -k --sequesterRsrc --keepParent dist/vst3/JamJar.vst3 \
-            "dist/JamJar-$TAG-macos-vst3.zip"
+            "dist/JamJar-$JAMJAR_VERSION-macos-vst3.zip"
           ditto -c -k --sequesterRsrc --keepParent dist/au/JamJar.component \
-            "dist/JamJar-$TAG-macos-au.zip"
+            "dist/JamJar-$JAMJAR_VERSION-macos-au.zip"
 
       # The release job publishes everything at once (see below).
       - name: Hand release files to the release job
@@ -391,13 +390,12 @@ jobs:
       - name: Stage portable bundle
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          TAG="${{ github.ref_name }}"
           mkdir -p dist/JamJar-portable dist/JamJar-vst3
           cp build/NINJAMCompanion_artefacts/Release/JamJar dist/JamJar-portable/
           cp -R build/NINJAMCompanion_artefacts/Release/web dist/JamJar-portable/
           cp -R build/JamJarPlugin_artefacts/Release/VST3/JamJar.vst3 dist/JamJar-vst3/
-          tar -czf "dist/JamJar-$TAG-linux-x64.tar.gz" -C dist JamJar-portable
-          tar -czf "dist/JamJar-$TAG-linux-x64-vst3.tar.gz" -C dist JamJar-vst3
+          tar -czf "dist/JamJar-$JAMJAR_VERSION-linux-x64.tar.gz" -C dist JamJar-portable
+          tar -czf "dist/JamJar-$JAMJAR_VERSION-linux-x64-vst3.tar.gz" -C dist JamJar-vst3
 
       # The release job publishes everything at once (see below).
       - name: Hand release files to the release job
@@ -408,7 +406,7 @@ jobs:
           if-no-files-found: error
           path: |
             dist/JamJar-*-linux-x64*.tar.gz
-            dist/jamjar_*.deb
+            dist/JamJar-*-linux-x64.deb
 
       - uses: actions/upload-artifact@v4
         with:
@@ -421,7 +419,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: JamJar-linux-x64-installer
-          path: dist/jamjar_*.deb
+          path: dist/JamJar-*-linux-x64.deb
 
   # Releases on this repository are immutable: once published, files can no
   # longer be added. So one job gathers every platform's files, creates the

@@ -62,5 +62,5 @@ Description: Online jamming app with VST3 plugin
 EOF
 
 mkdir -p "$OUT_DIR"
-dpkg-deb --root-owner-group --build "$PKG" "$OUT_DIR/jamjar_${DEB_VERSION}_${ARCH}.deb"
-echo "built $OUT_DIR/jamjar_${DEB_VERSION}_${ARCH}.deb"
+dpkg-deb --root-owner-group --build "$PKG" "$OUT_DIR/JamJar-${DEB_VERSION}-linux-x64.deb"
+echo "built $OUT_DIR/JamJar-${DEB_VERSION}-linux-x64.deb"
