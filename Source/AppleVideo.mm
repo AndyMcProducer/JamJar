@@ -658,11 +658,26 @@ struct PermissionState
     bool granted = false;
 };
 
+// The app that owns this process: JamJar itself, or the DAW hosting the
+// plugin. macOS grants camera access to that app, not to the plugin.
+[[nodiscard]] std::string hostAppName()
+{
+    NSBundle* bundle = NSBundle.mainBundle;
+    for (NSString* key in @[ @"CFBundleDisplayName", @"CFBundleName" ])
+    {
+        id name = [bundle objectForInfoDictionaryKey: key];
+        if ([name isKindOfClass: NSString.class] && [(NSString*) name length] > 0)
+            return toUtf8 ((NSString*) name);
+    }
+    return "JamJar";
+}
+
 [[nodiscard]] MediaFoundationVideoResult ensureCameraPermission()
 {
-    constexpr const char* deniedText =
-        "macOS is not letting JamJar use the camera. Turn on JamJar in "
-        "System Settings > Privacy & Security > Camera, then start the camera again.";
+    const auto appName = hostAppName();
+    const auto deniedText = "macOS is not letting " + appName + " use the camera. Turn on "
+                          + appName + " in System Settings > Privacy & Security > Camera, "
+                            "then start the camera again.";
 
     switch ([AVCaptureDevice authorizationStatusForMediaType: AVMediaTypeVideo])
     {
@@ -675,6 +690,15 @@ struct PermissionState
         default:
             break;
     }
+
+    // macOS ends a process that asks for the camera without saying why in its
+    // Info.plist. JamJar's own app says why; a DAW hosting the plugin may not,
+    // and asking would then take the whole DAW down with the session in it.
+    id usage = [NSBundle.mainBundle objectForInfoDictionaryKey: @"NSCameraUsageDescription"];
+    if (! [usage isKindOfClass: NSString.class] || [(NSString*) usage length] == 0)
+        return makeFailure (MediaFoundationVideoError::cameraActivationFailed, 0,
+                            appName + " does not let plugins use the camera on macOS. "
+                            "Use the JamJar app for video, or a DAW that allows camera access.");
 
     // This runs on the capture worker, so it can wait for the person to
     // answer macOS's question.
