@@ -12,3 +12,6 @@
 *.log
 /.cache/
 Testing/
+
+# Server logins (TURN)
+signaling/.env

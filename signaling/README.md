@@ -130,6 +130,23 @@ Members open these pages in the app, always with `?room=…&peer=…`:
 Unlike the rest of this service, an RTMP relay does carry media: ffmpeg runs on
 the server and every viewer downloads the stream from it.
 
+## STUN and TURN
+
+Members get the servers in `SIGNAL_STUN_URLS` and `SIGNAL_TURN_URLS` as
+`iceServers` in `welcome`, and again in `peer-joined`. STUN lets two apps find a
+direct path across the internet; TURN relays the encrypted media when there is
+none. Changing them needs a restart of this service, not a new app release.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SIGNAL_STUN_URLS` | Google and Cloudflare | Up to 4 comma-separated `stun:` addresses. Empty turns STUN off. |
+| `SIGNAL_TURN_URLS` | unset | Up to 4 `turn:` addresses. The app relays over UDP only and uses at most two. |
+| `SIGNAL_TURN_SECRET` | unset | coturn's `static-auth-secret`. Members get logins that expire after 24 hours. |
+| `SIGNAL_TURN_USERNAME`, `SIGNAL_TURN_CREDENTIAL` | unset | A fixed login instead of a secret. Every member receives it. |
+
+Keep the logins in an uncommitted `.env` file. To check a relay, start JamJar
+with `JAMJAR_RELAY_ONLY=1`: it then connects only through TURN.
+
 ## Interval-clock model
 
 The first peer in a room becomes the host. The server creates (or validates

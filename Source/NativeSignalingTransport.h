@@ -59,7 +59,10 @@ public:
         // Whether the created room advertises itself in the public /rooms
         // directory. Only honoured when this peer creates the room.
         bool roomListed = true;
+        // Empty uses the servers the signalling service supplies on joining.
         std::vector<IceServer> iceServers;
+        // Connect only through a TURN relay, to check that the relay works.
+        bool relayOnly = false;
         RoomMode roomMode = RoomMode::interval;
         // "jam" rooms carry A/V media; "hangout" rooms carry synced external
         // media plus optional cams. The signalling service always pairs a

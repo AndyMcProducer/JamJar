@@ -1896,6 +1896,8 @@ juce::var CompanionEngine::handleRoomJoin (const juce::var& payload)
         }
     }
 
+    config.relayOnly = juce::SystemStats::getEnvironmentVariable ("JAMJAR_RELAY_ONLY", {}) == "1";
+
     // A new connection has no authoritative clock until its validated welcome
     // snapshot arrives. Arm the click now, but keep it silent until that
     // snapshot makes the BPM/BPI epoch authoritative. This starts the

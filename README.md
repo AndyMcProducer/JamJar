@@ -136,7 +136,8 @@ npm start
 ```
 
 For an internet-facing room, put the service behind TLS (`wss://`), configure
-STUN/TURN endpoints and relay credentials in the native join configuration,
+STUN/TURN endpoints and relay credentials on that service (see
+[signaling/README.md](signaling/README.md)),
 and add authentication before exposing it publicly.
 
 ## Verification

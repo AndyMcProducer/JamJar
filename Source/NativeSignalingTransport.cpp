@@ -242,6 +242,7 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
 
     mutable std::mutex mutex;
     Config config;
+    std::vector<IceServer> suppliedIceServers;   // from the signalling service
     std::shared_ptr<rtc::WebSocket> signaling;
     std::unordered_map<std::string, Peer> peers;
     std::vector<Event> events;
@@ -472,9 +473,11 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
     [[nodiscard]] rtc::Configuration makePeerConfiguration() const
     {
         Config currentConfig;
+        std::vector<IceServer> suppliedServers;
         {
             std::scoped_lock lock (mutex);
             currentConfig = config;
+            suppliedServers = suppliedIceServers;
         }
 
         rtc::Configuration peerConfiguration;
@@ -482,16 +485,69 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         peerConfiguration.maxMessageSize = std::clamp (currentConfig.maxIntervalMessageBytes,
                                                         kMinimumIntervalMessageBytes,
                                                         kMaximumIntervalMessageBytes);
-        peerConfiguration.iceServers.reserve (currentConfig.iceServers.size());
-        for (const auto& server : currentConfig.iceServers)
+        if (currentConfig.relayOnly)
+            peerConfiguration.iceTransportPolicy = rtc::TransportPolicy::Relay;
+        const auto& servers = currentConfig.iceServers.empty() ? suppliedServers : currentConfig.iceServers;
+        peerConfiguration.iceServers.reserve (servers.size());
+        for (const auto& server : servers)
         {
-            auto iceServer = rtc::IceServer (server.url);
-            iceServer.username = server.username;
-            iceServer.password = server.credential;
-            peerConfiguration.iceServers.push_back (std::move (iceServer));
+            try
+            {
+                auto iceServer = rtc::IceServer (server.url);
+                iceServer.username = server.username;
+                iceServer.password = server.credential;
+                peerConfiguration.iceServers.push_back (std::move (iceServer));
+            }
+            catch (const std::exception&)
+            {
+                // One unusable address must not stop a direct connection.
+            }
         }
 
         return peerConfiguration;
+    }
+
+    // Keeps the STUN/TURN servers from a join message and removes them from
+    // the copy passed on, so relay logins never reach the UI or diagnostics.
+    [[nodiscard]] std::string takeIceServers (std::uint64_t callbackGeneration,
+                                              juce::var& message,
+                                              std::string original)
+    {
+        auto* object = message.getDynamicObject();
+        if (object == nullptr || ! object->hasProperty ("iceServers"))
+            return original;
+
+        std::vector<IceServer> supplied;
+        if (const auto* entries = object->getProperty ("iceServers").getArray())
+        {
+            for (const auto& entry : *entries)
+            {
+                const auto username = entry.getProperty ("username", {}).toString();
+                const auto credential = entry.getProperty ("credential", {}).toString();
+                const auto* urls = entry.getProperty ("urls", {}).getArray();
+                if (urls == nullptr || username.length() > 1024 || credential.length() > 1024)
+                    continue;
+                for (const auto& value : *urls)
+                {
+                    const auto url = value.toString().trim();
+                    // The bundled ICE library relays over UDP only.
+                    const auto usable = url.startsWithIgnoreCase ("stun:")
+                                     || (url.startsWithIgnoreCase ("turn:")
+                                         && ! url.containsIgnoreCase ("transport=tcp"));
+                    if (usable && url.length() <= 1024 && supplied.size() < 16)
+                        supplied.push_back ({ url.toStdString(), username.toStdString(), credential.toStdString() });
+                }
+            }
+        }
+
+        {
+            std::scoped_lock lock (mutex);
+            if (generation == callbackGeneration)
+                suppliedIceServers = std::move (supplied);
+        }
+
+        object->removeProperty ("iceServers");
+        return makeJson (message);
     }
 
     [[nodiscard]] std::uint32_t allocateRealtimeSsrc() noexcept
@@ -879,6 +935,31 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
         event.peerId = peerId;
         event.detail = stateName (connectionState);
         queueEventForGeneration (callbackGeneration, std::move (event));
+
+        if (connectionState == rtc::PeerConnection::State::Connected)
+            reportConnectionPath (callbackGeneration, peerId);
+    }
+
+    // Says whether media goes straight to the peer or through a relay.
+    void reportConnectionPath (std::uint64_t callbackGeneration, const std::string& peerId)
+    {
+        std::shared_ptr<rtc::PeerConnection> connection;
+        {
+            std::scoped_lock lock (mutex);
+            const auto iterator = peers.find (peerId);
+            if (generation != callbackGeneration || iterator == peers.end())
+                return;
+            connection = iterator->second.connection;
+        }
+
+        rtc::Candidate local, remote;
+        if (connection == nullptr || ! connection->getSelectedCandidatePair (&local, &remote))
+            return;
+        const auto relayed = local.type() == rtc::Candidate::Type::Relayed
+                          || remote.type() == rtc::Candidate::Type::Relayed;
+        diagnosticForGeneration (callbackGeneration,
+                                 relayed ? "Connected through a TURN relay." : "Connected directly.",
+                                 peerId);
     }
 
     void acceptRemoteDataChannel (std::uint64_t callbackGeneration,
@@ -1268,7 +1349,7 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
 
             Event event;
             event.kind = EventKind::roomWelcome;
-            event.payloadJson = original;
+            event.payloadJson = takeIceServers (callbackGeneration, parsed, original);
             queueEventForGeneration (callbackGeneration, std::move (event));
             return;
         }
@@ -1298,7 +1379,7 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             Event event;
             event.kind = EventKind::peerJoined;
             event.peerId = *joinedPeer;
-            event.payloadJson = original;
+            event.payloadJson = takeIceServers (callbackGeneration, parsed, original);
             queueEventForGeneration (callbackGeneration, std::move (event));
 
             // The existing peer is always the offerer. A just-joined peer
@@ -1550,6 +1631,7 @@ struct NativeSignalingTransport::Impl final : std::enable_shared_from_this<Impl>
             ++generation;
             callbackGeneration = generation;
             config = std::move (newConfig);
+            suppliedIceServers.clear();
             droppedEventCount = 0;
             signaling = socket;
             signalingOpen = false;

@@ -2,6 +2,8 @@
 
 #include "AvIntervalTransport.h"
 
+#include <juce_core/juce_core.h>
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -25,6 +27,7 @@ struct ObservedEvents
     bool receivedRealtimeAudio = false;
     bool receivedRealtimeVideo = false;
     bool timingScheduled = false;
+    std::string path;
     std::vector<std::string> failures;
 };
 
@@ -39,6 +42,13 @@ void consumeEvents (Transport& transport,
         {
             case Transport::EventKind::roomWelcome:
                 observed.joined = true;
+                if (event.payloadJson.find ("iceServers") != std::string::npos)
+                    observed.failures.push_back ("relay logins were passed on with the welcome");
+                break;
+
+            case Transport::EventKind::diagnostic:
+                if (event.detail.rfind ("Connected ", 0) == 0)
+                    observed.path = event.detail;
                 break;
 
             case Transport::EventKind::dataChannelOpened:
@@ -114,6 +124,17 @@ bool waitFor (Transport& first,
     return predicate() && firstObserved.failures.empty() && secondObserved.failures.empty();
 }
 
+// JAMJAR_SIGNALING_URL picks a server other than the live one, and
+// JAMJAR_RELAY_ONLY=1 proves that its TURN relay carries every connection.
+Transport::Config baseConfig()
+{
+    Transport::Config config;
+    if (const auto url = juce::SystemStats::getEnvironmentVariable ("JAMJAR_SIGNALING_URL", {}); url.isNotEmpty())
+        config.signalingUrl = url.toStdString();
+    config.relayOnly = juce::SystemStats::getEnvironmentVariable ("JAMJAR_RELAY_ONLY", {}) == "1";
+    return config;
+}
+
 std::string uniqueSuffix()
 {
     const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds> (
@@ -153,7 +174,7 @@ int main()
     ObservedEvents firstObserved;
     ObservedEvents secondObserved;
 
-    Transport::Config firstConfig;
+    auto firstConfig = baseConfig();
     firstConfig.roomId = roomId;
     firstConfig.peerId = firstPeerId;
     firstConfig.displayName = "Alice test";
@@ -161,7 +182,7 @@ int main()
         std::chrono::system_clock::now().time_since_epoch()).count() + 10'000;
     firstConfig.initialTiming = Transport::InitialTiming { 120.0, 1, initialEpoch };
 
-    Transport::Config secondConfig;
+    auto secondConfig = baseConfig();
     secondConfig.roomId = roomId;
     secondConfig.peerId = secondPeerId;
     secondConfig.displayName = "Bobby test";
@@ -322,13 +343,13 @@ int main()
     const std::vector<std::uint8_t> realtimePacket { 0xf8, 0xff, 0xfe, 0x7f };
     const std::vector<std::uint8_t> realtimeVideo { 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21 };
 
-    Transport::Config realtimeFirstConfig;
+    auto realtimeFirstConfig = baseConfig();
     realtimeFirstConfig.roomId = realtimeRoomId;
     realtimeFirstConfig.peerId = "live-a-" + suffix;
     realtimeFirstConfig.displayName = "Realtime Alice";
     realtimeFirstConfig.roomMode = Transport::RoomMode::realtime;
 
-    Transport::Config realtimeSecondConfig;
+    auto realtimeSecondConfig = baseConfig();
     realtimeSecondConfig.roomId = realtimeRoomId;
     realtimeSecondConfig.peerId = "live-b-" + suffix;
     realtimeSecondConfig.displayName = "Realtime Bobby";
@@ -411,7 +432,8 @@ int main()
 
     const auto realtimeReceiveDeadline = Clock::now() + std::chrono::seconds (5);
     while (Clock::now() < realtimeReceiveDeadline
-           && (! realtimeSecondObserved.receivedRealtimeAudio || ! realtimeSecondObserved.receivedRealtimeVideo))
+           && (! realtimeSecondObserved.receivedRealtimeAudio || ! realtimeSecondObserved.receivedRealtimeVideo
+               || realtimeFirstObserved.path.empty() || realtimeSecondObserved.path.empty()))
     {
         consumeEvents (realtimeFirst, realtimeFirstObserved, fragment, realtimePacket);
         consumeEvents (realtimeSecond, realtimeSecondObserved, fragment, realtimePacket);
@@ -425,6 +447,15 @@ int main()
         const auto ignored = failWithEvents (realtimeFirstObserved, realtimeSecondObserved,
                                              "direct realtime Opus or H.264 packet did not arrive");
         static_cast<void> (ignored);
+        realtimeCleanup();
+        return 1;
+    }
+
+    std::cout << "interval: " << firstObserved.path << "\nrealtime: " << realtimeFirstObserved.path << '\n';
+    const std::string relayed = "Connected through a TURN relay.";
+    if (firstConfig.relayOnly && (firstObserved.path != relayed || realtimeFirstObserved.path != relayed))
+    {
+        std::cerr << "FAILED: a relay-only connection did not use the relay\n";
         realtimeCleanup();
         return 1;
     }

@@ -11,6 +11,7 @@ const { randomUUID } = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const { hangoutSource, hangoutPlayerPage } = require("./hangout-player");
 const { HangoutRelay } = require("./hangout-relay");
+const { createIceServers } = require("./ice-servers");
 const { HANGOUT_GAMES, DEFAULT_STREAM_BG, hangoutPatch } = require("./hangout-settings");
 
 const PORT = readIntegerEnv("SIGNAL_PORT", 8787, 1, 65535);
@@ -63,6 +64,7 @@ const allowedOrigins = new Set(
 const rooms = new Map();
 /** @type {Set<Client>} */
 const clients = new Set();
+const iceServers = createIceServers();
 const hangoutRelay = new HangoutRelay({ logger: console });
 /** @type {Map<string, Promise<string>>} */
 const hangoutGamePagePromises = new Map();
@@ -639,12 +641,16 @@ function joinRoom(client, message) {
     requestId,
     self: publicPeer(client),
     room: publicRoom(room, nowMs),
+    iceServers: iceServers(nowMs),
     serverNowMs: nowMs
   });
+  // Members already here connect to the newcomer next. Their own relay login
+  // may be hours old, so they get a fresh one with the news.
   broadcastRoom(room, "peer-joined", {
     roomId: room.id,
     peer: publicPeer(client),
     hostPeerId: room.hostPeerId,
+    iceServers: iceServers(nowMs),
     serverNowMs: nowMs
   }, client.peerId);
 }
