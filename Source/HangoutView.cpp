@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
 
 #if JUCE_WINDOWS
@@ -34,7 +35,7 @@ const juce::Colour hangoutBlue   { 0xff5aa9ff };
 const juce::Colour hangoutCoral  { 0xffff6b6b };
 const juce::Colour defaultStage  { 0xff101318 };
 
-constexpr int maxGamePlayers = 8;   // both games; the server enforces it too
+constexpr int maxGamePlayers = 8;   // every game; the server enforces it too
 constexpr int chatColumnWidth = 340;
 
 juce::Font hangoutFont (float size, bool bold = false)
@@ -61,9 +62,24 @@ juce::var makeFields (std::initializer_list<std::pair<const char*, juce::var>> i
     return juce::var { object };
 }
 
+// In menu order (item id = index + 1). The ids are the server's
+// (HANGOUT_GAMES in signaling/hangout-settings.js).
+struct Game { const char* id; const char* name; };
+constexpr Game games[] { { "battleships", "Battleships" },
+                         { "three-card-stud", "3 Life 3 Card Stud" },
+                         { "yaniv", "Yaniv" } };
+
+int gameIndex (const juce::String& game)
+{
+    for (int i = 0; i < (int) std::size (games); ++i)
+        if (game == games[i].id)
+            return i;
+    return 0;
+}
+
 juce::String gameName (const juce::String& game)
 {
-    return game == "three-card-stud" ? "3 Life 3 Card Stud" : "Battleships";
+    return games[gameIndex (game)].name;
 }
 
 bool listHas (const juce::var& list, const juce::String& id)
@@ -973,8 +989,8 @@ HangoutSettingsPanel::HangoutSettingsPanel (HangoutHost hostToUse)
             setSelecting (false);
         refreshFields();
     };
-    gameBox.addItem (gameName ("battleships"), 1);
-    gameBox.addItem (gameName ("three-card-stud"), 2);
+    for (int i = 0; i < (int) std::size (games); ++i)
+        gameBox.addItem (games[i].name, i + 1);
     gameBox.setSelectedId (1, juce::dontSendNotification);
     gameBox.setTooltip ("Game");
 
@@ -1050,7 +1066,7 @@ juce::String HangoutSettingsPanel::chosenMode() const
 
 juce::String HangoutSettingsPanel::chosenGame() const
 {
-    return gameBox.getSelectedId() == 2 ? "three-card-stud" : "battleships";
+    return games[juce::jmax (0, gameBox.getSelectedId() - 1)].id;
 }
 
 void HangoutSettingsPanel::send (std::initializer_list<std::pair<const char*, juce::var>> fields)
@@ -1144,7 +1160,7 @@ bool HangoutSettingsPanel::update (const juce::var& state)
         const auto mode = text (hangout, "streamMode");
         sourceBox.setSelectedId (mode == "url" ? 2 : mode == "game" ? 3 : 1, juce::dontSendNotification);
         if (const auto game = text (hangout, "streamGame"); game.isNotEmpty())
-            gameBox.setSelectedId (game == "three-card-stud" ? 2 : 1, juce::dontSendNotification);
+            gameBox.setSelectedId (gameIndex (game) + 1, juce::dontSendNotification);
         urlEditor.setText (text (hangout, "streamUrl"), false);
         titleEditor.setText (text (hangout, "streamTitle"), false);
         backgroundEditor.setText (text (hangout, "streamBg"), false);

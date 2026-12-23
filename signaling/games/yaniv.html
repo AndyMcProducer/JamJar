@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<!-- Yaniv for the Hangouts of OHM Studio and JamJar. The same file is used by
+     both (OHM: server-node/src/http/games, JamJar: signaling/games): change one,
+     copy it to the other. The part between rules:start and rules:end has no page
+     or network in it, and is tested alone by yaniv.test.js. -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yaniv</title>
+<style>
+:root{--ink:#12102e;--felt:#34307e;--felt2:#1d1a4f;--gold:#f5b83d;--paper:#fffdf5;--red:#cf2f3d;--dock:186px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif;color:#fff;background:radial-gradient(#29245f,var(--ink) 78%)}
+#table{position:absolute;inset:0 0 var(--dock)}
+#felt{position:absolute;inset:9% 5% 0;border-radius:50%;background:radial-gradient(ellipse at 50% 40%,var(--felt),var(--felt2) 75%);border:9px solid #6d4a1f;box-shadow:0 0 0 3px #3a270f,inset 0 0 50px #0008,0 14px 40px #0009}
+button,select,input{font:inherit}
+.card{width:var(--w);aspect-ratio:.7;border:0;padding:0;border-radius:calc(var(--w)*.12);background:var(--paper);color:#1d1b26;position:relative;flex:none;font-weight:700;font-size:calc(var(--w)*.36);box-shadow:0 2px 6px #000a;transition:transform .15s}
+.card.red{color:var(--red)}
+.card .rk{position:absolute;top:6%;left:9%;line-height:1}
+.card .su{position:absolute;bottom:4%;right:9%;font-size:1.45em;line-height:1}
+.card.joker{color:#6a35b8}
+.card.back{background:repeating-linear-gradient(45deg,#0e6b6b 0 5px,#148a86 5px 10px);border:calc(var(--w)*.06) solid var(--paper)}
+@keyframes deal{from{opacity:0;transform:translateY(-60px) scale(.5) rotate(-25deg)}to{opacity:1;transform:none}}
+.deal{animation:deal .4s ease-out both}
+.seat{--w:clamp(24px,3.3vw,38px);position:absolute;transform:translate(-50%,-50%);width:clamp(96px,14vw,160px);text-align:center;transition:opacity .3s}
+.seat .cards{display:flex;justify-content:center;min-height:calc(var(--w)/.7)}
+.seat .card+.card{margin-left:calc(var(--w)*-.28)}
+.seat.out{opacity:.4}
+.nm{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;margin-top:3px;padding:2px 9px;border-radius:10px;background:#0008}
+.turn .nm{background:var(--gold);color:#1a1500;font-weight:700}
+.sc{font-size:12px;color:#d6d3ff;font-variant-numeric:tabular-nums}
+.sc b{color:#ffb0a8}.sc b.zero{color:#9df0c0}
+#center{position:absolute;left:50%;top:63%;transform:translate(-50%,-50%);text-align:center;width:min(94%,520px)}
+#piles{--w:clamp(38px,5.4vw,62px);display:flex;justify-content:center;align-items:flex-start;gap:26px}
+.pile{font-size:12px;color:#d6d3ff}.pile .cards{display:flex;justify-content:center;gap:4px;margin-bottom:4px}
+.can{cursor:pointer;outline:3px solid var(--gold);outline-offset:1px;box-shadow:0 0 16px var(--gold)}.can:hover{transform:translateY(-4px)}
+#msg{min-height:36px;margin-top:4px;font-size:14px;line-height:1.3;text-shadow:0 1px 3px #000}
+#log{position:fixed;top:8px;left:10px;max-width:30vw;font-size:11px;line-height:1.45;color:#c9c5f5;opacity:.85;pointer-events:none}
+#info{position:fixed;top:8px;right:10px;font-size:12px;color:#c9c5f5;text-align:right}
+#info button{padding:4px 10px;font-size:12px;margin-bottom:4px}
+#dock{--w:clamp(46px,6.2vw,66px);position:absolute;left:0;right:0;bottom:0;height:var(--dock);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:7px;padding-bottom:10px}
+#hint{margin-bottom:9px;font-size:14px;min-height:18px;text-align:center;padding:0 8px;text-shadow:0 1px 3px #000}
+#hand{display:flex;justify-content:center;gap:6px;min-height:calc(var(--w)/.7)}
+#hand .card{cursor:pointer}#hand .card.sel{transform:translateY(-12px);box-shadow:0 0 0 3px var(--gold),0 6px 14px #000a}
+#hand .card.got::after{content:"new";position:absolute;left:50%;bottom:-7px;transform:translateX(-50%);font-size:10px;line-height:1.3;padding:0 5px;border-radius:6px;background:#148a86;color:#fff}
+#mine{display:flex;align-items:center;gap:12px;min-height:34px}
+.btn{padding:7px 16px;border-radius:9px;border:0;background:#5750c9;color:#fff;cursor:pointer}
+.btn:hover{background:#6962de}.btn:disabled{opacity:.4;cursor:default}
+.btn.go{background:var(--gold);color:#1a1500;font-weight:700}.btn.go:hover{background:#ffca5c}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.veil{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0009;z-index:2}
+.box{display:flex;flex-direction:column;gap:10px;width:310px;max-width:90vw;max-height:94vh;overflow:auto;padding:20px;border-radius:14px;background:#211d56;box-shadow:0 8px 30px #000a}
+.box.wide{width:440px;line-height:1.4;font-size:14px}.box h2{margin:0;font-size:22px}.box ul{margin:0;padding-left:18px}.box li{margin-bottom:5px}
+.col{display:flex;flex-direction:column;gap:9px}
+.box input,.box select{padding:8px 10px;border-radius:8px;border:1px solid #6a64b8;background:#15123a;color:#fff}
+.box label{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:14px}
+#room{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+#err{color:#ffd98a;font-size:14px}#err:empty{display:none}
+[hidden]{display:none!important}
+@media(max-width:900px){#opts{display:none}}
+@media(max-width:560px){#log{display:none}#piles{gap:14px}#hand{gap:4px}.seat{--w:22px;width:76px}.seat .card+.card{margin-left:calc(var(--w)*-.6)}.nm{font-size:11px;padding:2px 6px}}
+@media(max-height:460px){:root{--dock:156px}#dock{--w:44px}#piles{--w:36px}.seat{--w:24px}}
+@media(prefers-reduced-motion:reduce){.deal{animation:none}.card{transition:none}}
+</style></head><body>
+<div id="table"><div id="felt"></div><div id="seats"></div>
+<div id="center"><div id="piles"></div><div id="msg" aria-live="polite"></div></div></div>
+<div id="log"></div>
+<div id="info"><button class="btn" id="rules-open">Rules</button><div id="opts"></div></div>
+<div id="dock"><div id="hint"></div><div id="hand"></div>
+<div id="mine"><span id="count"></span><button class="btn go" id="yaniv" hidden>Yaniv!</button><button class="btn go" id="next" hidden>Next round</button></div></div>
+
+<div id="lobby" class="veil"><div class="box"><h2>Yaniv</h2>
+<div id="s1" class="col"><input id="name" placeholder="Your name" maxlength="16" aria-label="Your name">
+<button class="btn go" id="host">Host online game</button><button class="btn" id="solo">Practice with bots</button>
+<input id="code" placeholder="Room code" maxlength="4" aria-label="Room code"><button class="btn" id="join">Join game</button></div>
+<div id="s2" class="col" hidden><div><span id="room-label">Room code</span>: <span id="room"></span></div><div id="names"></div>
+<div id="host-tools" class="col" hidden>
+<label>Yaniv can be called at <select id="opt-call"><option value="7">7 or less</option><option value="5">5 or less</option></select></label>
+<label>Out of the game above <select id="opt-limit"><option value="100">100 points</option><option value="200">200 points</option></select></label>
+<button class="btn" id="add-bot">Add a bot</button><button class="btn go" id="start">Deal</button></div>
+<div id="wait" hidden>Waiting for the host to deal...</div></div>
+<button class="btn" id="rules-open2">Rules</button><div id="err" role="alert"></div></div></div>
+
+<div id="rules" class="veil" hidden><div class="box wide" role="dialog" aria-label="Rules of Yaniv"><h2>How to play Yaniv</h2>
+<ul><li>Have the lowest hand. Ace is 1, number cards count their number, J, Q and K are 10, a Joker is 0.</li>
+<li>On your turn, lay one card, or two or more of the same rank, or a run of three or more in one suit (Ace is low). A Joker stands for any card.</li>
+<li>Then take one card: from the pack, or one the player before you laid. From a run you may take only the first or the last card.</li>
+<li>At the start of your turn, call <b>Yaniv</b> instead if your hand is low enough. If yours is the lowest, you score 0 and the others score their hands.</li>
+<li><b>Assaf!</b> If another hand is as low as yours or lower, that player scores 0 and you score your hand plus 30.</li>
+<li>Land exactly on the limit, or on half of it, and that score is halved. Go above the limit and you are out. The last player left wins.</li></ul>
+<button class="btn go" id="rules-close">Close</button></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+/* rules:start */
+// A card is {i: its own number, r: rank 1..13 or 0 for a Joker, s: suit 0..3}.
+const MAX_PLAYERS = 8, HAND_SIZE = 5, ASSAF_PENALTY = 30;
+const cardValue = (c) => Math.min(c.r, 10);
+const handTotal = (cards) => cards.reduce((sum, c) => sum + cardValue(c), 0);
+const cardName = (c) => c.r ? ({ 1: "A", 11: "J", 12: "Q", 13: "K" }[c.r] || c.r) + "\u2660\u2665\u2666\u2663"[c.s] : "Joker";
+
+function makeDeck(packs) {
+  const deck = [];
+  for (let p = 0; p < packs; p++) {
+    for (let s = 0; s < 4; s++) for (let r = 1; r <= 13; r++) deck.push({ i: deck.length, r, s });
+    for (let s = 0; s < 2; s++) deck.push({ i: deck.length, r: 0, s });
+  }
+  return deck;
+}
+
+// What the cards make when laid together, in table order, or null.
+function meld(cards) {
+  if (!cards.length) return null;
+  if (cards.length === 1) return { kind: "single", cards };
+  const plain = cards.filter((c) => c.r).sort((a, b) => a.r - b.r);
+  const jokers = cards.filter((c) => !c.r);
+  if (plain.every((c) => c.r === plain[0].r)) return { kind: "set", cards };
+  if (cards.length < 3 || cards.length > 13 || plain.some((c, k) => c.s !== plain[0].s || k && c.r === plain[k - 1].r)) return null;
+  const run = [];
+  for (const c of plain) {
+    for (let gap = run.length ? c.r - plain[plain.indexOf(c) - 1].r - 1 : 0; gap > 0; gap--) {
+      if (!jokers.length) return null;
+      run.push(jokers.pop());
+    }
+    run.push(c);
+  }
+  // Jokers left over make the run longer: above it, below it once at the King.
+  for (let top = plain[plain.length - 1].r; jokers.length; top++) {
+    if (top < 13) run.push(jokers.pop()); else run.unshift(jokers.pop());
+  }
+  return { kind: "run", cards: run };
+}
+
+const takeable = (laid) => laid.kind === "run" ? [laid.cards[0], laid.cards[laid.cards.length - 1]] : laid.cards;
+
+// Points of a called round. hands: [{id, total}]; returns {assaf, best, add: {id: points}}.
+function settle(hands, caller) {
+  const own = hands.find((h) => h.id === caller).total;
+  const low = Math.min(...hands.filter((h) => h.id !== caller).map((h) => h.total));
+  const assaf = low <= own, add = {};
+  for (const h of hands) {
+    if (h.id === caller) add[h.id] = assaf ? own + ASSAF_PENALTY : 0;
+    else add[h.id] = assaf && h.total === low ? 0 : h.total;
+  }
+  return { assaf, best: assaf ? hands.filter((h) => h.id !== caller && h.total === low).map((h) => h.id) : [caller], add };
+}
+
+function addScore(score, points, limit) {
+  const sum = score + points;
+  return points && (sum === limit || sum === limit / 2) ? sum / 2 : sum;
+}
+
+/* ---------- bots ---------- */
+function melds(hand) {
+  const found = [];
+  for (let mask = 1; mask < 1 << hand.length; mask++) {
+    const m = meld(hand.filter((_, k) => mask >> k & 1));
+    if (m) found.push(m);
+  }
+  return found;
+}
+// Lower is better: what is left in the hand, less a share of what can go next turn.
+const handCost = (hand) => handTotal(hand) - 4 * hand.filter((c) => !c.r).length
+  - .6 * Math.max(0, ...melds(hand).map((m) => handTotal(m.cards)));
+
+// The average cost of a card drawn blind.
+const drawCost = (rest) => Array.from({ length: 14 }, (_, r) => handCost([...rest, { i: -1, r, s: 4 }]))
+  .reduce((sum, cost) => sum + cost, 0) / 14;
+
+// A risky call is made now and then, or bots with one low card each would wait for ever.
+function botMove(hand, laid, callLimit, othersCount, random) {
+  const total = handTotal(hand);
+  const risk = othersCount.reduce((sum, n) => sum + 1.3 * (total / 13) ** n, 0);
+  if (total <= callLimit && (risk < .45 || random() < .25)) return { call: true };
+  let best = null;
+  for (const m of melds(hand)) {
+    const rest = hand.filter((c) => !m.cards.includes(c)), lay = m.cards.map((c) => c.i);
+    const tryMove = (cost, from) => { if (!best || cost < best.cost) best = { cost, lay, from }; };
+    tryMove(drawCost(rest), "deck");
+    for (const c of takeable(laid)) tryMove(handCost([...rest, c]), c.i);
+  }
+  return { lay: best.lay, from: best.from };
+}
+
+/* ---------- the table, kept by the host ---------- */
+function createTable(onChange, random = Math.random) {
+  const G = { ph: "lobby", players: [], round: 0, turn: -1, next: null, caller: null, deck: [], used: [], laid: null,
+    opt: { call: 7, limit: 100 }, log: [], msg: "" };
+  const shuffle = (a) => {
+    for (let k = a.length - 1; k > 0; k--) { const j = Math.floor(random() * (k + 1)); [a[k], a[j]] = [a[j], a[k]]; }
+    return a;
+  };
+  const say = (text) => { G.log.push(text); G.log = G.log.slice(-6); G.msg = text; };
+  const alive = () => G.players.filter((p) => !p.out);
+  const after = (index) => { do index = (index + 1) % G.players.length; while (G.players[index].out); return index; };
+
+  function addPlayer(name, bot = false) {
+    if ((G.ph !== "lobby" && G.ph !== "over") || G.players.filter((p) => !p.gone).length >= MAX_PLAYERS) return null;
+    const base = String(name).trim().slice(0, 16) || "Player";
+    let unique = base;
+    for (let n = 2; G.players.some((p) => p.name === unique); n++) unique = `${base.slice(0, 13)} ${n}`;
+    const player = { name: unique, bot, hand: [], score: 0, add: null, out: false, gone: false, got: -1 };
+    G.players.push(player);
+    onChange();
+    return player;
+  }
+
+  function finish() {
+    G.ph = "over";
+    G.turn = -1;
+    const winner = alive()[0];
+    say((G.msg ? G.msg + " " : "") + (winner ? `${winner.name} wins the game!` : "Nobody is left."));
+    onChange();
+  }
+
+  function newRound() {
+    if (G.ph === "play") return;
+    if (G.ph === "lobby" || G.ph === "over") {
+      G.players = G.players.filter((p) => !p.gone);
+      if (G.players.length < 2) return onChange();
+      for (const p of G.players) { p.score = 0; p.out = false; }
+      G.round = 0;
+      G.next = null;
+    }
+    const players = alive();
+    for (const p of G.players) { p.hand = []; p.add = null; p.got = -1; }
+    G.deck = shuffle(makeDeck(players.length > 5 ? 2 : 1));
+    G.used = [];
+    G.caller = null;
+    for (let k = 0; k < HAND_SIZE; k++) for (const p of players) p.hand.push(G.deck.pop());
+    G.laid = { kind: "single", cards: [G.deck.pop()] };
+    const index = G.next ? G.players.indexOf(G.next) : -1;
+    G.turn = index < 0 ? G.players.indexOf(players[Math.floor(random() * players.length)]) : G.next.out ? after(index) : index;
+    G.ph = "play";
+    G.round++;
+    G.log = [];
+    say(`Round ${G.round}. ${G.players[G.turn].name} starts.`);
+    onChange();
+  }
+
+  function play(player, lay, from) {
+    if (G.ph !== "play" || G.players[G.turn] !== player || !Array.isArray(lay) || new Set(lay).size !== lay.length) return false;
+    const cards = lay.map((id) => player.hand.find((c) => c.i === id));
+    if (cards.includes(undefined)) return false;
+    const m = meld(cards), taken = from === "deck" ? null : takeable(G.laid).find((c) => c.i === from);
+    if (!m || taken === undefined) return false;
+    G.used.push(...G.laid.cards.filter((c) => c !== taken));
+    if (!taken && !G.deck.length) { G.deck = shuffle(G.used); G.used = []; }
+    const card = taken || G.deck.pop();
+    player.hand = player.hand.filter((c) => !cards.includes(c));
+    player.hand.push(card);
+    player.got = card.i;
+    G.laid = m;
+    say(`${player.name} lays ${m.cards.map(cardName).join(" ")} and ${taken ? "takes " + cardName(card) : "draws from the pack"}.`);
+    G.turn = after(G.turn);
+    onChange();
+    return true;
+  }
+
+  function call(player) {
+    if (G.ph !== "play" || G.players[G.turn] !== player || handTotal(player.hand) > G.opt.call) return false;
+    const players = alive();
+    const result = settle(players.map((p) => ({ id: G.players.indexOf(p), total: handTotal(p.hand) })), G.turn);
+    G.caller = player;
+    G.next = G.players[result.best[0]];
+    const halved = [], gone = [];
+    for (const p of players) {
+      p.add = result.add[G.players.indexOf(p)];
+      const score = addScore(p.score, p.add, G.opt.limit);
+      if (score !== p.score + p.add) halved.push(`${p.name} is halved to ${score}.`);
+      p.score = score;
+      if (score > G.opt.limit) { p.out = true; gone.push(p.name); }
+    }
+    say([`${player.name} calls Yaniv with ${handTotal(player.hand)}.`,
+      result.assaf ? `Assaf! ${result.best.map((k) => G.players[k].name).join(" and ")} had ${handTotal(G.next.hand)}.` : "",
+      ...halved, gone.length ? `Out: ${gone.join(", ")}.` : ""].filter(Boolean).join(" "));
+    G.ph = "show";
+    G.turn = -1;
+    if (alive().length < 2) finish(); else onChange();
+    return true;
+  }
+
+  // Somebody closed the game: their cards go under, the others play on.
+  function leave(player) {
+    const index = G.players.indexOf(player);
+    if (index < 0 || player.gone) return;
+    player.gone = true;
+    if (G.ph === "lobby") { G.players.splice(index, 1); return onChange(); }
+    if (G.ph === "over" || player.out) return onChange();
+    player.out = true;
+    say(`${player.name} left the game.`);
+    if (G.ph === "play") { G.used.push(...player.hand); player.hand = []; }
+    if (alive().length < 2) return finish();
+    if (G.turn === index) G.turn = after(index);
+    onChange();
+  }
+
+  function botTurn() {
+    const player = G.ph === "play" ? G.players[G.turn] : null;
+    if (!player || !player.bot) return;
+    const move = botMove(player.hand, G.laid, G.opt.call, alive().filter((p) => p !== player).map((p) => p.hand.length), random);
+    if (move.call) call(player); else play(player, move.lay, move.from);
+  }
+
+  // What one player may see: never the cards of others before the round ends.
+  function view(player) {
+    const open = G.ph === "show" || G.ph === "over";
+    return { ph: G.ph, round: G.round, turn: G.turn, me: G.players.indexOf(player), opt: G.opt, msg: G.msg, log: G.log,
+      caller: G.players.indexOf(G.caller), deckN: G.deck.length, got: player.got,
+      laid: G.laid && G.laid.cards, take: G.laid ? takeable(G.laid).map((c) => c.i) : [],
+      players: G.players.map((p) => ({ name: p.name, score: p.score, add: p.add, out: p.out, gone: p.gone, n: p.hand.length,
+        hand: p === player || open ? p.hand : null })) };
+  }
+  return { G, addPlayer, newRound, play, call, leave, botTurn, view, alive };
+}
+/* rules:end */
+
+/* ---------- page ---------- */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const HANGOUT = window.__OHM_HANGOUT_GAME__ || window.__JAMJAR_HANGOUT_GAME__ || null;
+const PEER_PREFIX = !HANGOUT ? "yaniv-" : window.__OHM_HANGOUT_GAME__ ? "ohm-yaniv-" : "jj-yaniv-";
+const BOT_DELAY_MS = 1500, JOIN_RETRY_MS = 1500, JOIN_TIMEOUT_MS = 8000, JOIN_TRIES = 40;
+let table = null, self = null, peer = null, hostConn = null, V = null, sel = [], note = "", botTimer = 0, seen = new Set(), seenRound = -1;
+const conns = new Set();
+const fail = (text) => { $("err").textContent = text; };
+const myName = () => $("name").value.trim() || "Player";
+const send = (conn, message) => { if (conn && conn.open) conn.send(message); };
+
+/* ---------- networking: the owner's page keeps the table ---------- */
+function showRoom(code) {
+  $("s1").hidden = true;
+  $("s2").hidden = false;
+  $("room").textContent = HANGOUT ? HANGOUT.roomName : code;
+  if (HANGOUT) $("room-label").textContent = "Hangout";
+}
+
+function pushViews() {
+  for (const conn of conns) if (conn.player) send(conn, { t: "view", v: table.view(conn.player) });
+  if (self) onView(table.view(self));
+  clearTimeout(botTimer);
+  botTimer = setTimeout(() => table.botTurn(), BOT_DELAY_MS);
+}
+
+function hostGame(offline, fixedCode = "") {
+  let opened = false;
+  const open = (code) => {
+    if (opened) return;
+    opened = true;
+    table = createTable(pushViews);
+    showRoom(code);
+    $("host-tools").hidden = false;
+    self = table.addPlayer(myName());
+    pushViews();
+  };
+  const noNetwork = () => {
+    fail("Online play is unavailable. You can add bots and play here.");
+    open("on this computer");
+  };
+  if (offline) return open("on this computer");
+  if (typeof Peer === "undefined") return noNetwork();
+  const code = fixedCode || Math.random().toString(36).slice(2, 6).toUpperCase();
+  peer = new Peer(PEER_PREFIX + code);
+  peer.on("open", () => open(code));
+  peer.on("error", (e) => { if (opened) fail("Network: " + e.type); else noNetwork(); });
+  peer.on("connection", (conn) => {
+    conn.on("data", (m) => {
+      if (!m || typeof m !== "object" || !table) return;
+      if (m.t === "join" && !conn.player) {
+        conns.add(conn);
+        conn.player = table.addPlayer(m.name);
+        if (conn.player) return pushViews();
+        conns.delete(conn);
+        send(conn, { t: "no", why: table.G.ph === "lobby" || table.G.ph === "over" ? "The table is full." : "The game has already started. Join again when it is over." });
+        setTimeout(() => conn.close(), 500);
+      } else if (conn.player && m.t === "play") table.play(conn.player, m.lay, m.from);
+      else if (conn.player && m.t === "call") table.call(conn.player);
+    });
+    conn.on("close", () => { conns.delete(conn); if (conn.player) table.leave(conn.player); });
+  });
+}
+
+function joinGame(fixedCode = "") {
+  const code = fixedCode || $("code").value.trim().toUpperCase();
+  if (!code) return fail("Enter a room code.");
+  if (typeof Peer === "undefined") return fail("Online play could not load. Check the internet connection.");
+  let tries = 0;
+  // The host's page may still be loading, and an offer sent just before it opens
+  // can get lost without an error. So each try has a time limit and its own peer.
+  const attempt = () => {
+    let done = false, refused = false;
+    if (peer) peer.destroy();
+    const own = peer = new Peer();
+    const failed = (type) => {
+      if (done || own !== peer) return;
+      done = true;
+      clearTimeout(timer);
+      if (HANGOUT && ++tries < JOIN_TRIES) {
+        fail("Waiting for the host to open the table...");
+        setTimeout(() => { if (own === peer) attempt(); }, JOIN_RETRY_MS);
+      } else fail(type === "peer-unavailable" ? "No table found." : "Could not reach the host. Network: " + type);
+    };
+    const timer = setTimeout(() => failed("no answer"), JOIN_TIMEOUT_MS);
+    own.on("error", (e) => failed(e.type));
+    own.on("open", () => {
+      if (hostConn && hostConn.open) return;
+      const conn = hostConn = own.connect(PEER_PREFIX + code, { reliable: true });
+      conn.on("open", () => {
+        if (done) return conn.close();
+        done = true;
+        clearTimeout(timer);
+        fail("");
+        showRoom(code);
+        $("wait").hidden = false;
+        send(conn, { t: "join", name: myName() });
+      });
+      conn.on("data", (m) => { if (m.t === "view") onView(m.v); else if (m.t === "no") { refused = true; fail(m.why); } });
+      conn.on("close", () => {
+        if (own !== peer || !done) return;
+        $("lobby").hidden = false;
+        $("s2").hidden = true;
+        $("s1").hidden = !!HANGOUT;
+        if (!refused) fail("Disconnected from the host.");
+      });
+    });
+  };
+  attempt();
+}
+
+/* ---------- playing ---------- */
+const myTurn = () => V.ph === "play" && V.turn === V.me;
+const myHand = () => V.players[V.me].hand;
+const chosen = () => sel.map((id) => myHand().find((c) => c.i === id));
+
+function take(from) {
+  if (!myTurn()) return;
+  if (!meld(chosen())) { note = sel.length ? "Those cards do not go together." : "First choose the cards you lay."; return render(); }
+  const lay = sel;
+  sel = [];
+  if (table) table.play(self, lay, from); else send(hostConn, { t: "play", lay, from });
+}
+
+function onView(view) {
+  V = view;
+  if (V.round !== seenRound) { seen = new Set(); seenRound = V.round; }
+  sel = sel.filter((id) => V.ph === "play" && myHand().some((c) => c.i === id));
+  note = "";
+  render();
+}
+
+/* ---------- drawing ---------- */
+function cardHtml(card, { tag = "div", cls = "", data = "", key = "" } = {}) {
+  const fresh = key && !seen.has(key) ? " deal" : "";
+  if (key) seen.add(key);
+  if (!card) return `<${tag} class="card back${fresh} ${cls}" ${data}></${tag}>`;
+  const label = cardName(card), rank = card.r ? label.slice(0, -1) : "\u2605", suit = card.r ? label.slice(-1) : "\u2605";
+  const colour = !card.r ? " joker" : card.s === 1 || card.s === 2 ? " red" : "";
+  return `<${tag} class="card${colour}${fresh} ${cls}" ${data} aria-label="${label}" title="${label}"><span class="rk">${rank}</span><span class="su">${suit}</span></${tag}>`;
+}
+
+const scoreHtml = (p) => p.gone ? "left" : `${+p.score} points${p.add === null ? "" : ` <b class="${p.add ? "" : "zero"}">+${+p.add}</b>`}${p.out ? ", out" : ""}`;
+
+function hintText() {
+  const me = V.players[V.me];
+  if (V.ph !== "play") return V.ph === "show" && !table ? "Waiting for the host to deal the next round..." : "";
+  if (me.out) return "You are out. Watch how it ends.";
+  if (note) return note;
+  if (!myTurn()) return `Waiting for ${V.players[V.turn].name}...`;
+  if (!sel.length) return "Your turn: choose the cards you lay.";
+  return meld(chosen()) ? "Now take a card: the pack, or a lit card." : "Those cards do not go together.";
+}
+
+function render() {
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : "";
+  const me = V.players[V.me], n = V.players.length, ready = myTurn() && !!meld(chosen());
+  $("lobby").hidden = V.ph !== "lobby";
+  $("names").innerHTML = V.players.map((p) => `<div>&#9679; ${esc(p.name)}</div>`).join("");
+  $("start").disabled = n < 2;
+  $("add-bot").disabled = n >= MAX_PLAYERS;
+  $("opts").textContent = `Yaniv at ${V.opt.call} or less, out above ${V.opt.limit}`;
+  $("log").innerHTML = V.ph === "play" ? V.log.slice(0, -1).map(esc).join("<br>") : "";
+  $("msg").textContent = V.msg;
+  $("hint").textContent = hintText();
+
+  // The others sit round the far side, in playing order from the left.
+  $("seats").innerHTML = Array.from({ length: n - 1 }, (_, k) => {
+    const j = (V.me + k + 1) % n, p = V.players[j], angle = Math.PI * (1 + (k + 1) / n);
+    const x = 50 + Math.cos(angle) * 43, y = 58 + Math.sin(angle) * 40;
+    const cards = Array.from({ length: p.n }, (_, c) => cardHtml(p.hand && p.hand[c], { key: p.hand ? `o${p.hand[c].i}` : `${j}:${c}` })).join("");
+    return `<div class="seat${V.turn === j ? " turn" : ""}${p.out && p.add === null ? " out" : ""}" style="left:${x}%;top:${y}%"><div class="cards">${cards}</div>
+      <div class="nm">${esc(p.name)}</div><div class="sc">${scoreHtml(p)}${p.hand && p.n ? `, hand ${handTotal(p.hand)}` : ""}</div></div>`;
+  }).join("");
+
+  const pile = (id) => `data-from="${id}" data-key="t${id}"`;
+  $("piles").innerHTML = !V.laid ? "" : `<div class="pile"><div class="cards">${cardHtml(null, { tag: "button", cls: ready ? "can" : "", data: pile("deck") + ' aria-label="Pack"' })}</div>Pack ${+V.deckN}</div>
+    <div class="pile"><div class="cards">${V.laid.map((c) => {
+      const can = V.take.includes(c.i);
+      return cardHtml(c, { tag: can ? "button" : "div", cls: ready && can ? "can" : "", data: can ? pile(+c.i) : "", key: `l${c.i}` });
+    }).join("")}</div>Laid</div>`;
+
+  const hand = [...(me.hand || [])].sort((a, b) => a.r - b.r || a.s - b.s);
+  $("hand").innerHTML = hand.map((c) => cardHtml(c, { tag: "button", key: `h${c.i}`,
+    cls: (sel.includes(c.i) ? "sel " : "") + (V.ph === "play" && V.got === c.i ? "got" : ""),
+    data: `data-card="${+c.i}" data-key="h${+c.i}" aria-pressed="${sel.includes(c.i)}"` })).join("");
+  const total = handTotal(hand);
+  $("count").innerHTML = V.ph === "lobby" ? "" : `<b>${esc(me.name)}</b>, <span class="sc">${scoreHtml(me)}</span>${hand.length ? `. Hand: <b>${total}</b>` : ""}`;
+  $("yaniv").hidden = !(myTurn() && total <= V.opt.call);
+  $("next").hidden = !(table && (V.ph === "show" || V.ph === "over"));
+  $("next").textContent = V.ph === "over" ? "New game" : "Next round";
+  if (V.ph === "over") $("next").disabled = V.players.filter((p) => !p.gone).length < 2; else $("next").disabled = false;
+  if (focused) { const again = document.querySelector(`[data-key="${focused}"]`); if (again) again.focus(); }
+}
+
+$("hand").onclick = (e) => {
+  const card = e.target.closest("[data-card]");
+  if (!card || V.ph !== "play") return;
+  const id = +card.dataset.card;
+  sel = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id];
+  note = "";
+  render();
+};
+$("piles").onclick = (e) => {
+  const from = e.target.closest("[data-from]");
+  if (from) take(from.dataset.from === "deck" ? "deck" : +from.dataset.from);
+};
+$("yaniv").onclick = () => { if (table) table.call(self); else send(hostConn, { t: "call" }); };
+$("next").onclick = $("start").onclick = () => table.newRound();
+$("add-bot").onclick = () => table.addPlayer("Bot " + (table.G.players.filter((p) => p.bot).length + 1), true);
+$("opt-call").onchange = (e) => { table.G.opt.call = +e.target.value; pushViews(); };
+$("opt-limit").onchange = (e) => { table.G.opt.limit = +e.target.value; pushViews(); };
+$("host").onclick = () => hostGame(false);
+$("solo").onclick = () => hostGame(true);
+$("join").onclick = () => joinGame();
+$("rules-open").onclick = $("rules-open2").onclick = () => { $("rules").hidden = false; $("rules-close").focus(); };
+$("rules-close").onclick = () => { $("rules").hidden = true; };
+addEventListener("keydown", (e) => { if (e.key === "Escape") $("rules").hidden = true; });
+
+if (HANGOUT) {
+  $("s1").hidden = true;
+  if (!HANGOUT.username || !HANGOUT.roomId || !HANGOUT.roomName) fail("This Hangout game is missing its room details.");
+  else {
+    $("name").value = String(HANGOUT.username).slice(0, 16);
+    fail("");
+    if (HANGOUT.owner) hostGame(false, HANGOUT.roomId); else joinGame(HANGOUT.roomId);
+  }
+}
+</script></body></html>

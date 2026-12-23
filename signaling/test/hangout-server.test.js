@@ -126,6 +126,11 @@ test("games share one lobby per session and respect the player list", async () =
   owner.send({ type: "hangout-settings", streamMode: "game", streamGame: "battleships", streamActive: true });
   await owner.next("hangout-accepted");
   assert.notEqual((await lobby(owner)).roomId, first.roomId);
+  owner.send({ type: "hangout-settings", streamGame: "yaniv" });
+  await owner.next("hangout-accepted");
+  const yaniv = await fetch(at("game", "game-room", owner) + "&game=yaniv");
+  assert.equal(yaniv.status, 200);
+  assert.match(await yaniv.text(), /<title>Yaniv<\/title>/);
   owner.socket.close(); guest.socket.close();
 });
 

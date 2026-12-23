@@ -4,8 +4,8 @@
 // the room changes. Rules follow OHM Studio's server-node/src/jam-rooms.js.
 
 const STREAM_MODES = new Set(["none", "webcam", "url", "game"]);
-const HANGOUT_GAMES = new Set(["battleships", "three-card-stud"]);
-const GAME_MAX_PLAYERS = Object.freeze({ battleships: 8, "three-card-stud": 8 });
+const HANGOUT_GAMES = new Set(["battleships", "three-card-stud", "yaniv"]);
+const GAME_MAX_PLAYERS = Object.freeze({ battleships: 8, "three-card-stud": 8, yaniv: 8 });
 const MAX_URL_LENGTH = 2048;
 const MAX_TITLE_LENGTH = 120;
 const DEFAULT_STREAM_BG = "#101318";
