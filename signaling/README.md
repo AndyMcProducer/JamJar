@@ -117,7 +117,7 @@ message, and everyone gets `hangout-changed` when it is accepted:
 | `streamChat` | Show the provider's live chat beside the video. |
 | `streamBg` | Stage background, `#rrggbb`. |
 | `tipJarEnabled`, `tipJarUrl` | A PayPal tip link. |
-| `streamGame`, `gamePlayers` | `battleships`, `three-card-stud` or `yaniv`, and up to 8 players including the owner (empty means everyone). |
+| `streamGame`, `gamePlayers` | a game of `hangout-games.js` (the apps get that list as `games` in the hangout state), and up to its most players including the owner (empty means everyone). |
 
 Members open these pages in the app, always with `?room=…&peer=…`:
 

@@ -3,9 +3,9 @@
 // Owner-supplied hangout settings: validated as a whole before anything in
 // the room changes. Rules follow OHM Studio's server-node/src/jam-rooms.js.
 
+const { findHangoutGame } = require("./hangout-games");
+
 const STREAM_MODES = new Set(["none", "webcam", "url", "game"]);
-const HANGOUT_GAMES = new Set(["battleships", "three-card-stud", "yaniv"]);
-const GAME_MAX_PLAYERS = Object.freeze({ battleships: 8, "three-card-stud": 8, yaniv: 8 });
 const MAX_URL_LENGTH = 2048;
 const MAX_TITLE_LENGTH = 120;
 const DEFAULT_STREAM_BG = "#101318";
@@ -79,7 +79,7 @@ function hangoutPatch(hangout, peers, message) {
     patch.streamTitle = message.streamTitle.trim();
   }
   if (message.streamGame !== undefined) {
-    if (message.streamGame !== "" && !HANGOUT_GAMES.has(message.streamGame)) throw invalid("invalid-stream-game", "Unknown hangout game.");
+    if (message.streamGame !== "" && !findHangoutGame(message.streamGame)) throw invalid("invalid-stream-game", "Unknown hangout game.");
     patch.streamGame = message.streamGame;
   }
   if (message.streamBg !== undefined) {
@@ -94,7 +94,7 @@ function hangoutPatch(hangout, peers, message) {
   if (message.tipJarUrl !== undefined) patch.tipJarUrl = cleanTipJarUrl(message.tipJarUrl);
 
   const next = { ...hangout, ...patch };
-  const maxPlayers = GAME_MAX_PLAYERS[next.streamGame] ?? 8;
+  const maxPlayers = findHangoutGame(next.streamGame)?.maxPlayers ?? 8;
   if (message.gamePlayers !== undefined) {
     if (!Array.isArray(message.gamePlayers) || !message.gamePlayers.every((id) => typeof id === "string" && peers.has(id))) {
       throw invalid("invalid-game-players", "Game players must be in this room.");
@@ -114,7 +114,7 @@ function hangoutPatch(hangout, peers, message) {
     throw invalid("missing-stream-url", "Enter a stream URL before starting.");
   }
   if (next.streamActive && next.streamMode === "game") {
-    if (!HANGOUT_GAMES.has(next.streamGame)) throw invalid("missing-stream-game", "Choose a game before starting.");
+    if (!findHangoutGame(next.streamGame)) throw invalid("missing-stream-game", "Choose a game before starting.");
     if (!(patch.gamePlayers ?? hangout.gamePlayers).length && peers.size > maxPlayers) {
       throw invalid("too-many-players", `This game supports up to ${maxPlayers} players; choose who will play before starting.`);
     }
@@ -127,4 +127,4 @@ function hangoutPatch(hangout, peers, message) {
   return { patch, restart };
 }
 
-module.exports = { HANGOUT_GAMES, DEFAULT_STREAM_BG, cleanStreamUrl, cleanTipJarUrl, hangoutPatch };
+module.exports = { DEFAULT_STREAM_BG, cleanStreamUrl, cleanTipJarUrl, hangoutPatch };

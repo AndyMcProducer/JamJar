@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 #include <utility>
 
 #if JUCE_WINDOWS
@@ -35,7 +34,6 @@ const juce::Colour hangoutBlue   { 0xff5aa9ff };
 const juce::Colour hangoutCoral  { 0xffff6b6b };
 const juce::Colour defaultStage  { 0xff101318 };
 
-constexpr int maxGamePlayers = 8;   // every game; the server enforces it too
 constexpr int chatColumnWidth = 340;
 
 juce::Font hangoutFont (float size, bool bold = false)
@@ -62,24 +60,27 @@ juce::var makeFields (std::initializer_list<std::pair<const char*, juce::var>> i
     return juce::var { object };
 }
 
-// In menu order (item id = index + 1). The ids are the server's
-// (HANGOUT_GAMES in signaling/hangout-settings.js).
-struct Game { const char* id; const char* name; };
-constexpr Game games[] { { "battleships", "Battleships" },
-                         { "three-card-stud", "3 Life 3 Card Stud" },
-                         { "yaniv", "Yaniv" } };
+struct Game { juce::String id, name; int maxPlayers = 8; };
 
-int gameIndex (const juce::String& game)
+// The server's games, in menu order: a new game needs no new app.
+std::vector<Game> gamesOf (const juce::var& hangout)
 {
-    for (int i = 0; i < (int) std::size (games); ++i)
-        if (game == games[i].id)
-            return i;
-    return 0;
+    std::vector<Game> games;
+    if (const auto* items = prop (hangout, "games").getArray())
+        for (const auto& item : *items)
+            if (const auto id = text (item, "id"), name = text (item, "name"); id.isNotEmpty() && name.isNotEmpty())
+                games.push_back ({ id, name, juce::jlimit (1, 8, (int) number (item, "maxPlayers")) });
+    if (games.empty())   // a server that does not give its list
+        games = { { "battleships", "Battleships" }, { "three-card-stud", "3 Life 3 Card Stud" } };
+    return games;
 }
 
-juce::String gameName (const juce::String& game)
+Game findGame (const juce::var& hangout, const juce::String& id)
 {
-    return games[gameIndex (game)].name;
+    for (const auto& game : gamesOf (hangout))
+        if (game.id == id)
+            return game;
+    return { id, id };
 }
 
 bool listHas (const juce::var& list, const juce::String& id)
@@ -661,7 +662,7 @@ void HangoutView::updateStage()
     if (pageWanted)
         setStageMessage (pageProblem.isNotEmpty() ? pageProblem : juce::String ("Loading..."));
     else if (gameActive)
-        setStageMessage (gameName (game) + (selected ? " is ready. Click Play game to join."
+        setStageMessage (findGame (hangout, game).name + (selected ? " is ready. Click Play game to join."
                                                      : " is running. You are not selected to play."));
     else if (webcam)
         setStageMessage (owner ? "Waiting for your camera..." : "Waiting for the owner's camera...");
@@ -883,7 +884,7 @@ void HangoutView::memberClicked (const juce::String& peerId)
             players = *current;
         if (players.contains (juce::var (peerId)))
             players.removeAllInstancesOf (juce::var (peerId));
-        else if (players.size() < maxGamePlayers)
+        else if (players.size() < findGame (view.hangout, text (view.hangout, "streamGame")).maxPlayers)
             players.add (peerId);
         view.host.dispatch ("room.hangoutSettings", makeFields ({ { "gamePlayers", players } }));
     });
@@ -989,10 +990,9 @@ HangoutSettingsPanel::HangoutSettingsPanel (HangoutHost hostToUse)
             setSelecting (false);
         refreshFields();
     };
-    for (int i = 0; i < (int) std::size (games); ++i)
-        gameBox.addItem (games[i].name, i + 1);
-    gameBox.setSelectedId (1, juce::dontSendNotification);
     gameBox.setTooltip ("Game");
+    gameBox.onChange = [this] { refreshFields(); };
+    updateGames();
 
     const auto prepare = [] (juce::TextEditor& editor, const char* placeholder, int limit)
     {
@@ -1031,9 +1031,10 @@ HangoutSettingsPanel::HangoutSettingsPanel (HangoutHost hostToUse)
         {
             juce::Array<juce::var> players;
             const auto ownerId = text (hangout, "ownerPeerId");
+            const auto maxPlayers = findGame (hangout, chosenGame()).maxPlayers;
             players.add (ownerId);
             for (const auto& id : memberIds)
-                if (id != ownerId && players.size() < maxGamePlayers)
+                if (id != ownerId && players.size() < maxPlayers)
                     players.add (id);
             send ({ { "streamGame", chosenGame() }, { "gamePlayers", players } });
         }
@@ -1066,7 +1067,26 @@ juce::String HangoutSettingsPanel::chosenMode() const
 
 juce::String HangoutSettingsPanel::chosenGame() const
 {
-    return games[juce::jmax (0, gameBox.getSelectedId() - 1)].id;
+    return gameIds[juce::jmax (0, gameBox.getSelectedItemIndex())];
+}
+
+// Rebuilds the menu when the server's games change, keeping the choice.
+void HangoutSettingsPanel::updateGames()
+{
+    juce::StringArray ids, names;
+    for (const auto& game : gamesOf (hangout))
+    {
+        ids.add (game.id);
+        names.add (game.name);
+    }
+    if (ids == gameIds && names == gameNames)
+        return;
+    const auto chosen = chosenGame();
+    gameIds = ids;
+    gameNames = names;
+    gameBox.clear (juce::dontSendNotification);
+    gameBox.addItemList (names, 1);
+    gameBox.setSelectedItemIndex (juce::jmax (0, ids.indexOf (chosen)), juce::dontSendNotification);
 }
 
 void HangoutSettingsPanel::send (std::initializer_list<std::pair<const char*, juce::var>> fields)
@@ -1149,6 +1169,7 @@ bool HangoutSettingsPanel::update (const juce::var& state)
 
     // Take the room's settings over only when they change, so the periodic
     // refresh never overwrites what the owner is typing.
+    updateGames();
     juce::String settings;
     settings << text (room, "id");
     for (const auto* key : { "ownerPeerId", "streamMode", "streamUrl", "streamTitle", "streamGame", "streamBg",
@@ -1160,7 +1181,7 @@ bool HangoutSettingsPanel::update (const juce::var& state)
         const auto mode = text (hangout, "streamMode");
         sourceBox.setSelectedId (mode == "url" ? 2 : mode == "game" ? 3 : 1, juce::dontSendNotification);
         if (const auto game = text (hangout, "streamGame"); game.isNotEmpty())
-            gameBox.setSelectedId (gameIndex (game) + 1, juce::dontSendNotification);
+            gameBox.setSelectedItemIndex (gameIds.indexOf (game), juce::dontSendNotification);
         urlEditor.setText (text (hangout, "streamUrl"), false);
         titleEditor.setText (text (hangout, "streamTitle"), false);
         backgroundEditor.setText (text (hangout, "streamBg"), false);
@@ -1183,7 +1204,8 @@ void HangoutSettingsPanel::refreshFields()
 {
     const auto mode = chosenMode();
     const auto isUrl = mode == "url", isGame = mode == "game";
-    const auto choosePlayers = isGame && memberIds.size() > maxGamePlayers;
+    const auto maxPlayers = findGame (hangout, chosenGame()).maxPlayers;
+    const auto choosePlayers = isGame && memberIds.size() > maxPlayers;
 
     heading.setVisible (true);
     sourceBox.setVisible (true);
@@ -1207,11 +1229,11 @@ void HangoutSettingsPanel::refreshFields()
         const auto* players = prop (hangout, "gamePlayers").getArray();
         const auto count = players != nullptr && ! players->isEmpty() ? players->size() : memberIds.size();
         selectPlayersButton.setButtonText ((selecting ? "Done selecting (" : "Select players (")
-                                           + juce::String (count) + "/" + juce::String (maxGamePlayers) + ")");
+                                           + juce::String (count) + "/" + juce::String (maxPlayers) + ")");
         hint.setText (choosePlayers
-                          ? (selecting ? "Click members below the stage. Blue outlines are playing."
-                                       : "Choose up to 8 players before starting this game.")
-                          : "Everyone in the hangout can play. Start alone and add bots, or wait for others.",
+                          ? (selecting ? juce::String ("Click members below the stage. Blue outlines are playing.")
+                                       : "Choose up to " + juce::String (maxPlayers) + " players before starting this game.")
+                          : juce::String ("Everyone in the hangout can play. Start alone and add bots, or wait for others."),
                       juce::dontSendNotification);
     }
     startButton.setButtonText (active ? (isGame ? "Stop game" : "Stop stream")

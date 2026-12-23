@@ -123,6 +123,7 @@ private:
     void send (std::initializer_list<std::pair<const char*, juce::var>> fields);
     void sendPresentation();
     void refreshFields();
+    void updateGames();
     void setSelecting (bool shouldSelect);
     juce::String chosenMode() const;
     juce::String chosenGame() const;
@@ -145,6 +146,7 @@ private:
 
     juce::var hangout;
     juce::StringArray memberIds;
+    juce::StringArray gameIds, gameNames;
     juce::String appliedSettings;
     bool active = false;
     bool selecting = false;

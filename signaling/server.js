@@ -12,7 +12,8 @@ const { WebSocketServer, WebSocket } = require("ws");
 const { hangoutSource, hangoutPlayerPage } = require("./hangout-player");
 const { HangoutRelay } = require("./hangout-relay");
 const { createIceServers } = require("./ice-servers");
-const { HANGOUT_GAMES, DEFAULT_STREAM_BG, hangoutPatch } = require("./hangout-settings");
+const { HANGOUT_GAMES, findHangoutGame } = require("./hangout-games");
+const { DEFAULT_STREAM_BG, hangoutPatch } = require("./hangout-settings");
 
 const PORT = readIntegerEnv("SIGNAL_PORT", 8787, 1, 65535);
 const HOST = process.env.SIGNAL_HOST || "127.0.0.1";
@@ -208,7 +209,7 @@ async function handleHangoutHttp(request, response, url) {
     const game = readBoundedString(url.searchParams.get("game"), 64);
     if (
       !hangout.streamActive || hangout.streamMode !== "game" ||
-      !game || !HANGOUT_GAMES.has(game)
+      !game || !findHangoutGame(game)
     ) {
       throw httpError(404, "No hangout game is running");
     }
@@ -1169,6 +1170,7 @@ function publicHangout(room) {
     tipJarUrl: hangout.tipJarUrl,
     ownerPeerId: hangout.ownerPeerId,
     gamePlayers: [...hangout.gamePlayers],
+    games: HANGOUT_GAMES,
     playback: {
       paused: hangout.playback.paused,
       position: hangout.playback.position,

@@ -4428,7 +4428,6 @@
                 <select id="hangoutGameSelect" aria-label="Hangout game" hidden>
                   <option value="battleships">Battleships</option>
                   <option value="three-card-stud">Three Card Stud</option>
-                  <option value="yaniv">Yaniv</option>
                 </select>
                 <input type="url" id="hangoutUrlInput" placeholder="https://… or rtmp://… stream URL" hidden>
                 <input type="text" id="hangoutTitleInput" placeholder="Stream title (optional)" maxlength="120" hidden>
@@ -5933,6 +5932,15 @@
           }
           if (elements.hangoutModeSelect && elements.hangoutModeSelect.value !== mode && mode !== "none") {
             elements.hangoutModeSelect.value = mode === "game" ? "game" : (mode === "url" ? "url" : "webcam");
+          }
+          // The server's games, in menu order: a new game needs no new app.
+          if (elements.hangoutGameSelect && Array.isArray(hangout.games) && hangout.games.length
+              && JSON.stringify(hangout.games) !== elements.hangoutGameSelect.dataset.games) {
+            var chosenGame = elements.hangoutGameSelect.value;
+            elements.hangoutGameSelect.replaceChildren.apply(elements.hangoutGameSelect, hangout.games.map(function (game) {
+              return new Option(game.name, game.id, false, game.id === chosenGame);
+            }));
+            elements.hangoutGameSelect.dataset.games = JSON.stringify(hangout.games);
           }
           if (elements.hangoutGameSelect && hangout.streamGame) {
             elements.hangoutGameSelect.value = hangout.streamGame;
