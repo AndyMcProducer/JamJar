@@ -2671,7 +2671,8 @@ juce::var CompanionEngine::handleHangoutSettings (const juce::var& payload)
     auto& fieldsObject = objectFor (fields);
     static const char* allowedKeys[] = {
         "streamMode", "streamUrl", "streamTitle", "streamGame",
-        "streamActive", "gamePlayers"
+        "streamActive", "gamePlayers", "streamChat", "streamBg",
+        "tipJarEnabled", "tipJarUrl"
     };
     for (const auto* key : allowedKeys)
     {
@@ -2689,7 +2690,7 @@ juce::var CompanionEngine::handleHangoutSettings (const juce::var& payload)
     }
 
     lastNetworkError.clear();
-    lastNetworkDetail = "Submitted hangout stream settings for owner approval.";
+    lastNetworkDetail = "Hangout stream settings sent.";
     return makeResponse (true);
 }
 

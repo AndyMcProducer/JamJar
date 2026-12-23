@@ -8,7 +8,11 @@ ENV NODE_ENV=production
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 
-COPY server.js ./
+# Hangout rooms turn RTMP broadcasts into HLS with ffmpeg.
+RUN apk add --no-cache ffmpeg
+
+COPY *.js ./
+COPY games ./games
 
 EXPOSE 8787
 USER node

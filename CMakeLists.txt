@@ -342,6 +342,8 @@ set(NINJAM_SHARED_SOURCES
     Source/NativeSignalingTransport.cpp
     Source/NativeRoomView.h
     Source/NativeRoomView.cpp
+    Source/HangoutView.h
+    Source/HangoutView.cpp
     Source/CountryFlags.h
     Source/CountryFlags.cpp)
 
@@ -508,7 +510,8 @@ juce_add_plugin(JamJarPlugin
     PRODUCT_NAME "JamJar"
     BUNDLE_ID "com.jamjar.plugin"
     IS_SYNTH FALSE
-    NEEDS_WEBVIEW2 FALSE
+    NEEDS_WEBVIEW2 TRUE
+    NEEDS_WEB_BROWSER TRUE
     NEEDS_CURL TRUE
     COPY_PLUGIN_AFTER_BUILD TRUE
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/JamJarIcon-256.png"
@@ -528,6 +531,8 @@ endif()
 
 target_compile_definitions(JamJarPlugin
     PRIVATE
+        JUCE_WEB_BROWSER=1
+        JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
         JUCE_ASIO=1
         JUCE_ASIO_USE_EXTERNAL_SDK=0
         JUCE_DISPLAY_SPLASH_SCREEN=0
@@ -580,8 +585,7 @@ endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # juce_gui_extra is part of the plugin shared code, and its Linux sources
-    # include GTK/WebKit headers even though the JamJar editor never creates a
-    # browser. JUCE loads those libraries dynamically at runtime, so the
+    # include GTK/WebKit headers for the hangout stage's browser. JUCE loads those libraries dynamically at runtime, so the
     # NOLINK pkg-config target (headers only) is sufficient.
     target_link_libraries(JamJarPlugin PRIVATE juce::pkgconfig_JUCE_BROWSER_LINUX_DEPS)
 endif()

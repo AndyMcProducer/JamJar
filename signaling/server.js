@@ -11,6 +11,7 @@ const { randomUUID } = require("node:crypto");
 const { WebSocketServer, WebSocket } = require("ws");
 const { hangoutSource, hangoutPlayerPage } = require("./hangout-player");
 const { HangoutRelay } = require("./hangout-relay");
+const { HANGOUT_GAMES, DEFAULT_STREAM_BG, hangoutPatch } = require("./hangout-settings");
 
 const PORT = readIntegerEnv("SIGNAL_PORT", 8787, 1, 65535);
 const HOST = process.env.SIGNAL_HOST || "127.0.0.1";
@@ -39,11 +40,7 @@ const MIN_TIMING_CHANGE_LEAD_INTERVALS = 2;
 const MAX_TIMING_CHANGE_AHEAD_INTERVALS = 1_024;
 const ROOM_MODES = new Set(["interval", "realtime"]);
 const ROOM_KINDS = new Set(["jam", "hangout"]);
-const HANGOUT_STREAM_MODES = new Set(["none", "webcam", "url", "game"]);
-const HANGOUT_GAMES = new Set(["battleships", "three-card-stud"]);
-const MAX_HANGOUT_URL_BYTES = 2048;
-const MAX_HANGOUT_TITLE_BYTES = 120;
-const MAX_PLAYBACK_POSITION_SECONDS = 24 * 60 * 60;
+const MAX_PLAYBACK_POSITION_SECONDS = 7 * 24 * 60 * 60;
 const ROOM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const PEER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -142,6 +139,10 @@ async function handleHangoutHttp(request, response, url) {
   const { room } = found;
   const hangout = room.hangout;
 
+  if (pathname === "/hangout/playback" && (!hangout.streamActive || hangout.streamMode !== "url")) {
+    throw httpError(404, "No URL stream is running");
+  }
+
   if (request.method === "GET" && pathname === "/hangout/playback") {
     sendHttpJson(response, 200, publicPlayback(room, peerId));
     return;
@@ -159,7 +160,16 @@ async function handleHangoutHttp(request, response, url) {
       throw httpError(404, "No URL stream is running");
     }
     const parent = String(request.headers.host || "localhost").split(":")[0];
-    let source = await hangoutSource(hangout.streamUrl, parent);
+    let source;
+    try {
+      source = await hangoutSource(hangout.streamUrl, parent, fetch, { chat: hangout.streamChat });
+    } catch (error) {
+      if (error?.status !== 400 && error?.name !== "TimeoutError" && !(error instanceof TypeError)) throw error;
+      // A link the provider refuses is the owner's to fix: say so on the
+      // stage instead of showing raw JSON there.
+      source = { kind: "unsupported", platform: "Stream unavailable", link: "",
+        message: error.status === 400 ? error.message : "The stream provider could not be reached." };
+    }
     if (source.kind === "rtmp") {
       await hangoutRelay.ensure(hangoutRelayTarget(room));
       source = { kind: "hls", url: `/hangout/stream/${encodeURIComponent(room.id)}/stream.m3u8?peer=${encodeURIComponent(peerId)}` };
@@ -234,13 +244,18 @@ function requireHangoutPeer(roomId, peerId) {
 /** @param {Room} room @param {string} peerId */
 function publicPlayback(room, peerId) {
   const playback = room.hangout.playback;
+  const nowMs = Date.now();
   return {
     paused: playback.paused,
     position: playback.position,
     videoId: playback.videoId,
     revision: playback.revision,
+    // The player page works out everyone's position from these two; the
+    // *Ms names are the same values in the signalling protocol's style.
+    updatedAt: playback.updatedAtMs,
+    serverNow: nowMs,
     updatedAtMs: playback.updatedAtMs,
-    serverNowMs: Date.now(),
+    serverNowMs: nowMs,
     owner: room.hangout.ownerPeerId === peerId,
     sourceUrl: room.hangout.streamUrl || ""
   };
@@ -254,7 +269,11 @@ function applyPlaybackUpdate(room, peerId, body) {
   if (!isRecord(body)) {
     throw httpError(400, "Playback update must be a JSON object");
   }
-  const playback = room.hangout.playback;
+  // An update sent by a page still showing the previous stream is stale.
+  if (body.sourceUrl !== undefined && body.sourceUrl !== room.hangout.streamUrl) {
+    throw httpError(409, "The stream source has changed");
+  }
+  const playback = { ...room.hangout.playback };
   let changed = false;
   if (body.paused !== undefined) {
     if (typeof body.paused !== "boolean") {
@@ -283,6 +302,7 @@ function applyPlaybackUpdate(room, peerId, body) {
   }
   playback.revision += 1;
   playback.updatedAtMs = Date.now();
+  room.hangout.playback = playback;
   broadcastRoom(room, "playback", {
     roomId: room.id,
     playback: {
@@ -670,6 +690,9 @@ function leaveRoom(client, reason) {
   let ownershipChanged = false;
   if (room.hangout && room.hangout.ownerPeerId === leavingPeer.peerId) {
     room.hangout.ownerPeerId = electHost(room);
+    if (room.hangout.gamePlayers.length && !room.hangout.gamePlayers.includes(room.hangout.ownerPeerId)) {
+      room.hangout.gamePlayers.push(room.hangout.ownerPeerId);
+    }
     ownershipChanged = true;
   }
 
@@ -808,68 +831,28 @@ function updateHangoutSettings(client, message) {
     return;
   }
 
-  const hangout = room.hangout;
-  if (message.streamMode !== undefined) {
-    const mode = readBoundedString(message.streamMode, 16);
-    if (!mode || !HANGOUT_STREAM_MODES.has(mode)) {
-      protocolViolation(client, "invalid-stream-mode", "streamMode must be none, webcam, url, or game.", requestId);
-      return;
-    }
-    hangout.streamMode = mode;
+  let change;
+  try {
+    change = hangoutPatch(room.hangout, room.peers, message);
+  } catch (error) {
+    // A mistyped link is an ordinary mistake, not a protocol violation.
+    sendError(client, error.code || "invalid-hangout-settings", error.message, requestId);
+    return;
   }
-  if (message.streamUrl !== undefined) {
-    const url = readBoundedString(message.streamUrl, MAX_HANGOUT_URL_BYTES);
-    if (url === null && message.streamUrl !== "") {
-      protocolViolation(client, "invalid-stream-url", "streamUrl is missing or too long.", requestId);
-      return;
-    }
-    if (typeof message.streamUrl === "string" && message.streamUrl !== "") {
-      let parsed;
-      try {
-        parsed = new URL(message.streamUrl);
-      } catch {
-        parsed = null;
-      }
-      if (!parsed || !["http:", "https:", "rtmp:", "rtmps:"].includes(parsed.protocol)) {
-        protocolViolation(client, "invalid-stream-url", "streamUrl must be an http(s) or rtmp(s) URL.", requestId);
-        return;
-      }
-    }
-    hangout.streamUrl = typeof message.streamUrl === "string" ? message.streamUrl.slice(0, MAX_HANGOUT_URL_BYTES) : "";
-  }
-  if (message.streamTitle !== undefined) {
-    if (typeof message.streamTitle !== "string" || message.streamTitle.length > MAX_HANGOUT_TITLE_BYTES) {
-      protocolViolation(client, "invalid-stream-title", "streamTitle is invalid.", requestId);
-      return;
-    }
-    hangout.streamTitle = message.streamTitle.trim();
-  }
-  if (message.streamGame !== undefined) {
-    if (message.streamGame !== "" && !HANGOUT_GAMES.has(message.streamGame)) {
-      protocolViolation(client, "invalid-stream-game", "Unknown hangout game.", requestId);
-      return;
-    }
-    hangout.streamGame = typeof message.streamGame === "string" ? message.streamGame : "";
-  }
-  if (message.streamActive !== undefined) {
-    if (typeof message.streamActive !== "boolean") {
-      protocolViolation(client, "invalid-stream-active", "streamActive must be a boolean.", requestId);
-      return;
-    }
-    hangout.streamActive = message.streamActive;
-  }
-  if (message.gamePlayers !== undefined) {
-    if (!Array.isArray(message.gamePlayers) || message.gamePlayers.length > 16
-      || !message.gamePlayers.every((id) => typeof id === "string" && room.peers.has(id))) {
-      protocolViolation(client, "invalid-game-players", "gamePlayers must be peer ids in this room.", requestId);
-      return;
-    }
-    hangout.gamePlayers = [...new Set(message.gamePlayers)].slice(0, 16);
-  }
-
-  // A mode/game switch invalidates the shared playback position.
-  if (message.streamMode !== undefined || message.streamUrl !== undefined || message.streamGame !== undefined) {
-    hangout.playback = { paused: true, position: 0, videoId: "", revision: hangout.playback.revision + 1, updatedAtMs: Date.now() };
+  Object.assign(room.hangout, change.patch);
+  if (change.restart) {
+    room.hangout.playback = {
+      paused: false,
+      position: 0,
+      videoId: "",
+      revision: room.hangout.playback.revision + 1,
+      updatedAtMs: Date.now()
+    };
+    // Stops a relay whose stream ended or changed; a new one starts with
+    // the first player page that needs it.
+    void hangoutRelay.sync(new Map([[room.id, hangoutRelayTarget(room)]].concat(
+      [...rooms.values()].filter((other) => other !== room && other.hangout).map((other) => [other.id, hangoutRelayTarget(other)])
+    )));
   }
 
   const nowMs = Date.now();
@@ -1174,6 +1157,10 @@ function publicHangout(room) {
     streamTitle: hangout.streamTitle,
     streamGame: hangout.streamGame,
     streamActive: hangout.streamActive,
+    streamChat: hangout.streamChat,
+    streamBg: hangout.streamBg,
+    tipJarEnabled: hangout.tipJarEnabled,
+    tipJarUrl: hangout.tipJarUrl,
     ownerPeerId: hangout.ownerPeerId,
     gamePlayers: [...hangout.gamePlayers],
     playback: {
@@ -1194,6 +1181,10 @@ function makeHangout(ownerPeerId) {
     streamTitle: "",
     streamGame: "",
     streamActive: false,
+    streamChat: true,
+    streamBg: DEFAULT_STREAM_BG,
+    tipJarEnabled: false,
+    tipJarUrl: "",
     ownerPeerId,
     gamePlayers: [],
     playback: { paused: true, position: 0, videoId: "", revision: 0, updatedAtMs: 0 }
@@ -1468,6 +1459,10 @@ function readIntegerEnv(name, fallback, min, max) {
  * @property {string} streamTitle
  * @property {string} streamGame
  * @property {boolean} streamActive
+ * @property {boolean} streamChat
+ * @property {string} streamBg
+ * @property {boolean} tipJarEnabled
+ * @property {string} tipJarUrl
  * @property {string} ownerPeerId
  * @property {string[]} gamePlayers
  * @property {{paused: boolean, position: number, videoId: string, revision: number, updatedAtMs: number}} playback

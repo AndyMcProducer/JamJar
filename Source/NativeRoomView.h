@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CompanionEngine.h"
+#include "HangoutView.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -25,6 +26,7 @@ public:
 
     void resized() override;
     void paint (juce::Graphics& g) override;
+    bool keyPressed (const juce::KeyPress& key) override;
 
 private:
     class PeerStrip;
@@ -76,6 +78,9 @@ private:
     void recordPeerMix (const juce::String& peerId, const juce::var& patch);
     void setVideoWallVisible (bool shouldBeVisible);
     void layoutPeerStrips();
+    void updateHangout (const juce::var& state);
+    void setHangoutPoppedOut (bool shouldPopOut);
+    void setHangoutFullScreen (bool shouldBeFullScreen);
 
     // Declared first so it is destroyed after every child that draws with it.
     std::unique_ptr<RoomLookAndFeel> lookAndFeel;
@@ -128,6 +133,14 @@ private:
     VideoTile* localTile = nullptr;
     std::unique_ptr<VideoWallWindow> videoWallWindow;
     juce::TextButton videoWallButton { "Video wall" };
+
+    // Hangout rooms replace the strips with a shared stage. The view can move
+    // to its own window (declared after it, so the window goes first).
+    std::unique_ptr<HangoutView> hangoutView;
+    std::unique_ptr<HangoutSettingsPanel> hangoutSettings;
+    std::unique_ptr<VideoWallWindow> hangoutWindow;
+    bool hangoutActive = false;
+    bool hangoutFullScreen = false;
 
     // --- right rail: chat ---
     std::unique_ptr<RailDivider> chatDivider;

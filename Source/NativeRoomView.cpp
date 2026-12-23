@@ -858,8 +858,9 @@ public:
 class NativeRoomView::VideoWallWindow final : public juce::DocumentWindow
 {
 public:
-    VideoWallWindow (juce::Component& content, std::function<void()> onClosed)
-        : juce::DocumentWindow ("JamJar - Video wall", bgColour,
+    VideoWallWindow (juce::Component& content, std::function<void()> onClosed,
+                     const juce::String& title = "JamJar - Video wall")
+        : juce::DocumentWindow (title, bgColour,
                                 juce::DocumentWindow::allButtons),
           closed (std::move (onClosed))
     {
@@ -1619,6 +1620,37 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     videoWallButton.onClick = [this] { setVideoWallVisible (videoWallButton.getToggleState()); };
     addAndMakeVisible (videoWallButton);
 
+    // --- hangout stage ---
+    HangoutHost hangoutHost;
+    hangoutHost.dispatch = [this] (const char* method, const juce::var& payload) { return dispatchCommand (method, payload); };
+    hangoutHost.peerMix = [this] (const juce::String& id) { return peerMixState (id); };
+    hangoutHost.recordPeerMix = [this] (const juce::String& id, const juce::var& patch) { recordPeerMix (id, patch); };
+    // These rearrange or empty the view whose button was clicked, so they
+    // run once that click has been handled.
+    const auto later = [this] (void (*action) (NativeRoomView&))
+    {
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<NativeRoomView> (this), action]
+        {
+            if (safe != nullptr)
+                action (*safe);
+        });
+    };
+    hangoutHost.leave = [later] { later ([] (NativeRoomView& view) { view.dispatchCommand ("room.leave"); }); };
+    hangoutHost.togglePopOut = [later]
+    {
+        later ([] (NativeRoomView& view) { view.setHangoutPoppedOut (view.hangoutWindow == nullptr); });
+    };
+    hangoutHost.toggleFullScreen = [later]
+    {
+        later ([] (NativeRoomView& view) { view.setHangoutFullScreen (! view.hangoutFullScreen); });
+    };
+    hangoutView = std::make_unique<HangoutView> (engine, hangoutHost);
+    hangoutView->setLookAndFeel (lookAndFeel.get());   // it may leave for its own window
+    addChildComponent (*hangoutView);
+    hangoutSettings = std::make_unique<HangoutSettingsPanel> (hangoutHost);
+    hangoutSettings->onSelectingPlayersChanged = [this] (bool selecting) { hangoutView->setSelectingPlayers (selecting); };
+    addChildComponent (*hangoutSettings);
+
     // --- right rail: chat ---
     chatRailWidth = profileSettings->getIntValue ("layout.chatWidth", 300);
     chatDivider = std::make_unique<RailDivider>();
@@ -1668,6 +1700,12 @@ NativeRoomView::~NativeRoomView()
 {
     stopTimer();
     videoWallWindow.reset();
+    if (hangoutFullScreen)
+        setHangoutFullScreen (false);
+    hangoutWindow.reset();
+    hangoutView->setLookAndFeel (nullptr);
+    hangoutView.reset();
+    hangoutSettings.reset();
     setLookAndFeel (nullptr);
     if (audioSettingsPanel != nullptr)
     {
@@ -1821,6 +1859,10 @@ void NativeRoomView::joinOrLeave (bool joinOnly)
         payload.getDynamicObject()->setProperty ("country", country);
     if (const auto instrument = instrumentFromBox (profileInstrument); instrument.isNotEmpty())
         payload.getDynamicObject()->setProperty ("instrument", instrument);
+
+    // Lets a development build use a signalling server other than the live one.
+    if (const auto url = juce::SystemStats::getEnvironmentVariable ("JAMJAR_SIGNALING_URL", {}); url.isNotEmpty())
+        payload.getDynamicObject()->setProperty ("signalingUrl", url);
 
     dispatchCommand ("room.join", payload);
 }
@@ -2761,6 +2803,112 @@ void NativeRoomView::applyState (const juce::var& state)
 
     syncPeerStrips (room, video);
     updateStageTile (video);
+    updateHangout (state);
+}
+
+// ---------------------------------------------------------------------------
+// Hangout rooms
+// ---------------------------------------------------------------------------
+
+void NativeRoomView::updateHangout (const juce::var& state)
+{
+    if (hangoutView == nullptr)
+        return;
+
+    const auto active = HangoutView::isActive (state);
+    if (active != hangoutActive)
+    {
+        hangoutActive = active;
+        if (! active)
+        {
+            setHangoutFullScreen (false);
+            setHangoutPoppedOut (false);
+            hangoutView->close();
+        }
+        hangoutView->setVisible (active);
+        resized();
+        repaint();   // the chat panel's outline moved
+    }
+    if (! active)
+        return;
+
+    hangoutView->update (state, countryCodeFromLabel (profileCountry.getText()));
+
+    const auto room = propVar (state, "room");
+    const auto isOwner = propString (propVar (room, "hangout"), "ownerPeerId") == propString (room, "peerId");
+    const auto ownerChanged = hangoutSettings->isVisible() != isOwner;
+    hangoutSettings->setVisible (isOwner);
+    if (! isOwner)
+        hangoutView->setSelectingPlayers (false);
+    if (hangoutSettings->update (state) || ownerChanged)
+    {
+        resized();
+        repaint();
+    }
+}
+
+void NativeRoomView::setHangoutPoppedOut (const bool shouldPopOut)
+{
+    if (shouldPopOut == (hangoutWindow != nullptr))
+        return;
+
+    setHangoutFullScreen (false);
+    if (shouldPopOut)
+    {
+        removeChildComponent (hangoutView.get());
+        hangoutWindow = std::make_unique<VideoWallWindow> (*hangoutView, [this]
+        {
+            // Closing the window brings the hangout back, once the window
+            // has finished with its own close click.
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<NativeRoomView> (this)]
+            {
+                if (safe != nullptr)
+                    safe->setHangoutPoppedOut (false);
+            });
+        }, "JamJar - Hangout");
+        hangoutWindow->setVisible (true);
+    }
+    else
+    {
+        hangoutWindow.reset();
+        addChildComponent (*hangoutView);
+        hangoutView->setVisible (hangoutActive);
+        if (audioSettingsPanel != nullptr)
+            audioSettingsPanel->toFront (false);
+    }
+    hangoutView->setPoppedOut (shouldPopOut);
+    resized();
+}
+
+void NativeRoomView::setHangoutFullScreen (const bool shouldBeFullScreen)
+{
+    if (hangoutFullScreen == shouldBeFullScreen)
+        return;
+    hangoutFullScreen = shouldBeFullScreen;
+    // A DAW owns the plugin's window, so there the stage only fills the
+    // editor; our own windows can take the whole screen.
+    if (juce::JUCEApplicationBase::isStandaloneApp() || hangoutWindow != nullptr)
+        juce::Desktop::getInstance().setKioskModeComponent (
+            hangoutFullScreen ? hangoutView->getTopLevelComponent() : nullptr, false);
+    hangoutView->setFullScreen (hangoutFullScreen);
+    if (hangoutFullScreen)
+    {
+        setAudioSettingsVisible (false);
+        hangoutView->toFront (false);
+        setWantsKeyboardFocus (true);
+        grabKeyboardFocus();
+    }
+    resized();
+}
+
+bool NativeRoomView::keyPressed (const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::escapeKey && hangoutFullScreen)
+    {
+        setHangoutFullScreen (false);
+        return true;
+    }
+    return false;
 }
 
 void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& video)
@@ -3100,6 +3248,10 @@ void NativeRoomView::resized()
         bounds.removeFromBottom (6);
     }
 
+    // Full screen: the opaque hangout view covers everything else.
+    if (hangoutFullScreen && hangoutWindow == nullptr)
+        hangoutView->setBounds (getLocalBounds());
+
     // Right rail: chat in a framed panel, resizable from the divider.
     // The left rail keeps its own width; the chat rail may grow until the
     // centre would drop below a usable width.
@@ -3107,6 +3259,14 @@ void NativeRoomView::resized()
     const auto maxChatWidth = juce::jmax (220, bounds.getWidth() - leftRailWidth - 8 - 12 - 320);
     chatRailWidth = juce::jlimit (220, maxChatWidth, chatRailWidth);
     auto right = bounds.removeFromRight (chatRailWidth).withTrimmedRight (8);
+    if (hangoutActive && hangoutSettings != nullptr && hangoutSettings->isVisible())
+    {
+        // The owner's stream settings sit above the chat, which keeps at
+        // least enough room for a few messages.
+        const auto height = juce::jmin (hangoutSettings->preferredHeight(), right.getHeight() - 140);
+        hangoutSettings->setBounds (right.removeFromTop (juce::jmax (0, height)));
+        right.removeFromTop (6);
+    }
     chatPanelBounds = right;
     {
         auto inner = right.reduced (6);
@@ -3164,8 +3324,18 @@ void NativeRoomView::resized()
 
     // Centre: the user strips, in two rows, use the whole area. The video
     // wall lives in its own window.
+    // A hangout's stage takes their place unless it has its own window.
+    const auto stageInline = hangoutActive && hangoutWindow == nullptr;
+    peerViewport.setVisible (! stageInline);
     peerViewport.setBounds (bounds);
     layoutPeerStrips();
+    if (stageInline && ! hangoutFullScreen)
+        hangoutView->setBounds (bounds);
+    if (hangoutSettings != nullptr && ! hangoutActive)
+        hangoutSettings->setVisible (false);
+    if (hangoutView != nullptr)
+        hangoutView->setCovered (stageInline && audioSettingsPanel != nullptr && audioSettingsPanel->isVisible()
+                                 && audioSettingsPanel->getBounds().intersects (hangoutView->getBounds()));
 }
 
 void NativeRoomView::paint (juce::Graphics& g)

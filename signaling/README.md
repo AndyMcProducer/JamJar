@@ -16,7 +16,7 @@ npm start
 ```
 
 The default endpoint is `ws://127.0.0.1:8787`; its health endpoint is
-`http://127.0.0.1:8787/healthz`.
+`http://127.0.0.1:8787/healthz`. `npm test` runs the hangout tests.
 
 Environment variables:
 
@@ -25,6 +25,8 @@ Environment variables:
 | `SIGNAL_HOST` | `127.0.0.1` | Address on which the HTTP/WebSocket server listens. |
 | `SIGNAL_PORT` | `8787` | TCP port (1–65535). |
 | `SIGNAL_ALLOWED_ORIGINS` | unset | Optional comma-separated browser `Origin` allowlist. It checks browser clients that provide an `Origin`; native peers normally do not, so this is not authentication. |
+| `YOUTUBE_API_KEY` | unset | Optional. Finds a YouTube channel's current live video, for hangout links that name a channel. |
+| `JAMJAR_FFMPEG_COMMAND` | `ffmpeg` | The ffmpeg program that relays RTMP links into hangouts. The Docker image includes ffmpeg. |
 
 For a public deployment, terminate TLS in a reverse proxy and expose the
 service as `wss://…`. This prototype deliberately has no authentication or
@@ -49,7 +51,8 @@ Create a Cloudflare Tunnel public-hostname route with the service URL
 `http://jamjar-signaling:8787`. Cloudflare handles the external TLS and WebSocket
 upgrade, so JamJar clients use `wss://jamjar.connectall.cc` as their signalling
 URL. For a local development server, pass an explicit `signalingUrl` of
-`ws://127.0.0.1:8787` in the `room.join` command.
+`ws://127.0.0.1:8787` in the `room.join` command, or start JamJar with the
+environment variable `JAMJAR_SIGNALING_URL` set to it.
 The tunnel carries signalling only; configure a TURN server separately for
 peers that cannot establish a direct WebRTC connection.
 
@@ -98,6 +101,34 @@ Every room has one immutable mode, chosen by its creator:
 
 Clients may also send `{ "type": "list-rooms" }` over their already-open
 signalling WebSocket and receive `{ "type": "room-list", "rooms": [...] }`.
+
+## Hangouts
+
+A room created with `"kind": "hangout"` has a shared stage that its owner
+controls. If the owner leaves, the next host takes over. The owner sends
+`hangout-settings` with any of these fields; one bad value rejects the whole
+message, and everyone gets `hangout-changed` when it is accepted:
+
+| Field | Meaning |
+| --- | --- |
+| `streamMode` | `webcam`, `url` or `game`. |
+| `streamActive` | Whether the stage is running. |
+| `streamUrl`, `streamTitle` | The link to play (YouTube, Twitch, hearthis.at, a video file, HLS or RTMP) and its title. |
+| `streamChat` | Show the provider's live chat beside the video. |
+| `streamBg` | Stage background, `#rrggbb`. |
+| `tipJarEnabled`, `tipJarUrl` | A PayPal tip link. |
+| `streamGame`, `gamePlayers` | `battleships` or `three-card-stud`, and up to 8 players including the owner (empty means everyone). |
+
+Members open these pages in the app, always with `?room=…&peer=…`:
+
+- `GET /hangout/player` is the player for the current link.
+- `GET`/`PUT /hangout/playback` holds the shared play/pause state and position.
+  Only the owner may `PUT`; everyone else follows it.
+- `GET /hangout/game?game=…` is the current game.
+- `GET /hangout/stream/…` serves a relayed RTMP link as HLS.
+
+Unlike the rest of this service, an RTMP relay does carry media: ffmpeg runs on
+the server and every viewer downloads the stream from it.
 
 ## Interval-clock model
 
