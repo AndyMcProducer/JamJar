@@ -185,6 +185,11 @@ public:
         muteButton.onClick = [this]
         {
             const auto muted = muteButton.getToggleState();
+            if (isSelf)
+            {
+                view.setMicMuted (muted);
+                return;
+            }
             view.recordPeerMix (peerId, makeObjectVar ({ { "muted", muted } }));
             view.dispatchCommand ("room.peerMix",
                                   makeObjectVar ({ { "peerId", peerId }, { "muted", muted } }));
@@ -407,7 +412,8 @@ public:
         channel.removeFromRight (6);
         if (isSelf)
         {
-            // Your own strip is a meter only: no fader or mix buttons.
+            // Your own strip has a meter and a mic mute: no fader or solo.
+            muteButton.setBounds (channel.removeFromLeft (30).removeFromTop (26));
             meterBounds = meterBounds.withX (getLocalBounds().getCentreX() - 5);
             gainBounds = gainBounds.withX (meterBounds.getCentreX() - 30).withWidth (60);
             return;
@@ -432,7 +438,7 @@ public:
         if (self != isSelf)
         {
             isSelf = self;
-            muteButton.setVisible (! isSelf);
+            muteButton.setTooltip (isSelf ? "Mute your mic: others stop hearing you" : "Mute this peer");
             soloButton.setVisible (! isSelf);
             fader.setVisible (! isSelf);
             panSlider.setVisible (! isSelf);
@@ -452,6 +458,8 @@ public:
             repaint();
         }
     }
+
+    void setMicMuted (bool muted) { muteButton.setToggleState (muted, juce::dontSendNotification); }
 
     void setMix (bool muted, bool solo)
     {
@@ -996,7 +1004,7 @@ public:
         addAndMakeVisible (closeButton);
 
         for (auto* label : { &driverLabel, &inputLabel, &outputLabel,
-                             &inputChannelsLabel, &outputChannelsLabel })
+                             &inputChannelsLabel, &outputChannelsLabel, &bufferSizeLabel })
         {
             label->setFont (uiFont (11.0f, true));
             label->setColour (juce::Label::textColourId, mutedColour);
@@ -1006,16 +1014,19 @@ public:
         outputLabel.setText ("OUTPUT DEVICE", juce::dontSendNotification);
         inputChannelsLabel.setText ("INPUT CHANNELS", juce::dontSendNotification);
         outputChannelsLabel.setText ("OUTPUT CHANNELS", juce::dontSendNotification);
+        bufferSizeLabel.setText ("BUFFER SIZE", juce::dontSendNotification);
 
         for (auto* box : { &owner.audioTypeBox, &owner.audioInputBox, &owner.audioOutputBox,
-                           &owner.audioInputChannelsBox, &owner.audioOutputChannelsBox })
+                           &owner.audioInputChannelsBox, &owner.audioOutputChannelsBox,
+                           &owner.audioBufferSizeBox })
             addAndMakeVisible (*box);
+        addChildComponent (owner.audioControlPanelButton);
     }
 
     int preferredHeight() const
     {
-        const auto rows = owner.audioTypeHasSeparateIO ? 5 : 4;
-        return 52 + rows * rowHeight + 12;
+        const auto rows = owner.audioTypeHasSeparateIO ? 6 : 5;
+        return 52 + rows * rowHeight + 12 + (owner.audioControlPanelButton.isVisible() ? 40 : 0);
     }
 
     void refreshRows()
@@ -1062,6 +1073,9 @@ public:
         place (outputLabel, owner.audioOutputBox);
         place (inputChannelsLabel, owner.audioInputChannelsBox);
         place (outputChannelsLabel, owner.audioOutputChannelsBox);
+        place (bufferSizeLabel, owner.audioBufferSizeBox);
+        if (owner.audioControlPanelButton.isVisible())
+            owner.audioControlPanelButton.setBounds (area.removeFromTop (34).withTrimmedTop (4));
     }
 
 private:
@@ -1069,7 +1083,7 @@ private:
     NativeRoomView& owner;
     juce::Label title;
     juce::TextButton closeButton { "Done" };
-    juce::Label driverLabel, inputLabel, outputLabel, inputChannelsLabel, outputChannelsLabel;
+    juce::Label driverLabel, inputLabel, outputLabel, inputChannelsLabel, outputChannelsLabel, bufferSizeLabel;
 };
 
 class NativeRoomView::RoomListModel final : public juce::ListBoxModel
@@ -1435,6 +1449,9 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
         setAudioSettingsVisible (audioSettingsPanel == nullptr || ! audioSettingsPanel->isVisible());
     };
     addAndMakeVisible (*settingsButton);
+    helpButton.setTooltip ("About JamJar: version " JAMJAR_VERSION_STRING);
+    helpButton.onClick = [this] { showAbout(); };
+    addAndMakeVisible (helpButton);
     statusLabel.setColour (juce::Label::textColourId, mutedColour);
     statusLabel.setFont (uiFont (11.0f));
     statusLabel.setJustificationType (juce::Justification::centredRight);
@@ -1453,6 +1470,10 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                      static_cast<juce::Component*> (&joinButton),
                      static_cast<juce::Component*> (&statusLabel) })
         addAndMakeVisible (*c);
+
+    // In a narrow window the mode chips run under the action buttons.
+    settingsButton->toFront (false);
+    helpButton.toFront (false);
 
     profileName.onTextChange = [this] { persistProfileFields(); };
     profileCountry.onChange = [this] { persistProfileFields(); };
@@ -1512,6 +1533,10 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
     {
         dispatchDeviceSelect ("outputChannels");
     };
+    audioBufferSizeBox.setTooltip ("Smaller is less delay; larger is safer against crackles");
+    audioBufferSizeBox.onChange = [this] { dispatchDeviceSelect ("bufferSize"); };
+    audioControlPanelButton.setTooltip ("Open the audio driver's own settings window");
+    audioControlPanelButton.onClick = [this] { openDriverControlPanel(); };
     cameraToggleButton.onClick = [this]
     {
         if (cameraRunning)
@@ -1532,6 +1557,9 @@ NativeRoomView::NativeRoomView (CompanionEngine& engineRef)
                 cameraToggleButton.setButtonText ("Stop camera");
         }
     };
+    micMuteButton.setTooltip ("Stop sending your mic to everyone in the room");
+    micMuteButton.onClick = [this] { setMicMuted (! micMuted); };
+    addAndMakeVisible (micMuteButton);
     metronomeButton.setClickingTogglesState (true);
     metronomeButton.onClick = [this]
     {
@@ -2343,6 +2371,91 @@ void NativeRoomView::setAudioSettingsVisible (const bool shouldBeVisible)
         audioSettingsPanel->toFront (false);
 }
 
+void NativeRoomView::setMicMuted (const bool shouldBeMuted)
+{
+    dispatchCommand ("mix.set", makeVarObject ({ { "micMuted", shouldBeMuted } }));
+    applyState (engine.getState());
+}
+
+void NativeRoomView::showAbout()
+{
+    struct AboutCard final : juce::Component
+    {
+        AboutCard() { setSize (220, 76); }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto area = getLocalBounds().reduced (12, 8);
+            g.setColour (limeColour);
+            g.setFont (uiFont (18.0f, true));
+            g.drawText ("JamJar", area.removeFromTop (24), juce::Justification::centredLeft);
+            g.setColour (textColour);
+            g.setFont (uiFont (13.0f));
+            g.drawText ("Version " JAMJAR_VERSION_STRING, area.removeFromTop (18), juce::Justification::centredLeft);
+            g.setColour (mutedColour);
+            g.setFont (uiFont (11.0f));
+            g.drawText (juce::JUCEApplicationBase::isStandaloneApp() ? "Desktop app" : "Plugin",
+                        area, juce::Justification::centredLeft);
+        }
+    };
+
+    // Its own desktop window, so a hangout's web page cannot cover it.
+    juce::CallOutBox::launchAsynchronously (std::make_unique<AboutCard>(),
+                                            helpButton.getScreenBounds(), nullptr);
+}
+
+void NativeRoomView::openDriverControlPanel()
+{
+    // The driver's window runs its own message loop. Block our controls until
+    // it returns, so the device cannot be changed or the app closed under it.
+    juce::Component blocker;
+    blocker.setOpaque (true);
+    blocker.addToDesktop (0);
+    blocker.enterModalState();
+    dispatchCommand ("device.controlPanel");
+}
+
+void NativeRoomView::syncBufferSizeBox (const juce::var& audio, const juce::var& catalog)
+{
+    if (audioBufferSizeBox.isPopupActive())
+        return;
+
+    const auto hasPanel = propBool (catalog, "hasControlPanel");
+    if (hasPanel != audioControlPanelButton.isVisible())
+    {
+        audioControlPanelButton.setVisible (hasPanel);
+        updateAudioDeviceRows();
+    }
+
+    const auto current = static_cast<int> (propNumber (audio, "blockSize", 0.0));
+    const auto rate = propNumber (audio, "sampleRate", 0.0);
+    juce::Array<int> sizes;
+    if (const auto* listed = propArray (catalog, "bufferSizes"))
+        for (const auto& size : *listed)
+            sizes.addIfNotAlreadyThere (static_cast<int> (size));
+    if (current > 0)
+        sizes.addIfNotAlreadyThere (current);
+    sizes.sort();
+
+    juce::String signature = juce::String (current) + "@" + juce::String (rate) + ":";
+    for (const auto size : sizes)
+        signature += juce::String (size) + ",";
+    if (signature == bufferSizeSignature)
+        return;
+    bufferSizeSignature = signature;
+
+    // The item id is the size itself.
+    audioBufferSizeBox.clear (juce::dontSendNotification);
+    for (const auto size : sizes)
+        if (size > 0)
+            audioBufferSizeBox.addItem (juce::String (size) + " samples"
+                                            + (rate > 0.0 ? " (" + juce::String (size * 1000.0 / rate, 1) + " ms)"
+                                                          : juce::String()),
+                                        size);
+    if (current > 0)
+        audioBufferSizeBox.setSelectedId (current, juce::dontSendNotification);
+}
+
 void NativeRoomView::dispatchDeviceSelect (const char* changedControl)
 {
     const auto type = audioTypeBox.getText();
@@ -2393,7 +2506,12 @@ void NativeRoomView::dispatchDeviceSelect (const char* changedControl)
                                       { "input", input },
                                       { "output", output },
                                       { "inputChannels", inputChannels },
-                                      { "outputChannels", outputChannels } }));
+                                      { "outputChannels", outputChannels },
+                                      { "bufferSize", changed == "bufferSize"
+                                                          ? audioBufferSizeBox.getSelectedId() : 0 } }));
+
+    // Show the size the driver really opened, even if it refused the pick.
+    bufferSizeSignature.clear();
 }
 
 void NativeRoomView::applyAudioCatalog (const juce::var& hardware)
@@ -2559,7 +2677,16 @@ void NativeRoomView::applyState (const juce::var& state)
 
     const auto hardware = propVar (state, "hardware");
     applyAudioCatalog (hardware);
+    syncBufferSizeBox (audio, propVar (hardware, "audioCatalog"));
     applyCameraCatalog (hardware);
+
+    if (const auto muted = propBool (audio, "micMuted"); muted != micMuted)
+    {
+        micMuted = muted;
+        micMuteButton.setButtonText (muted ? "Mic muted - click to unmute" : "Mute mic");
+        micMuteButton.getProperties().set ("danger", muted);
+        micMuteButton.repaint();
+    }
 
     const auto metronome = propVar (state, "metronome");
     metronomeButton.setToggleState (propBool (metronome, "enabled"),
@@ -2955,7 +3082,9 @@ void NativeRoomView::syncPeerStrips (const juce::var& room, const juce::var& vid
                 : propNumber (peerValue, "level", 0.0)));
             strip->setChannelCount (static_cast<int> (propNumber (peerValue, "channels", 0)));
 
-            if (const auto mix = peerMixState (peerId); mix.getDynamicObject() != nullptr)
+            if (isSelf)
+                strip->setMicMuted (micMuted);
+            else if (const auto mix = peerMixState (peerId); mix.getDynamicObject() != nullptr)
             {
                 strip->setMix (propBool (mix, "muted", false),
                                propBool (mix, "solo", false));
@@ -3189,9 +3318,11 @@ void NativeRoomView::resized()
         };
         // Right-anchored action group first, so Join can never end up
         // under Video wall however narrow the window gets.
+        helpButton.setBounds (top.getRight() - 8 - 28, y, 28, controlHeight);
+        const auto cogX = helpButton.getX() - 6 - 34;
         if (settingsButton != nullptr)
-            settingsButton->setBounds (top.getRight() - 8 - 34, y, 34, controlHeight);
-        videoWallButton.setBounds (top.getRight() - 8 - 34 - 8 - 92, y, 92, controlHeight);
+            settingsButton->setBounds (cogX, y, 34, controlHeight);
+        videoWallButton.setBounds (cogX - 8 - 84, y, 84, controlHeight);
         joinButton.setBounds (videoWallButton.getX() - 8 - 64, y, 64, controlHeight);
 
         // Left group: the mode chips keep their size; the four text fields
@@ -3300,7 +3431,7 @@ void NativeRoomView::resized()
         refreshRoomsButton.setBounds (left.getRight() - 6 - 64, roomsHeading.getY() - 2, 64, 22);
         if (jamulusDirectoryBox.isVisible())
             row (jamulusDirectoryBox, 26);
-        const int fixedBelow = 24 + 28 + 5 + 30 + 5 + 24 + 2 * 26 + 24 + 10 + 100;
+        const int fixedBelow = 24 + 28 + 5 + 30 + 5 + 24 + 28 + 5 + 2 * 26 + 24 + 10 + 100;
         const int listH = juce::jmax (100, left.getBottom() - y - fixedBelow);
         publicRoomList.setBounds (left.getX() + 6, y, left.getWidth() - 12, listH);
         y += listH + 5;
@@ -3310,6 +3441,7 @@ void NativeRoomView::resized()
         row (cameraToggleButton, 30);
 
         heading (sessionHeading);
+        row (micMuteButton, 28);
         row (metronomeButton, 26);
         y -= 3;
         metronomeVolume.setBounds (left.getX() + 30, y, left.getWidth() - 36, 22);

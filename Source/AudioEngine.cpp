@@ -607,6 +607,8 @@ std::uint64_t AudioEngine::RemotePlayoutRing::getDiscontinuityCount() const noex
 AudioEngine::AudioEngine()
 {
     const auto testTone = juce::SystemStats::getEnvironmentVariable ("JAMJAR_TEST_TONE", {});
+    for (auto& lane : micFadeScratch)
+        lane.assign (micFadeScratchSamples, 0.0f);
     captureTestToneEnabled = testTone.isNotEmpty() && testTone != "0";
     if (captureTestToneEnabled)
         for (auto& lane : captureTestToneScratch)
@@ -686,6 +688,8 @@ juce::Result AudioEngine::start (const DeviceRoute* savedRoute)
         route.setAttribute ("audioInputDeviceName", savedRoute->input);
         route.setAttribute ("audioOutputDeviceName", savedRoute->output);
         route.setAttribute ("audioDeviceRate", targetSampleRate);
+        if (savedRoute->bufferSize > 0)
+            route.setAttribute ("audioDeviceBufferSize", savedRoute->bufferSize);
 
         juce::BigInteger mask;
         if (parseChannelMask (savedRoute->inputChannels, mask))
@@ -819,6 +823,8 @@ juce::var AudioEngine::listDevices()
 
     juce::Array<juce::var> inputChannels;
     juce::Array<juce::var> outputChannels;
+    juce::Array<juce::var> bufferSizes;
+    auto hasControlPanel = false;
 
     if (auto* device = deviceManager.getCurrentAudioDevice())
     {
@@ -827,6 +833,10 @@ juce::var AudioEngine::listDevices()
 
         appendChannelOptions (inputChannels, device->getInputChannelNames(), activeInputs);
         appendChannelOptions (outputChannels, device->getOutputChannelNames(), activeOutputs);
+
+        for (const auto size : device->getAvailableBufferSizes())
+            bufferSizes.add (size);
+        hasControlPanel = device->hasControlPanel();
 
         root->setProperty ("selectedInputChannels", maskToHex (activeInputs));
         root->setProperty ("selectedOutputChannels", maskToHex (activeOutputs));
@@ -839,6 +849,8 @@ juce::var AudioEngine::listDevices()
 
     root->setProperty ("inputChannels", juce::var { inputChannels });
     root->setProperty ("outputChannels", juce::var { outputChannels });
+    root->setProperty ("bufferSizes", juce::var { bufferSizes });
+    root->setProperty ("hasControlPanel", hasControlPanel);
     return juce::var { root };
 }
 
@@ -846,10 +858,16 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
                                         const juce::String& requestedInput,
                                         const juce::String& requestedOutput,
                                         const juce::String& requestedInputChannelMask,
-                                        const juce::String& requestedOutputChannelMask)
+                                        const juce::String& requestedOutputChannelMask,
+                                        const int requestedBufferSize)
 {
     if (pluginHostMode.load (std::memory_order_acquire))
         return juce::Result::fail ("JamJar audio devices are managed by the host inside a plugin.");
+
+    // The open panel belongs to the current device object; replacing the
+    // device now would destroy it underneath its own window.
+    if (controlPanelOpen)
+        return juce::Result::fail ("Close the driver's control panel first.");
 
     juce::BigInteger inputChannelMask;
     juce::BigInteger outputChannelMask;
@@ -897,6 +915,9 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
 
     if (requestedOutput.isNotEmpty())
         setup.outputDeviceName = requestedOutput;
+
+    if (requestedBufferSize > 0)
+        setup.bufferSize = requestedBufferSize;
 
     if (hasInputChannelMask)
     {
@@ -961,6 +982,80 @@ juce::Result AudioEngine::selectDevice (const juce::String& requestedType,
     }
 
     return juce::Result::ok();
+}
+
+juce::Result AudioEngine::showControlPanel()
+{
+    if (pluginHostMode.load (std::memory_order_acquire))
+        return juce::Result::fail ("JamJar audio devices are managed by the host inside a plugin.");
+
+    if (controlPanelOpen)
+        return juce::Result::fail ("The driver's control panel is already open.");
+
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr || ! device->hasControlPanel())
+        return juce::Result::fail ("This audio driver has no control panel.");
+
+    controlPanelOpen = true;
+    const auto needsReopen = device->showControlPanel();
+    controlPanelOpen = false;
+
+    // A panel that returns at once leaves its window open, and the driver
+    // asks for a reset by itself when a setting changes; JUCE handles that.
+    if (! needsReopen)
+        return juce::Result::ok();
+
+    // Size 0 asks for the driver's preferred size, i.e. the one just picked
+    // in the panel, rather than the size that was in use before it.
+    auto setup = deviceManager.getAudioDeviceSetup();
+    setup.bufferSize = 0;
+    deviceManager.closeAudioDevice();
+    const auto error = deviceManager.setAudioDeviceSetup (setup, true);
+    return error.isEmpty() ? juce::Result::ok() : juce::Result::fail (error);
+}
+
+void AudioEngine::setMicMuted (const bool shouldBeMuted) noexcept
+{
+    micMuted.store (shouldBeMuted, std::memory_order_relaxed);
+}
+
+bool AudioEngine::isMicMuted() const noexcept
+{
+    return micMuted.load (std::memory_order_relaxed);
+}
+
+std::array<const float*, 2> AudioEngine::applyMicMute (const std::array<const float*, 2> inputs,
+                                                       const int numSamples) noexcept
+{
+    const auto target = micMuted.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
+
+    if (micSendGain != target && numSamples > 0 && numSamples <= micFadeScratchSamples)
+    {
+        constexpr auto step = 1.0f / 480.0f; // 10 ms at 48 kHz
+        std::array<const float*, 2> faded {};
+        auto endGain = micSendGain;
+
+        for (std::size_t channel = 0; channel < inputs.size(); ++channel)
+        {
+            auto gain = micSendGain;
+            auto* scratch = micFadeScratch[channel].data();
+            for (int sample = 0; sample < numSamples; ++sample)
+            {
+                gain = target > gain ? juce::jmin (target, gain + step)
+                                     : juce::jmax (target, gain - step);
+                scratch[sample] = inputs[channel] != nullptr ? inputs[channel][sample] * gain : 0.0f;
+            }
+            endGain = gain;
+            faded[channel] = inputs[channel] != nullptr ? scratch : nullptr;
+        }
+
+        micSendGain = endGain;
+        return faded;
+    }
+
+    micSendGain = target;
+    // Consumers treat a null lane as silence, so streams keep running.
+    return target > 0.0f ? inputs : std::array<const float*, 2> {};
 }
 
 void AudioEngine::setLocalMonitorGain (float gain) noexcept
@@ -1429,7 +1524,8 @@ void AudioEngine::processAudioBlock (const float* const* inputChannelData,
         selectedInputs[0] = captureTestToneScratch[0].data();
         selectedInputs[1] = captureTestToneScratch[1].data();
     }
-    captureRing.push (selectedInputs.data(), static_cast<int> (selectedInputs.size()), numSamples);
+    const auto sentInputs = applyMicMute (selectedInputs, numSamples);
+    captureRing.push (sentInputs.data(), static_cast<int> (sentInputs.size()), numSamples);
 
     auto inputMax = 0.0f;
     for (const auto* input : selectedInputs)
@@ -1487,8 +1583,8 @@ void AudioEngine::processAudioBlock (const float* const* inputChannelData,
     // the duration of the call.
     if (auto* endpoint = realtimeAudioEndpoint.load (std::memory_order_acquire))
     {
-        endpoint->audioInputAvailable (selectedInputs[0],
-                                       selectedInputs[1],
+        endpoint->audioInputAvailable (sentInputs[0],
+                                       sentInputs[1],
                                        numSamples);
 
         auto* endpointOutL = outputChannelData != nullptr

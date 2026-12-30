@@ -211,6 +211,7 @@ private:
     juce::var handleHardwareRefresh();
     juce::var handleDeviceList();
     juce::var handleDeviceSelect (const juce::var& payload);
+    juce::var handleDeviceControlPanel();
     juce::var handleMixSet (const juce::var& payload);
     juce::var handleMetronomeSet (const juce::var& payload);
     juce::var handleChatSend (const juce::var& payload);

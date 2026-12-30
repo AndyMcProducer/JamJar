@@ -138,6 +138,7 @@ public:
     struct DeviceRoute
     {
         juce::String type, input, output, inputChannels, outputChannels;
+        int bufferSize = 0; // 0: the driver's own default
     };
 
     // Opens savedRoute directly when given (one device open), falling back to
@@ -154,7 +155,17 @@ public:
                                const juce::String& inputDevice,
                                const juce::String& outputDevice,
                                const juce::String& inputChannelMask = {},
-                               const juce::String& outputChannelMask = {});
+                               const juce::String& outputChannelMask = {},
+                               int bufferSize = 0);
+
+    // Opens the driver's own settings window (ASIO). Most drivers block here
+    // until it closes; the device is then reopened at the size chosen there.
+    juce::Result showControlPanel();
+
+    // Silences what is sent to other musicians in every kind of room. The
+    // local monitor and the input meter keep following the live input.
+    void setMicMuted (bool shouldBeMuted) noexcept;
+    bool isMicMuted() const noexcept;
 
     void setLocalMonitorGain (float gain) noexcept;
     float getLocalMonitorGain() const noexcept;
@@ -404,6 +415,15 @@ private:
     std::atomic<float> inputPeak { 0.0f };
     std::atomic<float> outputPeak { 0.0f };
     std::atomic<float> localMonitorGain { 0.0f };
+    std::atomic<bool> micMuted { false };
+    bool controlPanelOpen = false; // message thread only
+
+    // Audio-callback-owned: a short fade so muting never clicks.
+    static constexpr int micFadeScratchSamples = 8192;
+    float micSendGain = 1.0f;
+    std::array<std::vector<float>, 2> micFadeScratch;
+    [[nodiscard]] std::array<const float*, 2> applyMicMute (std::array<const float*, 2> inputs,
+                                                          int numSamples) noexcept;
     std::atomic<std::uint64_t> outputSampleSequence { 0 };
     std::atomic<bool> is48kHzCompatible { false };
     std::atomic<int> deviceErrorCount { 0 };

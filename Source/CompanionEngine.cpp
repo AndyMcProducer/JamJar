@@ -35,6 +35,7 @@ constexpr const char* audioPreferenceInputKey = "audio.selection.input";
 constexpr const char* audioPreferenceOutputKey = "audio.selection.output";
 constexpr const char* audioPreferenceInputChannelsKey = "audio.selection.inputChannels";
 constexpr const char* audioPreferenceOutputChannelsKey = "audio.selection.outputChannels";
+constexpr const char* audioPreferenceBufferSizeKey = "audio.selection.bufferSize";
 constexpr const char* metronomePreferenceGainKey = "metronome.gain";
 #if NINJAM_HAS_OPUS_CODEC
 constexpr const char* cameraPreferencePresentKey = "camera.selection.present";
@@ -683,6 +684,9 @@ juce::var CompanionEngine::dispatch (const juce::var& request)
     if (method == "device.select")
         return handleDeviceSelect (payload);
 
+    if (method == "device.controlPanel")
+        return handleDeviceControlPanel();
+
     if (method == "mix.set")
         return handleMixSet (payload);
 
@@ -762,6 +766,7 @@ juce::var CompanionEngine::getState()
     audioObject.setProperty ("inputPeak", audioStatus.inputPeak);
     audioObject.setProperty ("outputPeak", audioStatus.outputPeak);
     audioObject.setProperty ("localMonitorGain", audio.getLocalMonitorGain());
+    audioObject.setProperty ("micMuted", audio.isMicMuted());
     audioObject.setProperty ("queuedCaptureSamples", audioStatus.queuedCaptureSamples);
     audioObject.setProperty ("droppedCaptureSamples", audioStatus.droppedCaptureSamples);
     audioObject.setProperty ("captureDiscontinuityCount",
@@ -1721,7 +1726,7 @@ juce::var CompanionEngine::getState()
     rootObject.setProperty ("chat", chatState);
 
     juce::Array<juce::var> commands;
-    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "room.peerMix", "hardware.refresh", "device.list", "device.select", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
+    for (const auto* command : { "room.join", "room.leave", "room.scheduleTempo", "room.peerMix", "hardware.refresh", "device.list", "device.select", "device.controlPanel", "mix.set", "metronome.set", "chat.send", "preview.overlayBounds",
 #if NINJAM_HAS_AOO
                                   "sonobus.public",
 #endif
@@ -2938,6 +2943,7 @@ std::optional<AudioEngine::DeviceRoute> CompanionEngine::loadAudioDevicePreferen
     route.output = settings->getValue (audioPreferenceOutputKey);
     route.inputChannels = settings->getValue (audioPreferenceInputChannelsKey);
     route.outputChannels = settings->getValue (audioPreferenceOutputChannelsKey);
+    route.bufferSize = settings->getIntValue (audioPreferenceBufferSizeKey, 0);
 
     // A valid user selection always names its driver. Ignore a partial or
     // hand-edited settings file instead of turning an OS default into an
@@ -2956,6 +2962,9 @@ void CompanionEngine::saveAudioDevicePreference (const juce::String& type,
 {
     if (auto* settings = getUserPreferences())
     {
+        // A buffer size belongs to its driver type.
+        if (settings->getValue (audioPreferenceTypeKey) != type)
+            settings->removeValue (audioPreferenceBufferSizeKey);
         settings->setValue (audioPreferencePresentKey, true);
         settings->setValue (audioPreferenceTypeKey, type);
         settings->setValue (audioPreferenceInputKey, input);
@@ -3126,12 +3135,14 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
     // driver is touched, so a page cannot select arbitrary physical lanes.
     const auto inputChannels = stringProperty (payload, "inputChannels");
     const auto outputChannels = stringProperty (payload, "outputChannels");
+    const auto bufferSize = static_cast<int> (numberProperty (payload, "bufferSize", 0.0));
 
     if (const auto result = audio.selectDevice (type,
                                                 input,
                                                 output,
                                                 inputChannels,
-                                                outputChannels);
+                                                outputChannels,
+                                                bufferSize);
         result.failed())
     {
         audioHardwareError = result.getErrorMessage();
@@ -3153,6 +3164,14 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
                                    selected->getProperty ("selectedInputChannels").toString(),
                                    selected->getProperty ("selectedOutputChannels").toString());
     }
+
+    // Only an explicit choice is remembered; otherwise the driver decides.
+    if (bufferSize > 0)
+        if (auto* settings = getUserPreferences())
+        {
+            settings->setValue (audioPreferenceBufferSizeKey, audio.getStatus().blockSize);
+            (void) preferences.saveIfNeeded();
+        }
 
 #if NINJAM_HAS_OPUS_CODEC
     // Joining can legitimately happen before the musician has selected a
@@ -3177,8 +3196,33 @@ juce::var CompanionEngine::handleDeviceSelect (const juce::var& payload)
     return makeResponse (true, {}, audioHardwareCatalog);
 }
 
+juce::var CompanionEngine::handleDeviceControlPanel()
+{
+    const auto result = audio.showControlPanel();
+    if (result.wasOk())
+    {
+        // The driver's panel now owns the buffer size; a size remembered
+        // from our own menu must not override it at the next start.
+        if (auto* settings = getUserPreferences())
+        {
+            settings->removeValue (audioPreferenceBufferSizeKey);
+            (void) preferences.saveIfNeeded();
+        }
+    }
+    refreshAudioHardwareCatalog();
+    return makeResponse (result.wasOk(), result.getErrorMessage());
+}
+
 juce::var CompanionEngine::handleMixSet (const juce::var& payload)
 {
+    if (const auto* object = payload.getDynamicObject(); object != nullptr && object->hasProperty ("micMuted"))
+    {
+        const auto micMuted = object->getProperty ("micMuted");
+        if (! micMuted.isBool())
+            return makeResponse (false, "micMuted must be a boolean.");
+        audio.setMicMuted (static_cast<bool> (micMuted));
+    }
+
     auto gain = numberProperty (payload, "localMonitorGain", audio.getLocalMonitorGain());
 
     if (const auto* object = payload.getDynamicObject())

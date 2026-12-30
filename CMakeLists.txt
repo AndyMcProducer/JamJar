@@ -531,6 +531,7 @@ endif()
 
 target_compile_definitions(JamJarPlugin
     PRIVATE
+        JAMJAR_VERSION_STRING="${PROJECT_VERSION}"
         JUCE_WEB_BROWSER=1
         JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
         JUCE_ASIO=1

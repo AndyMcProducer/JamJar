@@ -54,6 +54,11 @@ private:
     void dispatchDeviceSelect (const char* changedControl = "device");
     void setAudioSettingsVisible (bool shouldBeVisible);
     void updateAudioDeviceRows();
+    // Follows the size the driver actually runs at, whoever changed it.
+    void syncBufferSizeBox (const juce::var& audio, const juce::var& catalog);
+    void openDriverControlPanel();
+    void setMicMuted (bool shouldBeMuted);
+    void showAbout();
 
     void loadProfile();
     void saveProfile();
@@ -100,6 +105,7 @@ private:
     juce::TextButton joinButton { "Join" };
     juce::Label statusLabel;
     std::unique_ptr<CogButton> settingsButton;
+    juce::TextButton helpButton { "?" };
 
     // --- left rail ---
     juce::ListBox publicRoomList;
@@ -110,6 +116,8 @@ private:
     juce::ComboBox audioOutputBox;
     juce::ComboBox audioInputChannelsBox;
     juce::ComboBox audioOutputChannelsBox;
+    juce::ComboBox audioBufferSizeBox;
+    juce::TextButton audioControlPanelButton { "Open ASIO control panel" };
     std::unique_ptr<AudioSettingsPanel> audioSettingsPanel;
     juce::Label roomsHeading;
     juce::ComboBox jamulusDirectoryBox;   // Jamulus genre directories
@@ -117,6 +125,7 @@ private:
     juce::Label sessionHeading;
     juce::ComboBox cameraBox;
     juce::TextButton cameraToggleButton { "Start camera" };
+    juce::TextButton micMuteButton { "Mute mic" };
     juce::ToggleButton metronomeButton { "Metronome" };
     juce::Slider metronomeVolume { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::ToggleButton monitorButton { "Monitor" };
@@ -160,12 +169,14 @@ private:
     juce::String lastPeerSignature;
     juce::String lastChatPreview;
     juce::String audioCatalogSignature;
+    juce::String bufferSizeSignature;
     juce::String cameraCatalogSignature;
     juce::String fetchedDirectoryUrl;
     juce::StringArray cameraIds;
     juce::StringArray audioInputChannelMasks;
     juce::StringArray audioOutputChannelMasks;
     bool audioRunning = false;
+    bool micMuted = false;
     bool cameraRunning = false;
     bool audioTypeHasSeparateIO = true;
     int frameTick = 0;
