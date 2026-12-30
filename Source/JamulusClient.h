@@ -294,19 +294,6 @@ private:
             return static_cast<int> (toWrite);
         }
 
-        // Producer variant: overwrite oldest when full (playback jitter ring).
-        int writeDropOldest (const float* src, int n) noexcept
-        {
-            auto rp = r.load (std::memory_order_relaxed);
-            const auto wp0 = w.load (std::memory_order_relaxed);
-            if (wp0 - rp + static_cast<std::uint32_t> (n) > mask + 1u)
-            {
-                rp = wp0 + static_cast<std::uint32_t> (n) - (mask + 1u);
-                r.store (rp, std::memory_order_release);
-            }
-            return write (src, n);
-        }
-
         // Consumer: read up to n frames; returns frames actually read.
         int read (float* dst, int n) noexcept
         {
@@ -375,8 +362,7 @@ private:
     bool          rxHaveLast { false };
     std::uint32_t rxDrainSeq { 0 };
     bool          rxDrainInit { false };
-    std::atomic<std::uint32_t> rxMaxExt { 0 };
-    std::atomic<bool> rxStarted { false };
+    std::uint32_t rxMaxExt { 0 };
 
     // Opus objects: encoder owned by the codec thread, decoder by the net
     // thread; each creates its own opus_custom_mode locally.
@@ -395,12 +381,14 @@ private:
 
     // Audio-thread output resampler state.
     double resamplePhaseOut { 0.0 };
-    std::uint32_t playCursor { 0 };
-    bool playCursorInit { false };
+    bool playing { false };
+    int playMarginFrames { 0 };              // extra queue kept against jitter
+    int playMinSpare { 0 };                  // shortest queue in this window
+    int playWindowFrames { 0 };
 
     int codedBytesPerFrame { 71 };           // stereo normal quality default
     int framesPerPacket { 1 };
-    int jitterDepthFrames { 12 };
+    int jitterDepthFrames { 4 };
 
     juce::int64 sessionStartMs { 0 };
     juce::int64 browseStartMs { 0 };

@@ -1,6 +1,7 @@
 #include "JamulusClient.h"
 
 #include <opus_custom.h>
+#include <limits>
 #include <opus_defines.h>
 
 #include <algorithm>
@@ -398,8 +399,11 @@ void JamulusClient::joinRoom (JoinSettings newSettings)
     settings.quality = juce::jlimit (0, 2, settings.quality);
 
     juce::String host;
-    int port = kDefaultPort;
-    if (! splitHostPort (settings.serverHost, host, port, kDefaultPort))
+    // The engine passes the port separately; "host:port" text still wins.
+    const auto givenPort = settings.serverPort > 0 && settings.serverPort <= 65535
+                         ? settings.serverPort : static_cast<int> (kDefaultPort);
+    int port = givenPort;
+    if (! splitHostPort (settings.serverHost, host, port, givenPort))
     {
         setStatusDetail ("Jamulus server address is empty.");
         return;
@@ -422,7 +426,6 @@ void JamulusClient::joinRoom (JoinSettings newSettings)
     if (! openTransport())
         return;
 
-    quit.store (false, std::memory_order_release);
     active.store (true, std::memory_order_release);
     setStatusDetail ("Connecting to Jamulus server " + host + ":"
                      + juce::String (port) + "…");
@@ -519,7 +522,7 @@ bool JamulusClient::openTransport()
     // One 128-sample frame per UDP packet: what upstream sends for CT_OPUS
     // with its default 128-sample buffer (iSndCrdFrameSizeFactor 2 / 2).
     framesPerPacket = 1;
-    jitterDepthFrames = 12;
+    jitterDepthFrames = 4;   // grows by itself when the network needs more
 
     auto pow2 = [] (int n) {
         int p = 16;
@@ -529,9 +532,11 @@ bool JamulusClient::openTransport()
     captureRing.reset (pow2 (settings.sampleRate));   // ~1 s at device rate
     playbackRing.reset (pow2 (kJamulusSampleRate / 2)); // ~0.5 s at 48 kHz
     resamplePhaseIn = 0.0;
-    playCursor = 0;
-    playCursorInit = false;
+    playing = false;
     resamplePhaseOut = 0.0;
+    playMarginFrames = jitterDepthFrames * kFrameSizeSamples;
+    playMinSpare = (std::numeric_limits<int>::max)();
+    playWindowFrames = 0;
 
     pending48k.clear();
     pending48k.reserve (8192);
@@ -545,8 +550,7 @@ bool JamulusClient::openTransport()
     rxSlots = {};
     rxLastRaw = 0; rxLastExt = 0; rxHaveLast = false;
     rxDrainSeq = 0; rxDrainInit = false;
-    rxMaxExt.store (0, std::memory_order_release);
-    rxStarted.store (false, std::memory_order_release);
+    rxMaxExt = 0;
 
     sendQueue.clear();
     messageCounter = 0;
@@ -583,6 +587,8 @@ bool JamulusClient::openTransport()
     opusEncoder.store (nullptr, std::memory_order_release);
     opusDecoder.store (nullptr, std::memory_order_release);
 
+    // Cleared before the threads start: they exit as soon as they see it set.
+    quit.store (false, std::memory_order_release);
     netThread = std::make_unique<NetThread> (this);
     codecThread = std::make_unique<CodecThread> (this);
     netThread->startThread();
@@ -1447,9 +1453,12 @@ void JamulusClient::handleAudioDatagram (const std::uint8_t* data, std::size_t l
             const auto raw = static_cast<std::uint32_t> (frameData[codedBytesPerFrame]);
             if (! rxHaveLast)
             {
-                rxLastExt = raw;
+                // Numbering restarts here. The offset leaves room below for
+                // packets that overtook this one.
+                rxLastExt = raw + 256;
                 rxLastRaw = raw;
                 rxHaveLast = true;
+                rxDrainInit = false;
             }
             else
             {
@@ -1467,8 +1476,15 @@ void JamulusClient::handleAudioDatagram (const std::uint8_t* data, std::size_t l
         {
             extSeq = ++rxLastExt;
         }
-        rxMaxExt.store (juce::jmax (rxMaxExt.load (std::memory_order_acquire), extSeq),
-                        std::memory_order_release);
+
+        // Start in step with the stream, and again after a long break.
+        if (! rxDrainInit || std::abs (static_cast<std::int32_t> (extSeq - rxDrainSeq)) > 64)
+        {
+            rxDrainSeq = extSeq;
+            rxMaxExt = extSeq;
+            rxDrainInit = true;
+        }
+        rxMaxExt = juce::jmax (rxMaxExt, extSeq);
 
         std::array<std::int16_t, kFrameSizeSamples * 2> pcm16 {};
         if (dec != nullptr)
@@ -1485,31 +1501,29 @@ void JamulusClient::handleAudioDatagram (const std::uint8_t* data, std::size_t l
                 static_cast<float> (pcm16[static_cast<std::size_t> (i)]) / 32768.0f;
         slot.seq = extSeq;
         slot.valid = true;
-        rxStarted.store (true, std::memory_order_release);
 
-        // Drain contiguous in-order frames into the playback ring.
-        if (! rxDrainInit)
-        {
-            rxDrainSeq = extSeq;
-            rxDrainInit = true;
-        }
-        int guard = 0;
-        while (guard++ < 64)
+        // Queue every frame that is next in line. A missing one is waited for
+        // briefly (it may just be late), then replaced by silence. Frames
+        // behind rxDrainSeq arrived too late and are never looked at again.
+        constexpr std::uint32_t reorderWindow = 3;
+        while (rxDrainSeq <= rxMaxExt)
         {
             auto& s = rxSlots[rxDrainSeq & (kRxSlotCount - 1)];
-            if (! s.valid || s.seq != rxDrainSeq)
+            if (s.valid && s.seq == rxDrainSeq)
             {
-                // Gap: emit one silent frame to keep the playout clock moving.
-                const std::array<float, kFrameSizeSamples * 2> silence {};
-                playbackRing.writeDropOldest (silence.data(), kFrameSizeSamples);
-                ++rxDrainSeq;
-                continue;
+                playbackRing.write (s.pcm.data(), kFrameSizeSamples);
+                s.valid = false;
             }
-            playbackRing.writeDropOldest (s.pcm.data(), kFrameSizeSamples);
-            s.valid = false;
+            else if (rxMaxExt - rxDrainSeq >= reorderWindow)
+            {
+                const std::array<float, kFrameSizeSamples * 2> silence {};
+                playbackRing.write (silence.data(), kFrameSizeSamples);
+            }
+            else
+            {
+                break;
+            }
             ++rxDrainSeq;
-            if (static_cast<std::int32_t> (rxDrainSeq - rxMaxExt.load (std::memory_order_acquire)) > 4)
-                break; // caught up with live edge
         }
     }
 }
@@ -1675,9 +1689,10 @@ void JamulusClient::codecThreadEntry()
     }
     opusEncoder.store (enc, std::memory_order_release);
 
-    const double ratioOut = static_cast<double> (kJamulusSampleRate)
-                            / static_cast<double> (settings.sampleRate);
-    const double ratioIn = 1.0 / ratioOut;
+    // Device frames per 48 kHz output frame.
+    const double ratioIn = static_cast<double> (settings.sampleRate)
+                           / static_cast<double> (kJamulusSampleRate);
+    std::array<float, 2> previousInput {};
 
     std::vector<float> interleaved;
     interleaved.reserve (8192);
@@ -1685,8 +1700,10 @@ void JamulusClient::codecThreadEntry()
     resampleBuf.reserve (8192);
     std::vector<float> frameFloat;
 
-    // Silence padding must track real time: one 128-sample frame every
-    // ~2.667 ms at 48 kHz.
+    // With no audio device running, send silence in real time (one 128-sample
+    // frame every ~2.667 ms) to hold the channel. Never pad between the
+    // blocks of a running device: that would chop up the player's sound.
+    double lastCaptureTime = nowSeconds();
     const double framePeriodSec = kFrameSizeSamples / static_cast<double> (kJamulusSampleRate);
     double nextSilenceTime = 0.0;
 
@@ -1699,30 +1716,28 @@ void JamulusClient::codecThreadEntry()
             interleaved.resize (static_cast<std::size_t> (toRead) * 2);
             captureRing.read (interleaved.data(), static_cast<int> (toRead));
 
-            const auto numOut = static_cast<int> (std::ceil (toRead * ratioOut)) + 2;
-            resampleBuf.assign (static_cast<std::size_t> (numOut) * 2, 0.0f);
+            // Linear resampling that carries on across blocks: the last input
+            // frame of the previous block sits at position -1, and
+            // resamplePhaseIn is where the next output frame falls.
             const auto numIn = static_cast<int> (toRead);
-
-            for (int i = 0; i < numOut; ++i)
+            resampleBuf.clear();
+            while (resamplePhaseIn < numIn - 1)
             {
-                const double pos = resamplePhaseIn + i * ratioIn;
-                auto idx = static_cast<int> (pos);
-                const double frac = pos - idx;
-                idx = juce::jlimit (0, numIn - 2, idx);
-                const auto i0 = static_cast<std::size_t> (idx) * 2;
-                const auto i1 = i0 + 2;
-                for (int ch = 0; ch < 2; ++ch)
+                const auto idx = static_cast<int> (std::floor (resamplePhaseIn));
+                const auto frac = static_cast<float> (resamplePhaseIn - idx);
+                for (std::size_t ch = 0; ch < 2; ++ch)
                 {
-                    const auto a = interleaved[i0 + static_cast<std::size_t> (ch)];
-                    const auto b = interleaved[i1 + static_cast<std::size_t> (ch)];
-                    resampleBuf[static_cast<std::size_t> (i) * 2
-                                + static_cast<std::size_t> (ch)] =
-                        static_cast<float> (a + (b - a) * frac);
+                    const auto a = idx < 0 ? previousInput[ch]
+                                           : interleaved[static_cast<std::size_t> (idx) * 2 + ch];
+                    const auto b = interleaved[static_cast<std::size_t> (idx + 1) * 2 + ch];
+                    resampleBuf.push_back (a + (b - a) * frac);
                 }
+                resamplePhaseIn += ratioIn;
             }
-            resamplePhaseIn += numOut * ratioIn - numIn;
-            while (resamplePhaseIn > 4.0) resamplePhaseIn -= 4.0;
-            while (resamplePhaseIn < -4.0) resamplePhaseIn += 4.0;
+            resamplePhaseIn -= numIn;
+            previousInput = { interleaved[static_cast<std::size_t> (numIn - 1) * 2],
+                              interleaved[static_cast<std::size_t> (numIn - 1) * 2 + 1] };
+            lastCaptureTime = nowSeconds();
 
             pending48k.insert (pending48k.end(), resampleBuf.begin(), resampleBuf.end());
         }
@@ -1730,7 +1745,8 @@ void JamulusClient::codecThreadEntry()
         const auto pendingSamples = static_cast<int> (pending48k.size() / 2);
         const auto nowT = nowSeconds();
         const bool haveFrame = pendingSamples >= kFrameSizeSamples;
-        const bool mayPad = ! haveFrame && nowT >= nextSilenceTime;
+        const bool mayPad = ! haveFrame && nowT - lastCaptureTime > 0.25
+                         && nowT >= nextSilenceTime;
 
         if (haveFrame || mayPad)
         {
@@ -1786,9 +1802,7 @@ void JamulusClient::codecThreadEntry()
                 nextSilenceTime = nowT; // real data keeps us on schedule
         }
 
-        if (availFrames == 0 && pendingSamples < kFrameSizeSamples)
-            juce::Thread::sleep (1);
-        else
+        if (! haveFrame)
             juce::Thread::sleep (1);
     }
 
@@ -2160,73 +2174,66 @@ void JamulusClient::audioOutputRequested (float* left,
     if (left == nullptr || right == nullptr || numSamples <= 0)
         return;
 
-    if (! active.load (std::memory_order_acquire)
-        || ! rxStarted.load (std::memory_order_acquire))
+    // The buffers already hold the local monitor: only ever add to them.
+    if (! active.load (std::memory_order_acquire))
+        return;
+
+    // 48 kHz server frames consumed per device sample.
+    const double step = static_cast<double> (kJamulusSampleRate)
+                        / static_cast<double> (settings.sampleRate);
+    const auto start = playbackRing.readPos();
+    const auto available = static_cast<int> (playbackRing.available());
+    const auto needed = static_cast<int> (resamplePhaseOut + numSamples * step) + 2;
+    auto skipped = 0;
+
+    if (! playing)
     {
-        std::fill (left, left + numSamples, 0.0f);
-        std::fill (right, right + numSamples, 0.0f);
+        // Wait for this block plus a margin for network jitter, and drop
+        // anything older so the delay starts out as short as intended.
+        if (available < needed + playMarginFrames)
+            return;
+        playing = true;
+        skipped = available - needed - playMarginFrames;
+        playMinSpare = (std::numeric_limits<int>::max)();
+        playWindowFrames = 0;
+    }
+    else if (available < needed)
+    {
+        // Ran dry: buffer up again with a little more margin.
+        playMarginFrames = juce::jmin (playMarginFrames + kFrameSizeSamples, 24 * kFrameSizeSamples);
+        playing = false;
         return;
     }
 
-    const double ratio = static_cast<double> (settings.sampleRate)
-                         / static_cast<double> (kJamulusSampleRate);
-    const auto writePos = playbackRing.writePos();
-    const auto readPos = playbackRing.readPos();
-
-    const auto targetDepth = static_cast<std::uint32_t> (jitterDepthFrames);
-    if (! playCursorInit)
-    {
-        playCursor = writePos > targetDepth ? writePos - targetDepth : readPos;
-        playCursorInit = true;
-        resamplePhaseOut = 0.0;
-    }
-    else
-    {
-        const auto depth = writePos - playCursor;
-        if (depth > targetDepth * 4)
-            playCursor = writePos - targetDepth;   // fell behind: fast-forward
-        else if (static_cast<std::int32_t> (depth) < 0)
-            playCursor = writePos;                  // ahead of write: resync
-    }
-
-    const auto maxReadable = writePos > 0 ? writePos - 1 : 0;
-
+    auto position = static_cast<std::uint32_t> (start + static_cast<std::uint32_t> (skipped));
     for (int i = 0; i < numSamples; ++i)
     {
-        const auto frac = resamplePhaseOut;
-        const auto idx = playCursor;
+        float a[2], b[2];
+        playbackRing.peekPair (position, a, b);
+        const auto frac = static_cast<float> (resamplePhaseOut);
+        left[i]  += a[0] + (b[0] - a[0]) * frac;
+        right[i] += a[1] + (b[1] - a[1]) * frac;
 
-        float a[2] = { 0.0f, 0.0f };
-        float b[2] = { 0.0f, 0.0f };
-        const bool haveA = idx >= readPos && idx <= maxReadable;
-        const bool haveB = idx + 1 >= readPos && idx + 1 <= maxReadable;
-        if (haveA)
-            playbackRing.peekFrame (idx, a);
-        if (haveB)
-            playbackRing.peekFrame (idx + 1, b);
-        else
-        {
-            b[0] = a[0];
-            b[1] = a[1];
-        }
-
-        left[i]  = static_cast<float> (a[0] + (b[0] - a[0]) * frac);
-        right[i] = static_cast<float> (a[1] + (b[1] - a[1]) * frac);
-
-        resamplePhaseOut += ratio;
+        resamplePhaseOut += step;
         while (resamplePhaseOut >= 1.0)
         {
             resamplePhaseOut -= 1.0;
-            ++playCursor;
+            ++position;
         }
     }
 
-    // Commit consumed frames (never move the read position backwards or
-    // past the write position).
-    const auto curRead = playbackRing.r.load (std::memory_order_acquire);
-    if (playCursor > curRead)
+    // The two sound cards' clocks drift apart. If the queue never got short
+    // during the last two seconds, drop the surplus delay in one step.
+    const auto consumed = static_cast<int> (position - start);
+    playMinSpare = juce::jmin (playMinSpare, available - consumed);
+    playWindowFrames += consumed;
+    if (playWindowFrames >= 2 * kJamulusSampleRate)
     {
-        const auto commit = juce::jmin (playCursor, playbackRing.writePos());
-        playbackRing.r.store (commit, std::memory_order_release);
+        if (playMinSpare > playMarginFrames + 4 * kFrameSizeSamples)
+            position += static_cast<std::uint32_t> (playMinSpare - playMarginFrames);
+        playMinSpare = (std::numeric_limits<int>::max)();
+        playWindowFrames = 0;
     }
+
+    playbackRing.r.store (position, std::memory_order_release);
 }
